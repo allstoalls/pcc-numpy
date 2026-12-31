@@ -32,6 +32,9 @@ COPIES = set(
 )
 LIB_MODULE = {'__module__ = "numpy.lib"': '__module__ = "pcc_numpy.lib"'}
 RELOCATIONS = {
+    "lib/mixins.py": {
+        "from numpy._core import umath as um": "from .. import _ops as um"
+    },
     "lib/_version.py": LIB_MODULE,
     "lib/_arrayterator_impl.py": LIB_MODULE,
     "lib/_datasource.py": {
@@ -50,6 +53,7 @@ RELOCATIONS = {
 }
 # Map individual definitions even when several upstream modules feed one local file.
 SELECTION = [
+    ("_core/numeric", "_comparison", "allclose isclose array_equal"),
     (
         "_core/einsumfunc",
         "_core/einsumfunc",
@@ -536,7 +540,7 @@ def public_rows():
                 kind = implementation(obj, np)
                 local_kind = "missing"
                 if here is not None and hasattr(here, name):
-                    local_kind = implementation(getattr(here, name), np)
+                    local_kind = implementation(getattr(here, name), local)
                 where = "-"
                 target = inspect.unwrap(obj)
                 if inspect.isfunction(target):

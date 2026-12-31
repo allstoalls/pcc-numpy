@@ -9,13 +9,16 @@ def size_of(shape):
 
 
 def normalize_shape(shape, size=None):
-    if isinstance(shape, int):
+    if hasattr(shape, "__index__"):
         shape = (shape,)
-    shape = tuple(shape)
+    shape = tuple(
+        n.__index__() if hasattr(n, "__index__") and not isinstance(n, bool) else n
+        for n in shape
+    )
     unknown = None
     count = 1
     for axis, length in enumerate(shape):
-        if type(length) is not int:
+        if not isinstance(length, int) or isinstance(length, bool):
             raise TypeError("dimensions must be integers")
         if length == -1 and size is not None and unknown is None:
             unknown = axis
@@ -102,7 +105,8 @@ def index_layout(shape, strides, offset, key):
             axis += missing
             continue
         n, step = shape[axis], strides[axis]
-        if type(part) is int:
+        if hasattr(part, "__index__") and not isinstance(part, bool):
+            part = part.__index__()
             if part < -n or part >= n:
                 raise IndexError("array index out of bounds")
             offset += (part % n) * step

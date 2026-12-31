@@ -1,8 +1,8 @@
 """Array ownership, basic indexing and constructors."""
 
 from ._axes import normalize_axis_index, normalize_axis_tuple
+from ._dtype import can_cast, infer_scalar, promote_types
 from ._dtype import dtype as _dtype
-from ._dtype import float64, int64
 from ._layout import (
     broadcast_strides,
     c_strides,
@@ -12,6 +12,9 @@ from ._layout import (
     reshape_strides,
     size_of,
 )
+from ._scalars import generic
+from ._time import datetime64, parse_date, rescale
+from .lib.mixins import NDArrayOperatorsMixin
 
 
 class flatiter:
@@ -26,7 +29,7 @@ class flatiter:
         return self
 
     def __next__(self):
-        value = self.base._data[next(self._indices)]
+        value = self.base._scalar(next(self._indices))
         self.index += 1
         return value
 
@@ -40,12 +43,15 @@ class flatiter:
         return tuple(reversed(result))
 
 
-class ndarray:
+class ndarray(NDArrayOperatorsMixin):
     """A typed buffer with a shape, an origin and a stride per axis."""
 
     def __init__(self, shape, dtype=float):
         self._shape = normalize_shape(shape)
         self._dtype = _dtype(dtype)
+        if self._dtype.subdtype:
+            self._shape += self._dtype.shape
+            self._dtype = self._dtype.base
         self._data = self._dtype.allocate(self.size)
         self._strides = c_strides(self.shape) if self.size else (0,) * self.ndim
         self._offset = 0
@@ -87,7 +93,93 @@ class ndarray:
 
     @property
     def strides(self):
-        return tuple(step * self.itemsize for step in self._strides)
+        return tuple(step * self._data.pitch for step in self._strides)
+
+    @property
+    def nbytes(self):
+        return self.itemsize * self.size
+
+    def _scalar(self, i):
+        return self.dtype.scalar(self._data[i])
+
+    def view(self, dtype=None):
+        if dtype is None:
+            return self._view(self.shape, self._strides, self._offset)
+        dt = _dtype(dtype)
+        if self.dtype.hasobject or dt.hasobject:
+            raise TypeError("cannot reinterpret object references")
+        if dt.itemsize == self.itemsize:
+            return self._field(dt, 0)
+        if (
+            not self.ndim
+            or self.strides[-1] != self.itemsize
+            or self._data.pitch != self.itemsize
+        ):
+            raise ValueError("changing itemsize requires a contiguous last axis")
+        if not dt.itemsize or self.shape[-1] * self.itemsize % dt.itemsize:
+            raise ValueError("incompatible new dtype size")
+        from ._storage import Buffer
+
+        start = self._offset * self.itemsize + self._data.offset
+        if start % dt.itemsize or any(x % dt.itemsize for x in self.strides[:-1]):
+            raise ValueError("misaligned reinterpretation")
+        shape = self.shape[:-1] + (self.shape[-1] * self.itemsize // dt.itemsize,)
+        steps = tuple(x // dt.itemsize for x in self.strides[:-1]) + (1,)
+        result = self._view(shape, steps, start // dt.itemsize)
+        result._dtype = dt
+        result._data = Buffer(dt, 0, self._data.raw, readonly=self._data.readonly)
+        return result
+
+    def _field(self, dt, offset):
+        result = self._view(self.shape, self._strides, self._offset)
+        result._dtype = dt
+        result._data = self._data.field(dt, offset)
+        return result
+
+    def item(self, *args):
+        if not args:
+            if self.size != 1:
+                raise ValueError(
+                    "can only convert an array of size 1 to a Python scalar"
+                )
+            return self._data[self._offset]
+        if len(args) == 1 and isinstance(args[0], int):
+            return self.reshape(-1)._data_item(args[0])
+        return self._data_item(args[0] if len(args) == 1 else args)
+
+    def _data_item(self, key):
+        _, _, start, scalar = index_layout(self.shape, self._strides, self._offset, key)
+        if not scalar:
+            raise ValueError("incorrect number of indices")
+        return self._data[start]
+
+    def astype(self, dtype, order="K", casting="unsafe", subok=True, copy=True):
+        target = _dtype(dtype)
+        if not can_cast(self.dtype, target, casting):
+            raise TypeError("cannot cast according to the requested rule")
+        if order not in ("K", "A", "C"):
+            raise NotImplementedError("Fortran-order casts are unavailable")
+        if (
+            not copy
+            and target == self.dtype
+            and (order != "C" or self._strides == c_strides(self.shape))
+        ):
+            return self
+        return array(self, target)
+
+    def tobytes(self, order="C"):
+        if order != "C" or self.dtype.hasobject:
+            raise NotImplementedError(
+                "tobytes requires a C-order traversal of non-object values"
+            )
+        data = self._data
+        if data.pitch == self.itemsize and self._strides == c_strides(self.shape):
+            start = self._offset * self.itemsize + data.offset
+            return bytes(data.raw[start : start + self.nbytes])
+        return bytes(self.copy()._data.raw)
+
+    def fill(self, value):
+        self[...] = value
 
     @property
     def T(self):
@@ -99,11 +191,15 @@ class ndarray:
 
     @property
     def real(self):
+        if self.dtype.kind == "c":
+            return self._field(self.dtype.component, 0)
         return self
 
     @property
     def imag(self):
-        # Both supported dtypes are real. NumPy returns read-only zeros here.
+        if self.dtype.kind == "c":
+            return self._field(self.dtype.component, self.itemsize // 2)
+        # Real inputs have a read-only imaginary part.
         result = ndarray(self.shape, self.dtype)
         result._data = result._data.toreadonly()
         return result
@@ -124,20 +220,30 @@ class ndarray:
         return bool(self._data[self._offset])
 
     def __getitem__(self, key):
+        if isinstance(key, str) and self.dtype.fields is not None:
+            dt, offset = self.dtype.fields[key]
+            return self._field(dt, offset)
         shape, strides, start, scalar = index_layout(
             self._shape, self._strides, self._offset, key
         )
         if scalar:
-            return self._data[start]
+            return self._scalar(start)
         return self._view(shape, strides, start)
 
     def __setitem__(self, key, value):
+        if isinstance(key, str) and self.dtype.fields is not None:
+            self[key][...] = value
+            return
         if self._data.readonly:
             raise ValueError("assignment destination is read-only")
         shape, strides, start, scalar = index_layout(
             self._shape, self._strides, self._offset, key
         )
-        if type(value) in (int, float):
+        if (
+            not isinstance(value, (ndarray, list, tuple, range))
+            or (isinstance(value, tuple) and self.dtype.fields is not None)
+            or (scalar and self.dtype.hasobject)
+        ):
             number = self.dtype.convert(value)
             for target in offsets(shape, strides, start):
                 self._data[target] = number
@@ -147,12 +253,17 @@ class ndarray:
             raise ValueError("cannot assign a sequence to a scalar")
         # All views retain the owner's exact memoryview. Snapshot before writing
         # through a second view of the same allocation, e.g. a[1:] = a[:-1].
-        if source._data is self._data:
+        if source._data.raw is self._data.raw:
             source = source.copy()
         steps = broadcast_strides(source.shape, source._strides, shape)
         reads = offsets(shape, steps, source._offset)
         for dest, src in zip(offsets(shape, strides, start), reads, strict=True):
-            self._data[dest] = self.dtype.convert(source._data[src])
+            value = source._data[src]
+            if source.dtype.kind in "mM" and self.dtype.kind in "mM":
+                value = rescale(
+                    value, source.dtype.unit, self.dtype.unit, source.dtype.kind == "M"
+                )
+            self._data[dest] = self.dtype.convert(value, casting=True)
 
     def transpose(self, *axes):
         if not axes or (len(axes) == 1 and axes[0] is None):
@@ -229,84 +340,260 @@ class ndarray:
     def __repr__(self):
         return f"array({self.tolist()!r}, dtype='{self.dtype}')"
 
-    def __add__(self, other):
-        from ._ops import add
+    def conj(self):
+        from ._ops import conjugate
 
-        return add(self, other)
+        return conjugate(self)
 
-    __radd__ = __add__
+    def conjugate(self):
+        from ._ops import conjugate
 
-    def __mul__(self, other):
-        from ._ops import multiply
+        return conjugate(self)
 
-        return multiply(self, other)
+    def sum(self, *args, **kwargs):
+        from ._reductions import sum
 
-    __rmul__ = __mul__
+        return sum(self, *args, **kwargs)
 
-    def __matmul__(self, other):
-        from ._ops import matmul
+    def prod(self, *args, **kwargs):
+        from ._reductions import prod
 
-        return matmul(self, other)
+        return prod(self, *args, **kwargs)
 
-    def __rmatmul__(self, other):
-        from ._ops import matmul
+    def all(self, *args, **kwargs):
+        from ._reductions import all
 
-        return matmul(other, self)
+        return all(self, *args, **kwargs)
+
+    def any(self, *args, **kwargs):
+        from ._reductions import any
+
+        return any(self, *args, **kwargs)
+
+    def min(self, *args, **kwargs):
+        from ._reductions import min
+
+        return min(self, *args, **kwargs)
+
+    def max(self, *args, **kwargs):
+        from ._reductions import max
+
+        return max(self, *args, **kwargs)
+
+    def mean(self, *args, **kwargs):
+        from ._reductions import mean
+
+        return mean(self, *args, **kwargs)
+
+    def var(self, *args, **kwargs):
+        from ._reductions import var
+
+        return var(self, *args, **kwargs)
+
+    def std(self, *args, **kwargs):
+        from ._reductions import std
+
+        return std(self, *args, **kwargs)
+
+    def argmin(self, *args, **kwargs):
+        from ._reductions import argmin
+
+        return argmin(self, *args, **kwargs)
+
+    def argmax(self, *args, **kwargs):
+        from ._reductions import argmax
+
+        return argmax(self, *args, **kwargs)
+
+    def cumsum(self, *args, **kwargs):
+        from ._reductions import cumsum
+
+        return cumsum(self, *args, **kwargs)
+
+    def cumprod(self, *args, **kwargs):
+        from ._reductions import cumprod
+
+        return cumprod(self, *args, **kwargs)
+
+    def ptp(self, *args, **kwargs):
+        from ._reductions import ptp
+
+        return ptp(self, *args, **kwargs)
 
 
-def _flatten(value, flat):
-    if type(value) in (int, float):
+def _flatten(value, flat, record):
+    if isinstance(value, ndarray):
+        flat.extend(value.flat)
+        return value.shape
+    if not isinstance(value, (list, tuple, range)) or (
+        record and isinstance(value, tuple)
+    ):
         flat.append(value)
         return ()
-    if not isinstance(value, (list, tuple, range)):
-        raise TypeError("expected numbers or nested sequences of numbers")
     inner = None
     for part in value:
-        shape = _flatten(part, flat)
+        shape = _flatten(part, flat, record)
         if inner is not None and inner != shape:
             raise ValueError("ragged arrays are unsupported")
         inner = shape
     return (len(value),) + (inner or ())
 
 
-def array(obj, dtype=None):
-    """Create an independent C-order array."""
+def _inferred(flat):
+    if not flat:
+        return _dtype(float)
+    dt = infer_scalar(flat[0])
+    for value in flat[1:]:
+        dt = promote_types(dt, infer_scalar(value))
+    return dt
+
+
+def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
+    if order not in ("K", "C", "A"):
+        raise NotImplementedError("array currently allocates in C order")
+    dt = _dtype(dtype) if dtype is not None else None
     if isinstance(obj, ndarray):
-        result = ndarray(obj.shape, obj.dtype if dtype is None else dtype)
-        result[...] = obj
-        return result
-    flat = []
-    shape = _flatten(obj, flat)
-    if dtype is None:
-        dtype = float64 if not flat or any(type(x) is float for x in flat) else int64
-    result = ndarray(shape, dtype)
-    for index, value in enumerate(flat):
-        result._data[index] = result.dtype.convert(value)
+        dt = dt or obj.dtype
+        if (
+            copy is not True
+            and dt == obj.dtype
+            and (order != "C" or obj._strides == c_strides(obj.shape))
+        ):
+            result = obj
+        else:
+            if copy is False:
+                raise ValueError("a copy is required")
+            result = ndarray(obj.shape, dt)
+            result[...] = obj
+    else:
+        if copy is False:
+            raise ValueError("a copy is required")
+        flat = []
+        shape = _flatten(obj, flat, dt is not None and dt.fields is not None)
+        dt = dt or _inferred(flat)
+        if dt.kind in "SU" and not dt.itemsize:
+            dt = _dtype(
+                dt.kind
+                + str(
+                    max(
+                        [1]
+                        + [
+                            len(v) if isinstance(v, bytes) else len(str(v))
+                            for v in flat
+                        ]
+                    )
+                )
+            )
+        if dt.kind == "M" and dt.unit == "generic":
+            for value in flat:
+                unit = (
+                    parse_date(value)[1]
+                    if isinstance(value, str)
+                    else getattr(value, "unit", "generic")
+                )
+                dt = promote_types(dt, _dtype("M8[" + unit + "]"))
+        result = ndarray(shape, dt)
+        for index, value in enumerate(flat):
+            result._data[index] = dt.convert(value)
+    if result.ndim < ndmin:
+        return result.reshape((1,) * (ndmin - result.ndim) + result.shape)
     return result
 
 
-def asarray(obj, dtype=None):
-    if isinstance(obj, ndarray) and (dtype is None or obj.dtype == _dtype(dtype)):
-        return obj
-    return array(obj, dtype)
+def asarray(obj, dtype=None, order=None, *, copy=None):
+    return array(obj, dtype, order=order or "K", copy=copy)
 
 
 def zeros(shape, dtype=float):
     return ndarray(shape, dtype)
 
 
-def ones(shape, dtype=float):
+def empty(shape, dtype=float):
+    return ndarray(shape, dtype)
+
+
+def full(shape, fill_value, dtype=None):
+    if dtype is None:
+        dtype = asarray(fill_value).dtype
     result = ndarray(shape, dtype)
-    result[...] = 1
+    result[...] = fill_value
     return result
 
 
-def arange(start, stop=None, step=1, dtype=int):
-    """Create a range with integer bounds and step."""
+def ones(shape, dtype=float):
+    return full(shape, 1, dtype)
+
+
+def empty_like(a, dtype=None, order="K", subok=True, shape=None):
+    a = asarray(a)
+    if order not in ("C", "K", "A"):
+        raise NotImplementedError("Fortran-order allocation is unavailable")
+    return ndarray(
+        a.shape if shape is None else shape, a.dtype if dtype is None else dtype
+    )
+
+
+def full_like(a, fill_value, dtype=None, order="K", subok=True, shape=None):
+    result = empty_like(a, dtype, order, subok, shape)
+    result[...] = fill_value
+    return result
+
+
+def ones_like(a, dtype=None, order="K", subok=True, shape=None):
+    return full_like(a, 1, dtype, order, subok, shape)
+
+
+def zeros_like(a, dtype=None, order="K", subok=True, shape=None):
+    return full_like(a, 0, dtype, order, subok, shape)
+
+
+def arange(start, stop=None, step=1, dtype=None):
     if stop is None:
         start, stop = 0, start
-    values = range(start, stop, step)
-    result = ndarray(len(values), dtype)
-    for index, value in enumerate(values):
-        result._data[index] = result.dtype.convert(value)
+    if dtype is not None and _dtype(dtype).kind == "M":
+        dt = _dtype(dtype)
+        first, last = datetime64(start), datetime64(stop)
+        if dt.unit == "generic":
+            dt = promote_types(first.dtype, last.dtype)
+        start, stop = dt.convert(first), dt.convert(last)
+        dtype = dt
+    if step == 0:
+        raise ZeroDivisionError("division by zero")
+    if dtype is None:
+        dtype = float if any(isinstance(x, float) for x in (start, stop, step)) else int
+    if all(isinstance(x, int) for x in (start, stop, step)):
+        count = len(range(start, stop, step))
+    else:
+        distance = (stop - start) / step
+        count = max(0, int(distance) + (int(distance) < distance))
+    result = ndarray(count, dtype)
+    if result.dtype.kind == "b" and count > 2:
+        raise TypeError("arange with boolean dtype is limited to length two")
+    if count:
+        first = result.dtype.convert(start)
+        result._data[0] = first
+    if count > 1:
+        delta = result.dtype.convert(start + step) - first
+        for i in range(1, count):
+            result._data[i] = result.dtype.convert(first + i * delta, casting=True)
     return result
+
+
+def astype(x, dtype, /, *, copy=True, device=None):
+    if not isinstance(x, ndarray):
+        raise TypeError("expected an ndarray")
+    if device not in (None, "cpu"):
+        raise ValueError("only the cpu device is supported")
+    return x.astype(dtype, copy=copy)
+
+
+def isscalar(value):
+    return isinstance(value, (int, float, complex, bool, str, bytes, generic))
+
+
+def iscomplexobj(x):
+    return asarray(x).dtype.kind == "c"
+
+
+def isrealobj(x):
+    return not iscomplexobj(x)

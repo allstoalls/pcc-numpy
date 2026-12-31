@@ -2,8 +2,8 @@
 
 from ._array import asarray, ndarray
 from ._axes import normalize_axis_index
+from ._dtype import can_cast, promote
 from ._dtype import dtype as _dtype
-from ._dtype import int64, promote
 
 
 def concatenate(arrays, axis=0, out=None, *, dtype=None, casting="same_kind"):
@@ -36,12 +36,10 @@ def concatenate(arrays, axis=0, out=None, *, dtype=None, casting="same_kind"):
     elif out.shape != tuple(shape):
         raise ValueError("output array has the wrong shape")
     for a in values:
-        if a.dtype != out.dtype and (
-            casting in ("no", "equiv") or (out.dtype == int64 and casting != "unsafe")
-        ):
+        if not can_cast(a.dtype, out.dtype, casting):
             raise TypeError("cannot cast input to the requested output dtype")
     # A later input can share memory with an earlier slice of the output.
-    values = [a.copy() if a._data is out._data else a for a in values]
+    values = [a.copy() if a._data.raw is out._data.raw else a for a in values]
     start = 0
     for a in values:
         stop = start + a.shape[axis]

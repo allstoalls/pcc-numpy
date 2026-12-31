@@ -28,7 +28,7 @@ All shipped implementations run as Python source.
   are in `public_rows`. For objects without `__all__` we use public names
   from `dir`. Aliases count in each scope. A dash in the last column means
   no Python function location was identified. Compare the two kind columns.
-  For example, `add` is a Python function here and a ufunc in NumPy.
+  For example, `add` is a ufunc in both packages. Test its loops separately.
 - [c-api.tsv](numpy-2.4.4/c-api.tsv) combines the named slots in
   `_core/code_generators/numpy_api.py` with the separate DType table in
   `_core/include/numpy/_public_dtype_api_table.h`. Reserved slots remain
@@ -46,16 +46,14 @@ support trees. Use these for behavior and measurement targets. Implement the
 numeric loops in Python. Keep `type-contract`, `reference-test`, `tooling`,
 `documentation`, `notice` and `support` files separate from the runtime port.
 
-## First work items
+## Next work items
 
-1. **Reduce a strided array.** Start with `sum` on `a[:, ::-1]` over a
-   negative axis, then handle empty axes and integer overflow. The upstream
-   wrapper in `_core/fromnumeric.py` dispatches into a reduction. Implement
-   that operation before wiring the wrapper into the public namespace.
-2. **Extend dtypes and ufuncs.** Implement promotion and casting decisions for
-   mixed scalar and array operands. Compare dtype, exception class, signed zero
-   and output aliasing. This unblocks more of the Python statistics, masking
-   and polynomial modules.
+1. **Qualify the native scalar hierarchy.** Check the
+   [complex subclass blocker](numerics.md#pcc-compiler-dependency) and repeat
+   the example on a compiler with the required runtime support.
+2. **Extend numerical checks.** The [numerical guide](numerics.md) covers
+   dtype resolution, ufuncs and reductions. Check mixed precision, structured
+   fields and exceptional inputs as more Python modules begin using them.
 3. **Verify an extension boundary.** Start with a consumer that reads strides
    and writes through a view. Keep the base alive until the last consumer
    releases it. This requires PCC support for the binary interface.
@@ -66,8 +64,8 @@ numeric loops in Python. Keep `type-contract`, `reference-test`, `tooling`,
 ## What changed in the adapted code
 
 The selected routines use local constructors and Python-backed strided views.
-They omit NumPy's dispatch decorators. The current model has two real dtypes,
-C-order allocation and no array subclasses. Functions that originally relied
+They omit NumPy's dispatch decorators. The array implementation uses
+C-order allocation and local ufunc dispatch. Functions that originally relied
 on native operations now use local primitives. For example, stacking calls
 [`concatenate`](../pcc_numpy/_join.py), `array_split` accumulates lengths in
 Python and `eye` writes diagonal positions through ordinary indexing.

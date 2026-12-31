@@ -1,0 +1,204 @@
+"""Standalone tests for storage, ufunc iteration, reductions and their boundaries."""
+
+import unittest
+
+import pcc_numpy as np
+
+
+class DTypes(unittest.TestCase):
+    def test_concrete_descriptors(self):
+        self.assertIs(type(np.dtype(">i4")), np.dtypes.Int32DType)
+        self.assertEqual(np.dtypes.Float32DType(), np.dtype("f4"))
+        self.assertIs(np.dtypes.Int8DType.type, np.int8)
+        self.assertEqual(np.dtypes.BytesDType(4).itemsize, 4)
+        values = np.array(["longer text", "δ"], dtype=np.dtypes.StringDType())
+        self.assertEqual((values + "!").tolist(), ["longer text!", "δ!"])
+        self.assertTrue(values.dtype.hasobject)
+        self.assertEqual(np.astype(np.array([1]), np.float32).dtype, np.float32)
+        self.assertEqual(np.min_scalar_type(-127), np.int8)
+
+    def test_tolerance_comparison(self):
+        self.assertTrue(np.allclose([1, np.inf], [1.000001, np.inf]))
+        self.assertTrue(np.array_equal([np.nan, 2], [np.nan, 2], equal_nan=True))
+        self.assertFalse(np.array_equal([1], [1, 1]))
+        self.assertFalse(np.isclose(0.0, 0.1))
+
+    def test_integer_input_and_arithmetic_are_different(self):
+        for code in ("i1", "i2", "i4", "i8", "u1", "u2", "u4", "u8"):
+            info = np.iinfo(code)
+            a = np.array([info.max], dtype=code)
+            self.assertEqual((a + 1).item(), info.min)
+            self.assertEqual(a.itemsize * 8, info.bits)
+            self.assertEqual(a[0].dtype, a.dtype)
+            self.assertEqual(a[0].item(), info.max)
+            with self.assertRaises(OverflowError):
+                np.array([info.max + 1], dtype=code)
+        self.assertEqual(np.array([255]).astype("i1").item(), -1)
+        self.assertEqual(np.int8(127) + 1, -128)
+        self.assertTrue(np.issubdtype(np.int16, np.signedinteger))
+        self.assertFalse(isinstance(np.int16(4), int))
+        self.assertIsInstance(np.complex128(1j), complex)
+        self.assertNotIsInstance(np.complex64(1j), complex)
+
+    def test_representation_and_views(self):
+        values = np.array([1, 256], dtype=">i2")
+        self.assertEqual(values.tobytes(), b"\0\1\1\0")
+        self.assertEqual(values.view("u1").tolist(), [0, 1, 1, 0])
+        self.assertEqual(values[::-1].tobytes(), b"\1\0\0\1")
+        self.assertEqual(np.dtype("float32").type, np.float32)
+        self.assertEqual(np.float16(1 + 2**-11).item(), 1)
+        self.assertEqual(np.float16(2**-24).item(), 2**-24)
+        self.assertEqual(np.finfo("e").max, 65504)
+        a = np.array([1 + 2j, 2 - 3j], dtype="complex64")
+        a[::-1].imag[0] = 4
+        a.real[0] = -1
+        self.assertEqual(a.tolist(), [-1 + 2j, 2 + 4j])
+        self.assertEqual(a.imag.strides, (8,))
+        self.assertIs(a.imag.base, a)
+        self.assertEqual(np.abs(a).dtype, np.float32)
+        self.assertEqual(np.conj(a).tolist(), [-1 - 2j, 2 - 4j])
+
+    def test_records_object_and_dates(self):
+        dt = np.dtype([("key", "<u2"), ("weight", ">f4")], align=True)
+        records = np.array([(1, 2.5), (2, 3.5)], dt)
+        self.assertEqual(dt.itemsize, 8)
+        self.assertEqual(dt.fields["weight"][1], 4)
+        records[::-1]["weight"][0] = 4.5
+        self.assertEqual(records.tolist(), [(1, 2.5), (2, 4.5)])
+        self.assertEqual(np.array(["ab", "abc"], "U2").tolist(), ["ab", "ab"])
+        token = object()
+        arr = np.array([token], dtype=object)
+        self.assertIs(arr.copy()[0], token)
+        days = np.array(["2000-02-29", "NaT", "2000-03-02"], "M8[D]")
+        self.assertEqual(str(days[0]), "2000-02-29")
+        self.assertEqual(np.isnat(days).tolist(), [False, True, False])
+        self.assertEqual(int(days[2] - days[0]), 2)
+        self.assertEqual(str((days + np.timedelta64(1, "D"))[0]), "2000-03-01")
+
+    def test_casting_and_weak_scalars(self):
+        self.assertEqual(np.promote_types("i2", "u2"), np.int32)
+        self.assertEqual(np.result_type(np.array([1], "f4"), 1.5), np.float32)
+        self.assertEqual(np.result_type(np.uint64, np.int64), np.float64)
+        self.assertFalse(np.can_cast("i8", "u8", "safe"))
+        self.assertTrue(np.can_cast("u2", "i2", "same_kind"))
+        a = np.array([1, 2], "int8")
+        self.assertIs(a.astype("i1", copy=False), a)
+        self.assertEqual((a + 1).dtype, np.int8)
+        with self.assertRaises(OverflowError):
+            np.add(a, 128)
+        with self.assertRaises(TypeError):
+            np.add(a, 0.5, out=a)
+        with self.assertRaises(TypeError):
+            a.astype("uint8", casting="safe")
+
+
+class Ufuncs(unittest.TestCase):
+    def test_call_and_overlap(self):
+        self.assertIsInstance(np.add, np.ufunc)
+        self.assertIs(np.divide, np.true_divide)
+        self.assertEqual((np.add.nin, np.add.nout, np.add.identity), (2, 1, 0))
+        self.assertEqual(
+            np.add.resolve_dtypes((np.dtype("i1"), int, None)), (np.int8,) * 3
+        )
+        a = np.arange(6, dtype="i2")
+        dest = a[1:]
+        result = np.multiply(
+            a[:-1], 3, out=dest, where=[True, False, True, True, False]
+        )
+        self.assertIs(result, dest)
+        self.assertEqual(a.tolist(), [0, 0, 2, 6, 9, 5])
+        self.assertEqual(np.add.outer([1, 2], [10, 20]).tolist(), [[11, 21], [12, 22]])
+        fraction = np.zeros(2)
+        f, w = np.modf([1.5, -3.75], out=(fraction, None))
+        self.assertIs(f, fraction)
+        self.assertEqual((f.tolist(), w.tolist()), ([0.5, -0.75], [1.0, -3.0]))
+
+    def test_unbuffered_at_and_custom_function(self):
+        a = np.zeros(4, int)
+        np.add.at(a, [0, 1, 1, -1], [2, 3, 4, 5])
+        self.assertEqual(a.tolist(), [2, 7, 0, 5])
+        np.negative.at(a, [1, 3])
+        self.assertEqual(a.tolist(), [2, -7, 0, -5])
+        b = np.zeros((2, 2), int)
+        np.add.at(b, ([1, 1, 0], [0, 0, 1]), 1)
+        self.assertEqual(b.tolist(), [[0, 1], [2, 0]])
+        f = np.frompyfunc(lambda x, y: x + "-" + y, 2, 1)
+        self.assertEqual(f(["a", "b"], "z").tolist(), ["a-z", "b-z"])
+
+        class Foreign(np.lib.mixins.NDArrayOperatorsMixin):
+            def __array_ufunc__(self, f, method, *args, **kwargs):
+                return f.__name__, method
+
+        self.assertEqual(Foreign() + 2, ("add", "__call__"))
+
+    def test_float_error_policy(self):
+        previous = np.geterr()
+        with self.assertRaises(FloatingPointError):
+            with np.errstate(divide="raise"):
+                np.divide(1, 0)
+        self.assertEqual(np.geterr(), previous)
+        with np.errstate(all="ignore"):
+            self.assertTrue(np.isnan(np.sqrt(-1.0)))
+            self.assertEqual(np.divide(1.0, -0.0), -np.inf)
+            self.assertTrue(np.signbit(np.sin(-0.0)))
+            self.assertTrue(np.signbit(np.negative(0.0)))
+            self.assertEqual(np.nextafter(np.float32(0), np.float32(1)), 2**-149)
+            self.assertEqual(np.ldexp(0.75, 3), 6.0)
+
+    def test_matrix_and_vectors(self):
+        m = np.arange(12).reshape(2, 2, 3)
+        v = np.array([1, 2, 3])
+        self.assertEqual((m @ v).tolist(), [[8, 26], [44, 62]])
+        self.assertEqual(np.matvec(m, v).tolist(), (m @ v).tolist())
+        self.assertEqual(np.vecdot([1j, 2], [1j, 2]), 5)
+        self.assertEqual(np.vecmat([1, 2], m).tolist(), [[6, 9, 12], [24, 27, 30]])
+
+
+class Reductions(unittest.TestCase):
+    def test_strides_masks_and_aliases(self):
+        a = np.arange(24, dtype="i2").reshape(2, 3, 4)[:, :, ::-1]
+        self.assertEqual(a.sum(axis=(-1, 0)).tolist(), [60, 92, 124])
+        self.assertEqual(a.sum(axis=(0, 2), keepdims=True).shape, (1, 3, 1))
+        self.assertEqual(
+            a.sum(axis=-1, where=[True, False, True, False], initial=2)[0].tolist(),
+            [6, 14, 22],
+        )
+        self.assertEqual(np.prod(np.ones(3, "u1")).dtype, np.uint64)
+        self.assertEqual(np.add.reduce([127, 1], dtype=np.int8), -128)
+        dest = a[0, :, 0]
+        self.assertIs(np.add.reduce(a, axis=(0, 2), out=dest), dest)
+        self.assertEqual(dest.tolist(), [60, 92, 124])
+
+    def test_empty_and_scalar(self):
+        x = np.zeros((2, 0), int)
+        self.assertEqual(x.sum(axis=1).tolist(), [0, 0])
+        self.assertEqual(x.prod(axis=1).tolist(), [1, 1])
+        self.assertEqual(x.all(axis=1).tolist(), [True, True])
+        self.assertEqual(x.any(axis=1).tolist(), [False, False])
+        self.assertEqual(x.max(axis=1, initial=-2).tolist(), [-2, -2])
+        self.assertEqual(np.add.reduce(np.array(3)), 3)
+        self.assertEqual(np.sum([1, 2], axis=()).tolist(), [1, 2])
+        with self.assertRaises(ValueError):
+            np.min(x, axis=1)
+        with self.assertRaises(ValueError):
+            np.max([1, 2], where=[True, False])
+        with self.assertRaises(ValueError):
+            np.subtract.reduce(x, axis=None)
+        with self.assertRaises(ValueError):
+            a = np.arange(4).reshape(2, 2)
+            a.sum(axis=(0, -2))
+
+    def test_scans_and_statistics(self):
+        a = np.arange(8)
+        self.assertEqual(np.add.reduceat(a, [0, 4, 2, 7]).tolist(), [6, 4, 20, 7])
+        self.assertEqual(np.multiply.accumulate([2, 3, 4]).tolist(), [2, 6, 24])
+        self.assertEqual(
+            np.cumulative_sum([2, 3, 4], include_initial=True).tolist(), [0, 2, 5, 9]
+        )
+        self.assertEqual(np.average([1, 2, 3], weights=[1, 1, 2]), 2.25)
+        self.assertEqual(np.nanmean([2.0, np.nan, 4.0]), 3.0)
+        self.assertEqual(np.nanargmax([1.0, np.nan, 5.0]), 2)
+        self.assertEqual(np.var([1, 2, 3], ddof=1), 1.0)
+        self.assertEqual(np.std([1.0, 3.0]), 1.0)
+        self.assertEqual(np.median([4.0, 3.0, 1.0, 5.0]), 3.5)
+        self.assertEqual(np.argmin([4.0, 3.0, 1.0, 1.0]), 2)

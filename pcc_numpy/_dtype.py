@@ -1,67 +1,639 @@
-"""Native-endian storage types and conversion rules."""
+"""Data descriptors, scalar conversion, promotion and cast safety."""
+
+import sys
+
+from . import _scalars as s
+from ._storage import Buffer, rounded
+from ._time import UNITS, datetime64, timedelta64, unpack
+
+# char: (kind, bytes, dtype number, Python scalar)
+_TYPES = {
+    "?": ("b", 1, 0, s.bool_),
+    "b": ("i", 1, 1, s.int8),
+    "B": ("u", 1, 2, s.uint8),
+    "h": ("i", 2, 3, s.int16),
+    "H": ("u", 2, 4, s.uint16),
+    "i": ("i", 4, 5, s.int32),
+    "I": ("u", 4, 6, s.uint32),
+    "l": ("i", 8, 7, s.int64),
+    "L": ("u", 8, 8, s.uint64),
+    "q": ("i", 8, 9, s.longlong),
+    "Q": ("u", 8, 10, s.ulonglong),
+    "e": ("f", 2, 23, s.float16),
+    "f": ("f", 4, 11, s.float32),
+    "d": ("f", 8, 12, s.float64),
+    "F": ("c", 8, 14, s.complex64),
+    "D": ("c", 16, 15, s.complex128),
+    "g": ("f", 8, 13, s.longdouble),
+    "G": ("c", 16, 16, s.clongdouble),
+    "T": ("T", 16, 2056, str),
+    "O": ("O", 8, 17, s.object_),
+    "S": ("S", 0, 18, s.bytes_),
+    "U": ("U", 0, 19, s.str_),
+    "V": ("V", 0, 20, s.void),
+    "M": ("M", 8, 21, datetime64),
+    "m": ("m", 8, 22, timedelta64),
+}
+_NATIVE = "<" if sys.byteorder == "little" else ">"
+_BUILTINS = {
+    int: "l",
+    float: "d",
+    complex: "D",
+    bool: "?",
+    str: "U",
+    bytes: "S",
+    object: "O",
+}
+_NAMES = {
+    "bool": "?",
+    "bool_": "?",
+    "int": "l",
+    "int_": "l",
+    "intp": "l",
+    "uintp": "L",
+    "uint": "L",
+    "byte": "b",
+    "ubyte": "B",
+    "short": "h",
+    "ushort": "H",
+    "intc": "i",
+    "uintc": "I",
+    "long": "l",
+    "ulong": "L",
+    "half": "e",
+    "single": "f",
+    "double": "d",
+    "float": "d",
+    "longdouble": "d",
+    "clongdouble": "D",
+    "complex": "D",
+    "csingle": "F",
+    "cdouble": "D",
+    "object": "O",
+    "object_": "O",
+    "bytes": "S",
+    "str": "U",
+    "unicode": "U",
+    "void": "V",
+    "a": "S",
+    "?": "?",
+}
+for _code, (_kind, _size, _num, _type) in _TYPES.items():
+    if _code == "T":
+        continue
+    _NAMES[_type.__name__] = _code
+    if _size:
+        _NAMES.setdefault(_kind + str(_size), _code)
+    _BUILTINS[_type] = _code
+
+
+def _product(shape):
+    size = 1
+    for n in shape:
+        if not isinstance(n, int) or n < 0:
+            raise ValueError("invalid shape in dtype")
+        size *= n
+    return size
 
 
 class dtype:
-    """A descriptor for the element layout of an array."""
+    """Describe one array element, including byte order and optional fields."""
 
-    __slots__ = ("_name",)
-    itemsize = 8
+    def __new__(cls, spec=None, align=False, copy=False, metadata=None):
+        if cls is dtype:
+            from .dtypes import _CLASSES
 
-    def __init__(self, spec):
+            if isinstance(spec, dtype):
+                code = spec.char
+            elif spec is None:
+                code = "d"
+            elif isinstance(spec, type):
+                code = _BUILTINS.get(spec)
+            elif isinstance(spec, str):
+                key = spec.lstrip("|=<>").partition("[")[0]
+                if len(key) > 1 and key[0] in "aSUV" and key[1:].isdigit():
+                    key = key[0]
+                code = _NAMES.get(key, key)
+            elif isinstance(spec, tuple) and len(spec) == 2:
+                base = dtype(spec[0])
+                code = (
+                    base.char
+                    if (
+                        spec[1] == ()
+                        or (
+                            isinstance(spec[1], int)
+                            and base.kind in "SUV"
+                            and not base.itemsize
+                        )
+                    )
+                    else "V"
+                )
+            else:
+                code = "V"
+            cls = _CLASSES.get(code, dtype)
+        return object.__new__(cls)
+
+    def __init__(self, spec=None, align=False, copy=False, metadata=None):
+        self.fields = None
+        self.names = None
+        self.subdtype = None
+        self.shape = ()
+        self.unit = "generic"
+        self.metadata = metadata
+        self.isalignedstruct = False
         if isinstance(spec, dtype):
-            self._name = spec.name
-        elif spec is int or spec == "int64":
-            self._name = "int64"
-        elif spec is float or spec == "float64":
-            self._name = "float64"
+            self.__dict__.update(spec.__dict__)
+            if metadata is not None:
+                self.metadata = metadata
+            return
+        if isinstance(spec, (list, dict)):
+            self._record(spec, align)
+            return
+        if isinstance(spec, tuple):
+            base, shape = spec
+            base = dtype(base)
+            if isinstance(shape, int) and base.kind in "SUV" and not base.itemsize:
+                self.__init__(base.kind + str(shape))
+                return
+            shape = (shape,) if isinstance(shape, int) else tuple(shape)
+            if not shape:
+                self.__init__(base)
+                return
+            if base.hasobject:
+                raise TypeError("object subarrays are unsupported")
+            self.__init__("V" + str(_product(shape) * base.itemsize))
+            self.subdtype = (base, shape)
+            self.shape = shape
+            self.alignment = base.alignment
+            return
+        if spec is None:
+            spec = self._code
+        if isinstance(spec, int) and getattr(self, "_code", None) in ("S", "U", "V"):
+            spec = self._code + str(spec)
+        if isinstance(spec, type):
+            spec = _BUILTINS.get(spec)
+        if not isinstance(spec, str) or not spec:
+            raise TypeError(f"Cannot interpret {spec!r} as a data type")
+        order = "="
+        if spec[0] in "|=<>":
+            order, spec = spec[0], spec[1:]
+        if "[" in spec and spec.endswith("]"):
+            spec, self.unit = spec[:-1].split("[", 1)
+            unpack(self.unit)
+        length = None
+        if len(spec) > 1 and spec[0] in "aSUV" and spec[1:].isdigit():
+            length = int(spec[1:])
+            spec = spec[0]
+        self.char = _NAMES.get(spec, spec)
+        if self.char not in _TYPES:
+            raise TypeError(f"unknown dtype {spec!r}")
+        self.kind, self.itemsize, self.num, self.type = _TYPES[self.char]
+        kind = self.kind
+        if self.unit != "generic" and kind not in "Mm":
+            raise TypeError("only time dtypes have units")
+        if length is not None:
+            self.itemsize = length * (4 if kind == "U" else 1)
+        self.byteorder = (
+            "|"
+            if self.itemsize == 1 or kind in "SVOT"
+            else ("=" if order in ("|", _NATIVE) else order)
+        )
+        self.alignment = {"S": 1, "V": 1, "U": 4, "T": 8, "c": self.itemsize // 2}.get(
+            kind, self.itemsize
+        )
+        self.name = {
+            "b": "bool",
+            "O": "object",
+            "T": "StringDType128",
+            "M": "datetime64",
+            "m": "timedelta64",
+            "S": "bytes",
+            "U": "str",
+            "V": "void",
+        }.get(kind, self.type.__name__)
+        if self.char in "gG":
+            self.name = "float64" if self.char == "g" else "complex128"
+        if kind in "iu":
+            self.name = ("uint" if kind == "u" else "int") + str(self.itemsize * 8)
+        if kind in "SUV" and self.itemsize:
+            self.name += str(8 * self.itemsize)
+        if self.unit != "generic":
+            self.name += "[" + self.unit + "]"
+
+    def _record(self, spec, align):
+        offset = 0
+        alignment = 1
+        fields = {}
+        if isinstance(spec, dict):
+            entries = list(zip(spec["names"], spec["formats"], strict=True))
+            starts = spec.get("offsets")
         else:
-            raise TypeError("expected int64 or float64")
+            entries = spec
+            starts = None
+        for i, entry in enumerate(entries):
+            name, format_ = entry[:2]
+            name = name or f"f{i}"
+            if not isinstance(name, str) or name in fields:
+                raise ValueError("invalid or duplicate field name")
+            dt = dtype((format_, entry[2]) if len(entry) == 3 else format_)
+            if dt.hasobject:
+                raise TypeError("object fields are unsupported")
+            if align:
+                alignment = max(alignment, dt.alignment)
+                offset += -offset % dt.alignment
+            start = starts[i] if starts is not None else offset
+            if start < 0 or (align and start % dt.alignment):
+                raise ValueError("invalid field offset")
+            fields[name] = (dt, start)
+            offset = max(offset, start + dt.itemsize)
+        offset += -offset % alignment
+        size = spec.get("itemsize", offset) if isinstance(spec, dict) else offset
+        if size < offset or size % alignment:
+            raise ValueError("invalid record size")
+        self.__init__("V" + str(size))
+        self.alignment = alignment
+        self.fields = fields
+        self.names = tuple(fields)
+        self.isalignedstruct = align
 
     @property
-    def name(self):
-        return self._name
+    def base(self):
+        return self.subdtype[0] if self.subdtype else self
+
+    @property
+    def ndim(self):
+        return len(self.shape)
+
+    @property
+    def hasobject(self):
+        return self.kind in "OT"
+
+    @property
+    def isnative(self):
+        if self.fields is not None:
+            return all(t.isnative for t, _ in self.fields.values())
+        return self.byteorder in ("=", "|")
+
+    @property
+    def order(self):
+        return (
+            sys.byteorder
+            if self.isnative
+            else ("big" if self.byteorder == ">" else "little")
+        )
+
+    @property
+    def component(self):
+        if self.kind != "c":
+            return self
+        return dtype(self.byteorder + "f" + str(self.itemsize // 2))
+
+    @property
+    def str(self):
+        if self.kind == "T":
+            return "StringDType()"
+        order = _NATIVE if self.byteorder == "=" else self.byteorder
+        count = self.itemsize // 4 if self.kind == "U" else self.itemsize
+        unit = "[" + self.unit + "]" if self.unit != "generic" else ""
+        return order + self.kind + ("" if self.kind == "O" else str(count)) + unit
+
+    @property
+    def descr(self):
+        if self.fields is None:
+            return [("", self.str)]
+        return [
+            (k, t.base.str, t.shape) if t.shape else (k, t.str)
+            for k, (t, _) in self.fields.items()
+        ]
+
+    def __getitem__(self, key):
+        if self.fields is None:
+            raise KeyError(key)
+        if isinstance(key, int):
+            key = self.names[key]
+        return self.fields[key][0]
 
     def __repr__(self):
-        return f"dtype('{self._name}')"
+        return f"dtype({str(self)!r})"
 
     def __str__(self):
-        return self._name
+        if self.fields is not None:
+            return str(self.descr)
+        if self.subdtype:
+            return str(self.subdtype)
+        return self.name if self.isnative and self.kind not in "SUVT" else self.str
 
     def __eq__(self, other):
-        if isinstance(other, dtype):
-            return self._name == other.name
-        if isinstance(other, str):
-            return self._name == other
-        return NotImplemented
+        if not isinstance(other, dtype):
+            if not isinstance(other, (str, type)):
+                return False
+            try:
+                other = dtype(other)
+            except TypeError:
+                return False
+        return (
+            self.str == other.str
+            and self.fields == other.fields
+            and self.names == other.names
+            and self.subdtype == other.subdtype
+        )
 
     def __hash__(self):
-        return hash(self._name)
+        return hash(self.str)
+
+    def newbyteorder(self, new_order="S"):
+        code = new_order[0].upper()
+        if self.fields is not None:
+            return dtype(
+                dict(
+                    names=self.names,
+                    formats=[
+                        t.newbyteorder(new_order) for t, _ in self.fields.values()
+                    ],
+                    offsets=[i for _, i in self.fields.values()],
+                    itemsize=self.itemsize,
+                ),
+                align=self.isalignedstruct,
+            )
+        if self.subdtype:
+            return dtype((self.base.newbyteorder(new_order), self.shape))
+        if code in ("I", "|") or self.byteorder == "|":
+            return self
+        if code == "S":
+            code = ">" if self.order == "little" else "<"
+        code = {"L": "<", "B": ">", "N": "="}.get(code, code)
+        if code not in ("<", ">", "="):
+            raise ValueError("unknown byte order")
+        return dtype(code + self.str[1:])
 
     def allocate(self, size):
-        code = "q" if self._name == "int64" else "d"
-        return memoryview(bytearray(size * self.itemsize)).cast(code)
+        return Buffer(self, size)
 
-    def convert(self, value):
-        if type(value) not in (int, float):
-            raise TypeError("expected an integer or a float")
-        if self._name == "float64":
-            return float(value)
-        value = int(value)
-        if not -(1 << 63) <= value < (1 << 63):
-            raise OverflowError("integer is outside the int64 range")
-        return value
+    def convert(self, value, casting=False):
+        k = self.kind
+        if isinstance(value, s._Value) and k != "O":
+            value = value.item()
+            casting = True
+        if self.fields is not None:
+            if not isinstance(value, tuple):
+                value = (value,) * len(self.names)
+            return tuple(
+                t.convert(x, casting)
+                for (t, _), x in zip(self.fields.values(), value, strict=True)
+            )
+        if self.subdtype:
+            if len(value) != _product(self.shape):
+                raise ValueError("incorrect field shape")
+            return tuple(self.base.convert(v, casting) for v in value)
+        if k == "O":
+            return value
+        if k == "T":
+            return str(value)
+        if k == "b":
+            return bool(value)
+        if k in "mM":
+            return int(self.type(value, self.unit))
+        if k == "U":
+            return (value.decode("ascii") if isinstance(value, bytes) else str(value))[
+                : self.itemsize // 4
+            ]
+        if k in "SV":
+            return (
+                bytes(value)
+                if isinstance(value, (bytes, bytearray))
+                else str(value).encode("ascii")
+            )[: self.itemsize]
+        if k == "c":
+            z = complex(value)
+            return complex(
+                rounded(z.real, self.itemsize // 2), rounded(z.imag, self.itemsize // 2)
+            )
+        if isinstance(value, complex) and casting:
+            value = value.real
+        if k == "f":
+            return rounded(value, self.itemsize)
+        v = int(value)
+        limit = 1 << (8 * self.itemsize)
+        lo = -limit // 2 if k == "i" else 0
+        if not lo <= v < lo + limit:
+            if (
+                not casting
+                and isinstance(value, int)
+                and not isinstance(value, s.generic)
+            ):
+                raise OverflowError(f"Python integer {v} out of bounds for {self.name}")
+            v = (v - lo) % limit + lo
+        return v
+
+    def scalar(self, value, casting=False):
+        value = self.convert(value, casting)
+        if self.kind in "mM":
+            return self.type(value, self.unit)
+        if self.kind in "OV":
+            return value
+        return self.type(value)
 
 
-int64 = dtype("int64")
-float64 = dtype("float64")
+def infer_scalar(value):
+    if isinstance(value, s.generic):
+        return value.dtype
+    if isinstance(value, int) and not -(1 << 63) <= value < 1 << 63:
+        return dtype("uint64" if 0 <= value < 1 << 64 else object)
+    if isinstance(value, (str, bytes)):
+        return dtype(("U" if isinstance(value, str) else "S") + str(max(1, len(value))))
+    return dtype(type(value) if type(value) in _BUILTINS else object)
 
 
-def promote(left, right):
-    if left == float64 or right == float64:
-        return float64
-    return int64
+def _as_dtype(a):
+    if not isinstance(a, type) and hasattr(a, "dtype"):
+        return a.dtype
+    return dtype(a)
 
 
-def wrap_int64(value):
-    """Arithmetic wraps, while out-of-range Python input raises on conversion."""
-    return (value + (1 << 63)) % (1 << 64) - (1 << 63)
+def _chars(dt):
+    if dt.kind in "US":
+        return dt.itemsize // (4 if dt.kind == "U" else 1)
+    if dt.kind in "iu":
+        bits = 8 * dt.itemsize
+        return len(str(-(1 << (bits - 1)) if dt.kind == "i" else (1 << bits) - 1))
+    return {"b": 5, "f": 32, "c": 64}.get(dt.kind, 0)
+
+
+def promote_types(left, right):
+    a, b = dtype(left), dtype(right)
+    if a == b:
+        return a.newbyteorder("=") if not a.isnative else a
+    if "O" in (a.kind, b.kind):
+        return dtype(object)
+    if "T" in (a.kind, b.kind):
+        if a.kind in "TU" and b.kind in "TU":
+            return dtype("T")
+        raise TypeError("cannot promote a variable string with this dtype")
+    if "V" in (a.kind, b.kind):
+        raise TypeError("incompatible structured dtypes")
+    if a.kind in "mM" or b.kind in "mM":
+        if a.kind not in "mM" or b.kind not in "mM":
+            time = b if b.kind in "mM" else a
+            other = a if time is b else b
+            if time.kind == "m" and other.kind in "biu":
+                return time
+            raise TypeError("incompatible date and numeric types")
+        unit = max(
+            (a.unit, b.unit),
+            key=lambda u: -1 if u == "generic" else UNITS.index(unpack(u)[0]),
+        )
+        return dtype(("M" if "M" in (a.kind, b.kind) else "m") + "8[" + unit + "]")
+    if a.kind in "US" or b.kind in "US":
+        return dtype(
+            ("U" if "U" in (a.kind, b.kind) else "S") + str(max(_chars(a), _chars(b)))
+        )
+    if "buifc".index(a.kind) > "buifc".index(b.kind):
+        a, b = b, a
+    if a.kind == "b":
+        return b.newbyteorder("=")
+    if a.kind == b.kind:
+        return dtype(a.kind + str(max(a.itemsize, b.itemsize)))
+    if b.kind == "i":
+        width = max(2 * a.itemsize, b.itemsize)
+        return dtype("i" + str(width) if width <= 8 else "d")
+    need = a.itemsize if a.kind == "f" else min(8, a.itemsize * 2)
+    return dtype(b.kind + str(max(b.itemsize, need * (2 if b.kind == "c" else 1))))
+
+
+promote = promote_types
+
+
+def result_type(*args):
+    if not args:
+        raise ValueError("at least one array or dtype is required")
+    strong = None
+    weak = []
+    for x in args:
+        if type(x) in (bool, int, float, complex):
+            weak.append(infer_scalar(x))
+        else:
+            t = _as_dtype(x)
+            strong = t if strong is None else promote_types(strong, t)
+    for t in weak:
+        if strong is None:
+            strong = t
+        elif strong.kind == "b" or strong.kind == "O" or t.kind == "O":
+            strong = promote_types(strong, t)
+        elif t.kind == "c" and strong.kind != "c":
+            strong = dtype("F" if strong.kind == "f" and strong.itemsize <= 4 else "D")
+        elif t.kind == "f" and strong.kind in "iu":
+            strong = t
+    return strong.newbyteorder("=")
+
+
+def can_cast(source, target, casting="safe"):
+    if type(source) in (int, float, bool, complex):
+        raise TypeError("can_cast requires an array, scalar type or dtype")
+    a, b = _as_dtype(source), dtype(target)
+    if casting not in ("no", "equiv", "safe", "same_kind", "unsafe"):
+        raise ValueError("invalid casting mode")
+    if casting == "unsafe" or a == b:
+        return True
+    if casting == "no":
+        return False
+    if a.newbyteorder("=") == b.newbyteorder("="):
+        return True
+    if casting == "equiv":
+        return False
+    if b.kind == "O" or (b.kind == "T" and a.kind == "U"):
+        return True
+    if a.kind == "O":
+        return False
+    if casting == "same_kind":
+        order = "buifcSU"
+        if a.kind in order and b.kind in order:
+            return order.index(a.kind) <= order.index(b.kind)
+        return a.kind == b.kind
+    try:
+        return promote_types(a, b) == b.newbyteorder("=")
+    except TypeError:
+        return False
+
+
+def issubdtype(a, b):
+    left = a if isinstance(a, type) and issubclass(a, s.generic) else dtype(a).type
+    right = b if isinstance(b, type) and issubclass(b, s.generic) else dtype(b).type
+    return issubclass(left, right)
+
+
+def isdtype(spec, kind):
+    dt = dtype(spec)
+    if isinstance(kind, tuple):
+        return any(isdtype(dt, k) for k in kind)
+    if not isinstance(kind, str):
+        return dt == dtype(kind)
+    groups = {
+        "bool": "b",
+        "signed integer": "i",
+        "unsigned integer": "u",
+        "integral": "iu",
+        "real floating": "f",
+        "complex floating": "c",
+        "numeric": "iufc",
+    }
+    if kind not in groups:
+        raise ValueError("unknown dtype kind")
+    return dt.kind in groups[kind]
+
+
+class iinfo:
+    def __init__(self, spec):
+        self.dtype = _as_dtype(spec)
+        self.kind = self.dtype.kind
+        if self.kind not in "iu":
+            raise ValueError("expected an integer dtype")
+        self.bits = 8 * self.dtype.itemsize
+        self.min = -(1 << (self.bits - 1)) if self.kind == "i" else 0
+        self.max = self.min + (1 << self.bits) - 1
+
+
+class finfo:
+    def __init__(self, spec):
+        self.dtype = _as_dtype(spec).component
+        if self.dtype.kind != "f":
+            raise ValueError("expected a floating dtype")
+        self.bits = 8 * self.dtype.itemsize
+        self.nmant, self.iexp, self.precision = {
+            16: (10, 5, 3),
+            32: (23, 8, 6),
+            64: (52, 11, 15),
+        }[self.bits]
+        self.maxexp = 1 << (self.iexp - 1)
+        self.minexp = 2 - self.maxexp
+        self.machep = -self.nmant
+        self.negep = self.machep - 1
+        self.eps = 2.0**self.machep
+        self.epsneg = self.eps / 2
+        self.tiny = self.smallest_normal = 2.0**self.minexp
+        self.smallest_subnormal = self.tiny * self.eps
+        self.max = (2.0 - self.eps) * 2.0 ** (self.maxexp - 1)
+        self.min = -self.max
+        self.resolution = 10.0**-self.precision
+
+
+def min_scalar_type(value):
+    if hasattr(value, "ndim") and value.ndim:
+        return value.dtype
+    if hasattr(value, "item"):
+        value = value.item()
+    if isinstance(value, bool):
+        return dtype(bool)
+    if isinstance(value, int):
+        for size in (1, 2, 4, 8):
+            dt = dtype(("u" if value >= 0 else "i") + str(size))
+            limits = iinfo(dt)
+            if limits.min <= value <= limits.max:
+                return dt
+        return dtype(object)
+    if isinstance(value, float):
+        if abs(value) < 65000 or value != value or abs(value) == float("inf"):
+            return dtype("e")
+        return dtype("f" if abs(value) < 3.4e38 else "d")
+    if isinstance(value, complex):
+        return dtype("F" if max(abs(value.real), abs(value.imag)) < 3.4e38 else "D")
+    return infer_scalar(value)

@@ -1,54 +1,111 @@
-"""Numeric loops over strided arrays. No external kernels or dispatch."""
+"""NumPy-compatible names, aliases and reduction identities."""
 
-from ._array import asarray, ndarray
-from ._dtype import int64, promote, wrap_int64
-from ._layout import broadcast_shape, broadcast_strides, offsets
+from ._ufunc import ufunc
 
+absolute = ufunc("absolute", 1)
+add = ufunc("add", 2, 0)
+arccos = ufunc("arccos", 1)
+arccosh = ufunc("arccosh", 1)
+arcsin = ufunc("arcsin", 1)
+arcsinh = ufunc("arcsinh", 1)
+arctan = ufunc("arctan", 1)
+arctan2 = ufunc("arctan2", 2)
+arctanh = ufunc("arctanh", 1)
+bitwise_and = ufunc("bitwise_and", 2, -1)
+bitwise_count = ufunc("bitwise_count", 1)
+bitwise_or = ufunc("bitwise_or", 2, 0)
+bitwise_xor = ufunc("bitwise_xor", 2, 0)
+cbrt = ufunc("cbrt", 1)
+ceil = ufunc("ceil", 1)
+conjugate = ufunc("conjugate", 1)
+copysign = ufunc("copysign", 2)
+cos = ufunc("cos", 1)
+cosh = ufunc("cosh", 1)
+deg2rad = ufunc("deg2rad", 1)
+degrees = ufunc("degrees", 1)
+divide = ufunc("divide", 2)
+divmod = ufunc("divmod", 2, nout=2)
+equal = ufunc("equal", 2)
+exp = ufunc("exp", 1)
+exp2 = ufunc("exp2", 1)
+expm1 = ufunc("expm1", 1)
+fabs = ufunc("fabs", 1)
+float_power = ufunc("float_power", 2)
+floor = ufunc("floor", 1)
+floor_divide = ufunc("floor_divide", 2)
+fmax = ufunc("fmax", 2, reorderable=True)
+fmin = ufunc("fmin", 2, reorderable=True)
+fmod = ufunc("fmod", 2)
+frexp = ufunc("frexp", 1, nout=2)
+gcd = ufunc("gcd", 2, 0)
+greater = ufunc("greater", 2)
+greater_equal = ufunc("greater_equal", 2)
+heaviside = ufunc("heaviside", 2)
+hypot = ufunc("hypot", 2, 0)
+invert = ufunc("invert", 1)
+isfinite = ufunc("isfinite", 1)
+isinf = ufunc("isinf", 1)
+isnan = ufunc("isnan", 1)
+isnat = ufunc("isnat", 1)
+lcm = ufunc("lcm", 2)
+ldexp = ufunc("ldexp", 2)
+left_shift = ufunc("left_shift", 2)
+less = ufunc("less", 2)
+less_equal = ufunc("less_equal", 2)
+log = ufunc("log", 1)
+log10 = ufunc("log10", 1)
+log1p = ufunc("log1p", 1)
+log2 = ufunc("log2", 1)
+logaddexp = ufunc("logaddexp", 2, -float("inf"))
+logaddexp2 = ufunc("logaddexp2", 2, -float("inf"))
+logical_and = ufunc("logical_and", 2, True)
+logical_not = ufunc("logical_not", 1)
+logical_or = ufunc("logical_or", 2, False)
+logical_xor = ufunc("logical_xor", 2, False)
+matmul = ufunc("matmul", 2)
+matvec = ufunc("matvec", 2)
+maximum = ufunc("maximum", 2, reorderable=True)
+minimum = ufunc("minimum", 2, reorderable=True)
+modf = ufunc("modf", 1, nout=2)
+multiply = ufunc("multiply", 2, 1)
+negative = ufunc("negative", 1)
+nextafter = ufunc("nextafter", 2)
+not_equal = ufunc("not_equal", 2)
+positive = ufunc("positive", 1)
+power = ufunc("power", 2)
+rad2deg = ufunc("rad2deg", 1)
+radians = ufunc("radians", 1)
+reciprocal = ufunc("reciprocal", 1)
+remainder = ufunc("remainder", 2)
+right_shift = ufunc("right_shift", 2)
+rint = ufunc("rint", 1)
+sign = ufunc("sign", 1)
+signbit = ufunc("signbit", 1)
+sin = ufunc("sin", 1)
+sinh = ufunc("sinh", 1)
+spacing = ufunc("spacing", 1)
+sqrt = ufunc("sqrt", 1)
+square = ufunc("square", 1)
+subtract = ufunc("subtract", 2)
+tan = ufunc("tan", 1)
+tanh = ufunc("tanh", 1)
+trunc = ufunc("trunc", 1)
+vecdot = ufunc("vecdot", 2)
+vecmat = ufunc("vecmat", 2)
 
-def _binary(left, right, operation):
-    a, b = asarray(left), asarray(right)
-    shape = broadcast_shape(a.shape, b.shape)
-    out = ndarray(shape, promote(a.dtype, b.dtype))
-    a_steps = broadcast_strides(a.shape, a._strides, shape)
-    b_steps = broadcast_strides(b.shape, b._strides, shape)
-    a_indices = offsets(shape, a_steps, a._offset)
-    b_indices = offsets(shape, b_steps, b._offset)
-    integer = out.dtype == int64
-    for k, (i, j) in enumerate(zip(a_indices, b_indices, strict=True)):
-        value = operation(a._data[i], b._data[j])
-        out._data[k] = wrap_int64(value) if integer else value
-    return out if shape else out[()]
-
-
-def add(left, right):
-    return _binary(left, right, lambda x, y: x + y)
-
-
-def multiply(left, right):
-    return _binary(left, right, lambda x, y: x * y)
-
-
-def matmul(left, right):
-    """Multiply two matrices directly from their views, including negative strides."""
-    a, b = asarray(left), asarray(right)
-    if a.ndim != 2 or b.ndim != 2:
-        raise NotImplementedError("matmul currently supports two matrices")
-    rows, depth = a.shape
-    if depth != b.shape[0]:
-        raise ValueError("inner dimensions must match")
-    cols = b.shape[1]
-    out = ndarray((rows, cols), promote(a.dtype, b.dtype))
-    integer = out.dtype == int64
-    a_row, a_col = a._strides
-    b_row, b_col = b._strides
-    for i in range(rows):
-        for j in range(cols):
-            x = a._offset + i * a_row
-            y = b._offset + j * b_col
-            total = 0 if integer else 0.0
-            for _ in range(depth):
-                total += a._data[x] * b._data[y]
-                x += a_col
-                y += b_row
-            out._data[i * cols + j] = wrap_int64(total) if integer else total
-    return out
+abs = absolute
+acos = arccos
+acosh = arccosh
+asin = arcsin
+asinh = arcsinh
+atan = arctan
+atan2 = arctan2
+atanh = arctanh
+bitwise_invert = invert
+bitwise_not = invert
+bitwise_left_shift = left_shift
+bitwise_right_shift = right_shift
+conj = conjugate
+mod = remainder
+pow = power
+true_divide = divide

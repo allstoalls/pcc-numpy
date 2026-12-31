@@ -36,6 +36,9 @@ _core/numeric.py:1894	fromfunction	adapted	pcc_numpy/_grid.py:33
 _core/numeric.py:2063	binary_repr	same-body	pcc_numpy/_numbers.py:11
 _core/numeric.py:2170	base_repr	same-body	pcc_numpy/_numbers.py:52
 _core/numeric.py:2244	identity	adapted	pcc_numpy/_grid.py:58
+_core/numeric.py:2291	allclose	same-body	pcc_numpy/_comparison.py:15
+_core/numeric.py:2385	isclose	adapted	pcc_numpy/_comparison.py:21
+_core/numeric.py:2536	array_equal	adapted	pcc_numpy/_comparison.py:37
 _core/numeric.py:910	outer	adapted	pcc_numpy/_grid.py:42
 _core/numerictypes.py:294	issubclass_	same-body	pcc_numpy/_core/numerictypes.py:7
 _core/printoptions.py	*	copied	pcc_numpy/_core/printoptions.py
@@ -109,6 +112,7 @@ lib/_type_check_impl.py:132	imag	adapted	pcc_numpy/_manipulation.py:310
 lib/_type_check_impl.py:85	real	adapted	pcc_numpy/_manipulation.py:302
 lib/_utils_impl.py:583	safe_eval	same-body	pcc_numpy/lib/_utils_impl.py:10
 lib/_version.py	*	relocated	pcc_numpy/lib/_version.py
+lib/mixins.py	*	relocated	pcc_numpy/lib/mixins.py
 linalg/_linalg.py:115	LinAlgError	same-body	pcc_numpy/linalg/__init__.py:7
 ma/core.py:141	MAError	same-body	pcc_numpy/ma/core.py:14
 ma/core.py:149	MaskError	same-body	pcc_numpy/ma/core.py:20

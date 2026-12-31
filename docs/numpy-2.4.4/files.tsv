@@ -1507,7 +1507,7 @@ lib/format.py	python-port	io	477
 lib/format.pyi	type-contract	io	852
 lib/introspect.py	python-port	lib	2749
 lib/introspect.pyi	type-contract	lib	152
-lib/mixins.py	python-port	lib	7195
+lib/mixins.py	relocated	lib	7195
 lib/mixins.pyi	type-contract	lib	3182
 lib/npyio.py	python-port	io	68
 lib/npyio.pyi	type-contract	io	116

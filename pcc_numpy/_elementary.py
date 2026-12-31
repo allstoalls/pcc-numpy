@@ -1,0 +1,325 @@
+"""Elementary scalar functions using Python arithmetic, independent of libm wrappers."""
+
+from ._storage import float_bits, from_bits
+
+pi = 3.141592653589793
+inf = float("inf")
+nan = float("nan")
+_ln2 = 0.6931471805599453
+_ln2_hi = 0.6931471803691238
+_ln2_lo = 1.9082149292705877e-10
+_ln10 = 2.302585092994046
+
+
+def signbit(x):
+    return x < 0 or (x == 0 or x != x) and bool(float_bits(x, 8) >> 63)
+
+
+def copysign(x, y):
+    return -abs(x) if signbit(y) else abs(x)
+
+
+def finite(x):
+    return x == x and abs(x) != inf
+
+
+def frexp(x):
+    if not x or not finite(x):
+        return x, 0
+    top, bottom = float(x).as_integer_ratio()
+    e = top.bit_length() - bottom.bit_length() + 1
+    if e > 0:
+        return top / (bottom << e), e
+    return (top << -e) / bottom, e
+
+
+def ldexp(x, e):
+    if not x or not finite(x):
+        return x
+    if e > 2100:
+        return copysign(inf, x)
+    if e < -2100:
+        return copysign(0.0, x)
+    while e > 1023:
+        x *= 2.0**1023
+        e -= 1023
+    while e < -1022:
+        x *= 2.0**-1022
+        e += 1022
+    return x * (2.0**e)
+
+
+def nextafter(x, y, width):
+    if x != x or y != y:
+        return nan
+    if x == y:
+        return y
+    if not x:
+        return copysign(from_bits(1, width), y)
+    i = float_bits(x, width)
+    return from_bits(i + (1 if (x > 0) == (y > x) else -1), width)
+
+
+def sqrt(x):
+    if x < 0:
+        return nan
+    if not x or not finite(x):
+        return x
+    m, e = frexp(x)
+    if e % 2:
+        m *= 2
+    y = 1.0
+    for _ in range(6):
+        y = 0.5 * (y + m / y)
+    return ldexp(y, e // 2)
+
+
+def hypot(a, b):
+    x, y = abs(a), abs(b)
+    if x == inf or y == inf:
+        return inf
+    if x != x or y != y:
+        return nan
+    if x < y:
+        x, y = y, x
+    return x * sqrt(1 + (y / x) ** 2) if x else 0.0
+
+
+def expm1(x):
+    if x != x or x == 0:
+        return x
+    if x > 709.782712893384:
+        return inf
+    if x < -38:
+        return -1.0
+    k = round(x / _ln2)
+    r = (x - k * _ln2_hi) - k * _ln2_lo
+    term = 1.0
+    for j in range(18, 1, -1):
+        term = 1 + r * term / j
+    p = r * term
+    if k == 0:
+        return p
+    if k == 1:
+        return 1 + 2 * p
+    return ldexp(1 + p, k) - 1
+
+
+def exp(x):
+    if x != x or x > 709.782712893384:
+        return nan if x != x else inf
+    if x < -745.1332191019411:
+        return 0.0
+    k = round(x / _ln2)
+    return ldexp(1 + expm1((x - k * _ln2_hi) - k * _ln2_lo), k)
+
+
+def _log_series(t):
+    term = 0.0
+    for i in range(33, 0, -2):
+        term = 1 / i + t * t * term
+    return 2 * t * term
+
+
+def log(x):
+    if x == 0:
+        return -inf
+    if x < 0:
+        return nan
+    if not finite(x):
+        return x
+    m, e = frexp(x)
+    if m < 0.7071067811865476:
+        e -= 1
+        m *= 2
+    return e * _ln2_hi + (_log_series((m - 1) / (m + 1)) + e * _ln2_lo)
+
+
+def log1p(x):
+    if abs(x) < 0.375:
+        return _log_series(x / (2 + x))
+    return log(1 + x)
+
+
+def _fixed_half_pi():
+    # Extra guard bits keep the remainder accurate for large binary64 angles.
+    def series(d):
+        power = (1 << 1152) // d
+        total = 0
+        i = 1
+        while power:
+            total += power // i if i % 4 == 1 else -(power // i)
+            power //= d * d
+            i += 2
+        return total
+
+    return 8 * series(5) - 2 * series(239)
+
+
+def sincos(x):
+    if not finite(x):
+        return nan, nan
+    if abs(x) <= pi / 4:
+        k, r = 0, x
+    elif abs(x) < 2**18:
+        k = round(x / (pi / 2))
+        r = (x - k * 1.5707963267341256) - k * 6.077100506506192e-11
+    else:
+        half_pi = _fixed_half_pi()
+        a, b = float(x).as_integer_ratio()
+        numerator = (a << 1152) // b
+        k = (numerator + half_pi // 2) // half_pi
+        r = (numerator - k * half_pi) / (1 << 1152)
+    t = -r * r
+    sine = cosine = 1.0
+    for j in range(20, 1, -2):
+        sine = 1 + t * sine / (j * (j + 1))
+        cosine = 1 + t * cosine / (j * (j - 1))
+    sine *= r
+    return ((sine, cosine), (cosine, -sine), (-sine, -cosine), (-cosine, sine))[k % 4]
+
+
+def atan(x):
+    a = abs(x)
+    reciprocal = a > 1
+    if reciprocal:
+        a = 1 / a
+    centered = a > 0.41421356237309503
+    if centered:
+        a = (a - 1) / (a + 1)
+    term = 0.0
+    for i in range(47, 0, -2):
+        term = 1 / i - a * a * term
+    y = a * term
+    if centered:
+        y += pi / 4
+    if reciprocal:
+        y = pi / 2 - y
+    return copysign(y, x)
+
+
+def atan2(y, x):
+    if x != x or y != y:
+        return nan
+    if abs(x) == inf and abs(y) == inf:
+        a = pi / 4
+    elif y == 0:
+        a = 0.0
+    elif x == 0:
+        a = pi / 2
+    else:
+        a = atan(abs(y / x))
+    if signbit(x):
+        a = pi - a
+    return copysign(a, y)
+
+
+def _complex_log(z):
+    return complex(log(hypot(z.real, z.imag)), atan2(z.imag, z.real))
+
+
+def _complex_sqrt(z):
+    r, i = z.real, z.imag
+    v = sqrt(0.5 * hypot(r, i) + 0.5 * abs(r))
+    w = abs(i) / (2 * v) if v else 0.0
+    return complex(v if r >= 0 else w, copysign(w if r >= 0 else v, i))
+
+
+def complex_unary(name, x):
+    a, b = x.real, x.imag
+    if name == "sqrt":
+        return _complex_sqrt(x)
+    if name in ("log", "log1p", "log2", "log10"):
+        if name == "log1p":
+            return _complex_log(1 + x)
+        return _complex_log(x) / {"log": 1, "log2": _ln2, "log10": _ln10}[name]
+    if name in ("exp", "exp2", "expm1"):
+        factor = _ln2 if name == "exp2" else 1
+        s, c = sincos(b * factor)
+        return complex(c, s) * exp(a * factor) - (1 if name == "expm1" else 0)
+    if name in ("sin", "cos", "tan"):
+        s, c = sincos(a)
+        sh, ch = unary("sinh", b), unary("cosh", b)
+        p, q = complex(s * ch, c * sh), complex(c * ch, -s * sh)
+        return p if name == "sin" else q if name == "cos" else p / q
+    if name in ("sinh", "cosh", "tanh"):
+        v = complex_unary(name[:-1], 1j * x)
+        return v if name == "cosh" else -1j * v
+    if name == "arctan":
+        return 0.5j * (_complex_log(1 - 1j * x) - _complex_log(1 + 1j * x))
+    if name == "arctanh":
+        return 0.5 * (_complex_log(1 + x) - _complex_log(1 - x))
+    if name == "arcsinh":
+        return _complex_log(x + _complex_sqrt(1 + x * x))
+    if name == "arccosh":
+        return _complex_log(x + _complex_sqrt(x + 1) * _complex_sqrt(x - 1))
+    if name == "arcsin":
+        return -1j * complex_unary("arcsinh", 1j * x)
+    if name == "arccos":
+        return pi / 2 - complex_unary("arcsin", x)
+    raise TypeError("unsupported complex operation")
+
+
+def unary(name, x):
+    if isinstance(x, complex):
+        return complex_unary(name, x)
+    if name == "sqrt":
+        return sqrt(x)
+    if name == "cbrt":
+        if not x or not finite(x):
+            return x
+        m, e = frexp(abs(x))
+        y = exp((log(m) + (e % 3) * _ln2) / 3)
+        return copysign(ldexp(y, e // 3), x)
+    if name == "exp":
+        return exp(x)
+    if name == "exp2":
+        if not finite(x) or abs(x) > 1100:
+            return exp(x)
+        k = round(x)
+        return ldexp(exp((x - k) * _ln2), k)
+    if name == "expm1":
+        return expm1(x)
+    if name == "log":
+        return log(x)
+    if name == "log2":
+        if x > 0 and x != inf:
+            m, e = frexp(x)
+            return (e - 1) + log(2 * m) / _ln2
+        return log(x)
+    if name == "log10":
+        return log(x) / _ln10
+    if name == "log1p":
+        return log1p(x)
+    if name in ("degrees", "rad2deg"):
+        return x * (180.0 / pi)
+    if name in ("radians", "deg2rad"):
+        return x * (pi / 180.0)
+    if name in ("sin", "cos", "tan"):
+        s, c = sincos(x)
+        return s if name == "sin" else c if name == "cos" else s / c
+    if name == "arctan":
+        return atan(x)
+    if name in ("arcsin", "arccos"):
+        y = sqrt((1 - x) * (1 + x))
+        return atan2(x, y) if name == "arcsin" else atan2(y, x)
+    a = abs(x)
+    if name == "tanh":
+        v = expm1(-2 * a)
+        return copysign(-v / (2 + v), x)
+    if name == "sinh":
+        if a < 1:
+            return (expm1(x) - expm1(-x)) / 2
+        return copysign(exp(a - _ln2) - 0.5 * exp(-a), x)
+    if name == "cosh":
+        return exp(a - _ln2) + 0.5 * exp(-a)
+    if name == "arctanh":
+        return 0.5 * (log1p(x) - log1p(-x))
+    if name == "arcsinh":
+        v = log(a) + _ln2 if a > 1e150 else log1p(a + a * a / (1 + hypot(a, 1)))
+        return copysign(v, x)
+    if name == "arccosh":
+        if x < 1:
+            return nan
+        return log(x) + _ln2 if x > 1e150 else log1p(x - 1 + sqrt((x - 1) * (x + 1)))
+    raise ValueError(name)

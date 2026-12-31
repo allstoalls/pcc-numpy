@@ -1,0 +1,640 @@
+"""Reductions and scans over arbitrary strided views, without materializing transposes."""
+
+import builtins
+import warnings
+
+from . import _ops as ops
+from ._array import asarray, ndarray
+from ._axes import normalize_axis_index, normalize_axis_tuple
+from ._dtype import dtype as descriptor
+from ._elementary import nan, sqrt
+from ._errors import report
+from ._layout import broadcast_strides, offsets, size_of
+from ._loops import LOGICAL, loop_types
+from ._ufunc import _MISSING, _run, finish, output_tuple
+
+__all__ = [
+    "all",
+    "amax",
+    "amin",
+    "any",
+    "argmax",
+    "argmin",
+    "average",
+    "count_nonzero",
+    "cumprod",
+    "cumsum",
+    "cumulative_prod",
+    "cumulative_sum",
+    "max",
+    "mean",
+    "median",
+    "min",
+    "nanargmax",
+    "nanargmin",
+    "nancumprod",
+    "nancumsum",
+    "nanmax",
+    "nanmean",
+    "nanmedian",
+    "nanmin",
+    "nanprod",
+    "nanstd",
+    "nansum",
+    "nanvar",
+    "prod",
+    "ptp",
+    "std",
+    "sum",
+    "var",
+]
+
+
+def accumulator_dtype(f, source, requested):
+    if f.nin != 2 or f.nout != 1 or f.signature is not None:
+        raise ValueError(
+            "reductions require a binary elementwise ufunc with one output"
+        )
+    if f._function is not None:
+        return descriptor(object)
+    if f.__name__ in LOGICAL:
+        if requested is not None and descriptor(requested).kind != "b":
+            raise TypeError("logical reduction requires bool")
+        return descriptor(bool)
+    if requested is not None:
+        dt = descriptor(requested)
+    elif f in (ops.add, ops.multiply) and source.kind in "biu" and source.itemsize < 8:
+        dt = descriptor("L" if source.kind == "u" else "l")
+    else:
+        dt = source.newbyteorder("=")
+    _, types = loop_types(f.__name__, (dt, dt), dt, requested)
+    if types[0].kind == "b" and dt.kind != "b":
+        raise TypeError("no matching reduction loop")
+    return types[0]
+
+
+def _axes(a, axis):
+    if axis is None:
+        return tuple(range(a.ndim))
+    if not a.ndim and isinstance(axis, int) and axis in (-1, 0):
+        return ()
+    return tuple(sorted(normalize_axis_tuple(axis, a.ndim)))
+
+
+def _shape(a, axes, keepdims):
+    return tuple(
+        1 if i in axes else n
+        for i, n in enumerate(a.shape)
+        if keepdims or i not in axes
+    )
+
+
+def _values(a, inner, steps, start, mask, mask_steps, mask_start):
+    data = offsets(inner, steps, start)
+    if mask is None:
+        for i in data:
+            yield a._data[i]
+    else:
+        for i, j in zip(data, offsets(inner, mask_steps, mask_start), strict=True):
+            if mask._data[j]:
+                yield a._data[i]
+
+
+def _groups(a, axes, where):
+    """Walk independent outputs and reduce each selected set of axes in C order."""
+    keep = tuple(i for i in range(a.ndim) if i not in axes)
+    inner = tuple(a.shape[i] for i in axes)
+    outer = tuple(a.shape[i] for i in keep)
+    steps = tuple(a._strides[i] for i in axes)
+    bases = offsets(outer, tuple(a._strides[i] for i in keep), a._offset)
+    if where is True:
+        for start in bases:
+            yield _values(a, inner, steps, start, None, (), 0)
+    else:
+        mask = asarray(where)
+        if isinstance(where, ndarray) and mask.dtype.kind != "b":
+            raise TypeError("where array must be boolean")
+        strides = broadcast_strides(mask.shape, mask._strides, a.shape)
+        mask_steps = tuple(strides[i] for i in axes)
+        mask_bases = offsets(outer, tuple(strides[i] for i in keep), mask._offset)
+        for start, m in zip(bases, mask_bases, strict=True):
+            yield _values(a, inner, steps, start, mask, mask_steps, m)
+
+
+def _pairwise(values, n, dt):
+    """Eight partial sums per block and a balanced tree over contiguous blocks."""
+
+    def plus(x, y):
+        return dt.convert(x + y, casting=True)
+
+    if n < 8:
+        result = -0.0
+        for _ in range(n):
+            result = plus(result, next(values))
+        return result
+    if n > 128:
+        cut = (n // 2) // 8 * 8
+        return plus(_pairwise(values, cut, dt), _pairwise(values, n - cut, dt))
+    lanes = [dt.convert(next(values), casting=True) for _ in range(8)]
+    for i in range(8, n - n % 8):
+        lanes[i % 8] = plus(lanes[i % 8], next(values))
+    while len(lanes) > 1:
+        lanes = [plus(lanes[i], lanes[i + 1]) for i in range(0, len(lanes), 2)]
+    result = lanes[0]
+    for _ in range(n % 8):
+        result = plus(result, next(values))
+    return result
+
+
+def _fold(f, values, dt, start, flags):
+    acc = start
+    for value in values:
+        x = dt.convert(value, casting=True)
+        if acc is _MISSING:
+            acc = x
+        else:
+            acc = dt.convert(_run(f, (acc, x), dt, flags), casting=True)
+    if acc is _MISSING:
+        raise ValueError(
+            f"zero-size array to reduction operation {f.__name__} which has no identity"
+        )
+    return acc
+
+
+def reduce(f, array, axis, dtype, out, keepdims, initial, where):
+    a = asarray(array)
+    axes = _axes(a, axis)
+    if len(axes) > 1 and not f._reorderable:
+        raise ValueError(f"{f.__name__} is not reorderable")
+    dest = output_tuple(out, 1)[0]
+    dt = accumulator_dtype(f, a.dtype, dtype)
+    if initial is _MISSING:
+        initial = f.identity
+    if initial is None and where is not True:
+        raise ValueError(
+            "a reduction without an identity requires initial when using where"
+        )
+    start = _MISSING if initial is None else dt.convert(initial, casting=True)
+    count = size_of(tuple(a.shape[i] for i in axes))
+    if count == 0 and start is _MISSING:
+        raise ValueError(f"empty reduction with no identity for {f.__name__}")
+    result = ndarray(_shape(a, axes, keepdims), dt)
+    flags = set()
+    pairwise = (
+        f is ops.add
+        and dt.kind in "fc"
+        and where is True
+        and axes
+        and a._strides[axes[-1]] == 1
+    )
+    for i, values in enumerate(_groups(a, axes, where)):
+        if pairwise and count:
+            work = descriptor("f") if dt.char == "e" else dt
+            v = _pairwise(values, count, work)
+            if start is not _MISSING:
+                v += start
+            v = dt.convert(v, casting=True)
+        else:
+            v = _fold(f, values, dt, start, flags)
+        result._data[i] = v
+    report(flags, f.__name__)
+    return finish(result, dest)
+
+
+def scan(f, array, axis, dtype, out, indices):
+    a = asarray(array)
+    if not a.ndim:
+        raise TypeError("cannot accumulate on a scalar")
+    axis = normalize_axis_index(axis, a.ndim)
+    dt = accumulator_dtype(f, a.dtype, dtype)
+    length = a.shape[axis]
+    shape = list(a.shape)
+    if indices is not None:
+        if isinstance(indices, ndarray) and (
+            indices.dtype.kind not in "iu" or indices.ndim != 1
+        ):
+            raise TypeError("reduceat requires a vector of integer indices")
+        indices = [i.__index__() if hasattr(i, "__index__") else i for i in indices]
+        if builtins.any(
+            not hasattr(i, "__index__") or i < 0 or i >= length for i in indices
+        ):
+            raise IndexError("reduceat index out of bounds")
+        shape[axis] = len(indices)
+    result = ndarray(shape, dt)
+    outer = tuple(n for j, n in enumerate(shape) if j != axis)
+
+    def bases(x):
+        return offsets(outer, x._strides[:axis] + x._strides[axis + 1 :], x._offset)
+
+    flags = set()
+    step = a._strides[axis]
+    stride = result._strides[axis]
+    for origin, dest in zip(bases(a), bases(result), strict=True):
+        if indices is None:
+            acc = _MISSING
+            for j in range(length):
+                x = dt.convert(a._data[origin + j * step], casting=True)
+                acc = (
+                    x
+                    if j == 0
+                    else dt.convert(_run(f, (acc, x), dt, flags), casting=True)
+                )
+                result._data[dest + j * stride] = acc
+        else:
+            for j, start in enumerate(indices):
+                stop = indices[j + 1] if j + 1 < len(indices) else length
+                items = (
+                    a._data[origin + k * step]
+                    for k in range(start, builtins.max(start + 1, stop))
+                )
+                result._data[dest + j * stride] = _fold(f, items, dt, _MISSING, flags)
+    report(flags, f.__name__)
+    return finish(result, output_tuple(out, 1)[0])
+
+
+def sum(
+    a, axis=None, dtype=None, out=None, keepdims=False, initial=_MISSING, where=True
+):
+    return ops.add.reduce(a, axis, dtype, out, keepdims, initial, where)
+
+
+def prod(
+    a, axis=None, dtype=None, out=None, keepdims=False, initial=_MISSING, where=True
+):
+    return ops.multiply.reduce(a, axis, dtype, out, keepdims, initial, where)
+
+
+def all(a, axis=None, out=None, keepdims=False, *, where=True):
+    return ops.logical_and.reduce(a, axis, out=out, keepdims=keepdims, where=where)
+
+
+def any(a, axis=None, out=None, keepdims=False, *, where=True):
+    return ops.logical_or.reduce(a, axis, out=out, keepdims=keepdims, where=where)
+
+
+def min(a, axis=None, out=None, keepdims=False, initial=_MISSING, where=True):
+    return ops.minimum.reduce(
+        a, axis, out=out, keepdims=keepdims, initial=initial, where=where
+    )
+
+
+def max(a, axis=None, out=None, keepdims=False, initial=_MISSING, where=True):
+    return ops.maximum.reduce(
+        a, axis, out=out, keepdims=keepdims, initial=initial, where=where
+    )
+
+
+amin = min
+amax = max
+
+
+def ptp(a, axis=None, out=None, keepdims=False):
+    return ops.subtract(
+        max(a, axis, keepdims=keepdims), min(a, axis, keepdims=keepdims), out=out
+    )
+
+
+def _stats(
+    a, axis, dtype, out, keepdims, where, kind, ddof=0, skip_nan=False, center=None
+):
+    a = asarray(a)
+    axes = _axes(a, axis)
+    dt = (
+        descriptor(dtype)
+        if dtype is not None
+        else (descriptor(float) if a.dtype.kind in "biu" else a.dtype.newbyteorder("="))
+    )
+    if kind != "mean" and dtype is None:
+        dt = dt.component
+    work = descriptor("f") if dt.char == "e" and dtype is None else dt
+    if dtype is None and a.dtype.kind == "c":
+        work = a.dtype
+    result = ndarray(_shape(a, axes, keepdims), dt)
+    if center is not None:
+        center = asarray(center)
+        if center.shape != _shape(a, axes, True):
+            raise ValueError("mean must have the shape of a keepdims reduction")
+        means = iter(center.flat)
+    warned = False
+    for i, group in enumerate(_groups(a, axes, where)):
+        values = [
+            work.convert(x, casting=True) for x in group if not skip_nan or x == x
+        ]
+        n = len(values)
+        if not n or n <= ddof:
+            warned = True
+            value = nan
+            if center is not None:
+                next(means)
+        else:
+            mu = (
+                next(means)
+                if center is not None
+                else _pairwise(iter(values), n, work) / n
+            )
+            if kind == "mean":
+                value = mu
+            else:
+                mu = work.convert(mu, casting=True)
+                squares = ((x - mu).real ** 2 + (x - mu).imag ** 2 for x in values)
+                value = _pairwise(squares, n, work.component) / (n - ddof)
+                if kind == "std":
+                    value = sqrt(value)
+        result._data[i] = dt.convert(value, casting=True)
+    if warned:
+        warnings.warn(
+            "Mean of empty slice"
+            if kind == "mean"
+            else "Degrees of freedom <= 0 for slice",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+    return finish(result, output_tuple(out, 1)[0])
+
+
+def mean(a, axis=None, dtype=None, out=None, keepdims=False, *, where=True):
+    return _stats(a, axis, dtype, out, keepdims, where, "mean")
+
+
+def _ddof(ddof, correction):
+    if correction is None:
+        return ddof
+    if ddof != 0:
+        raise ValueError("ddof and correction cannot be supplied together")
+    return correction
+
+
+def var(
+    a,
+    axis=None,
+    dtype=None,
+    out=None,
+    ddof=0,
+    keepdims=False,
+    *,
+    where=True,
+    mean=None,
+    correction=None,
+):
+    return _stats(
+        a,
+        axis,
+        dtype,
+        out,
+        keepdims,
+        where,
+        "var",
+        _ddof(ddof, correction),
+        center=mean,
+    )
+
+
+def std(
+    a,
+    axis=None,
+    dtype=None,
+    out=None,
+    ddof=0,
+    keepdims=False,
+    *,
+    where=True,
+    mean=None,
+    correction=None,
+):
+    return _stats(
+        a,
+        axis,
+        dtype,
+        out,
+        keepdims,
+        where,
+        "std",
+        _ddof(ddof, correction),
+        center=mean,
+    )
+
+
+def _arg(a, axis, out, keepdims, largest, skip_nan):
+    a = asarray(a)
+    axes = _axes(a, axis)
+    if axis is not None and isinstance(axis, tuple):
+        raise TypeError("expected a single axis")
+    if builtins.any(a.shape[i] == 0 for i in axes):
+        raise ValueError("attempt to get an index of an empty sequence")
+    result = ndarray(_shape(a, axes, keepdims), int)
+    for i, values in enumerate(_groups(a, axes, True)):
+        index = -1
+        best = None
+        for j, x in enumerate(values):
+            if x != x:
+                if skip_nan:
+                    continue
+                index = j
+                break
+            key = (x.real, x.imag) if isinstance(x, complex) else x
+            if index < 0 or (key > best if largest else key < best):
+                best = key
+                index = j
+        if index < 0:
+            raise ValueError("All-NaN slice encountered")
+        result._data[i] = index
+    return finish(result, output_tuple(out, 1)[0])
+
+
+def argmin(a, axis=None, out=None, *, keepdims=False):
+    return _arg(a, axis, out, keepdims, False, False)
+
+
+def argmax(a, axis=None, out=None, *, keepdims=False):
+    return _arg(a, axis, out, keepdims, True, False)
+
+
+def count_nonzero(a, axis=None, *, keepdims=False):
+    return sum(asarray(a, bool), axis, dtype=int, keepdims=keepdims)
+
+
+def _cum(f, a, axis, dtype, out, initial, flatten):
+    a = asarray(a)
+    if axis is None:
+        if not flatten and a.ndim != 1:
+            raise ValueError("axis required for this input")
+        a = a.ravel()
+        axis = 0
+    if not initial:
+        return f.accumulate(a, axis, dtype, out)
+    x = f.accumulate(a, axis, dtype)
+    axis = normalize_axis_index(axis, a.ndim)
+    shape = list(a.shape)
+    shape[axis] += 1
+    result = ndarray(shape, x.dtype)
+    key = (slice(None),) * axis
+    result[key + (0,)] = f.identity
+    result[key + (slice(1, None),)] = x
+    return finish(result, output_tuple(out, 1)[0])
+
+
+def cumsum(a, axis=None, dtype=None, out=None):
+    return _cum(ops.add, a, axis, dtype, out, False, True)
+
+
+def cumprod(a, axis=None, dtype=None, out=None):
+    return _cum(ops.multiply, a, axis, dtype, out, False, True)
+
+
+def cumulative_sum(x, /, *, axis=None, dtype=None, out=None, include_initial=False):
+    return _cum(ops.add, x, axis, dtype, out, include_initial, False)
+
+
+def cumulative_prod(x, /, *, axis=None, dtype=None, out=None, include_initial=False):
+    return _cum(ops.multiply, x, axis, dtype, out, include_initial, False)
+
+
+def _replace_nan(a, replacement):
+    a = asarray(a)
+    if a.dtype.kind not in "fc":
+        return a
+    a = a.copy()
+    for i, x in enumerate(a.flat):
+        if x != x:
+            a._data[i] = replacement
+    return a
+
+
+def nansum(a, *args, **kwargs):
+    return sum(_replace_nan(a, 0), *args, **kwargs)
+
+
+def nanprod(a, *args, **kwargs):
+    return prod(_replace_nan(a, 1), *args, **kwargs)
+
+
+def nancumsum(a, *args, **kwargs):
+    return cumsum(_replace_nan(a, 0), *args, **kwargs)
+
+
+def nancumprod(a, *args, **kwargs):
+    return cumprod(_replace_nan(a, 1), *args, **kwargs)
+
+
+def nanmin(a, axis=None, out=None, keepdims=False, initial=_MISSING, where=True):
+    result = ops.fmin.reduce(
+        a, axis, out=out, keepdims=keepdims, initial=initial, where=where
+    )
+    if any(ops.isnan(result)):
+        warnings.warn("All-NaN slice encountered", RuntimeWarning, stacklevel=2)
+    return result
+
+
+def nanmax(a, axis=None, out=None, keepdims=False, initial=_MISSING, where=True):
+    result = ops.fmax.reduce(
+        a, axis, out=out, keepdims=keepdims, initial=initial, where=where
+    )
+    if any(ops.isnan(result)):
+        warnings.warn("All-NaN slice encountered", RuntimeWarning, stacklevel=2)
+    return result
+
+
+def nanargmin(a, axis=None, out=None, *, keepdims=False):
+    return _arg(a, axis, out, keepdims, False, True)
+
+
+def nanargmax(a, axis=None, out=None, *, keepdims=False):
+    return _arg(a, axis, out, keepdims, True, True)
+
+
+def nanmean(a, axis=None, dtype=None, out=None, keepdims=False, *, where=True):
+    return _stats(a, axis, dtype, out, keepdims, where, "mean", skip_nan=True)
+
+
+def nanvar(
+    a,
+    axis=None,
+    dtype=None,
+    out=None,
+    ddof=0,
+    keepdims=False,
+    *,
+    where=True,
+    mean=None,
+    correction=None,
+):
+    return _stats(
+        a, axis, dtype, out, keepdims, where, "var", _ddof(ddof, correction), True, mean
+    )
+
+
+def nanstd(
+    a,
+    axis=None,
+    dtype=None,
+    out=None,
+    ddof=0,
+    keepdims=False,
+    *,
+    where=True,
+    mean=None,
+    correction=None,
+):
+    return _stats(
+        a, axis, dtype, out, keepdims, where, "std", _ddof(ddof, correction), True, mean
+    )
+
+
+def _median(a, axis, out, keepdims, skip_nan):
+    a = asarray(a)
+    axes = _axes(a, axis)
+    result = ndarray(
+        _shape(a, axes, keepdims), float if a.dtype.kind in "biu" else a.dtype
+    )
+    for j, group in enumerate(_groups(a, axes, True)):
+        numbers = []
+        for x in group:
+            if x != x:
+                if skip_nan:
+                    continue
+                numbers = [nan]
+                break
+            numbers.append(x)
+        if a.dtype.kind == "c":
+            numbers.sort(key=lambda x: (x.real, x.imag))
+        else:
+            numbers.sort()
+        n = len(numbers)
+        value = (numbers[(n - 1) // 2] + numbers[n // 2]) / 2 if n else nan
+        result._data[j] = result.dtype.convert(value, casting=True)
+    return finish(result, output_tuple(out, 1)[0])
+
+
+def median(a, axis=None, out=None, overwrite_input=False, keepdims=False):
+    return _median(a, axis, out, keepdims, False)
+
+
+def nanmedian(a, axis=None, out=None, overwrite_input=False, keepdims=False):
+    return _median(a, axis, out, keepdims, True)
+
+
+def average(a, axis=None, weights=None, returned=False, *, keepdims=False):
+    from ._array import full
+
+    a = asarray(a)
+    axes = _axes(a, axis)
+    if weights is None:
+        value = mean(a, axis, keepdims=keepdims)
+        if not returned:
+            return value
+        w = full(value.shape, size_of(tuple(a.shape[i] for i in axes)), value.dtype)
+        return value, w if w.ndim else w[()]
+    w = asarray(weights)
+    if w.shape != a.shape:
+        if w.shape != tuple(a.shape[i] for i in axes):
+            raise ValueError("weight dimensions do not match")
+        w = w.reshape(tuple(n if i in axes else 1 for i, n in enumerate(a.shape)))
+    if a.dtype.kind in "biu":
+        a = a.astype(float)
+    product = ops.multiply(a, w)
+    weights = ops.add(w, ndarray(a.shape, product.dtype))
+    scale = sum(weights, axis, keepdims=keepdims)
+    if any(ops.equal(scale, 0)):
+        raise ZeroDivisionError("weights sum to zero")
+    value = ops.divide(sum(product, axis, keepdims=keepdims), scale)
+    return (value, scale) if returned else value

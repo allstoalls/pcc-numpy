@@ -84,11 +84,12 @@ class ArrayTests(unittest.TestCase):
         self.assertEqual((np.zeros((2, 0)) @ np.ones((0, 1))).tolist(), [[0.0], [0.0]])
 
     def test_unsupported_inputs_fail_explicitly(self):
+        self.assertEqual(np.zeros(2, dtype="complex128").tolist(), [0j, 0j])
+        self.assertEqual(np.array(["1", "2"]).tolist(), ["1", "2"])
         with self.assertRaises(TypeError):
-            np.zeros(2, dtype="complex128")
-        with self.assertRaises(TypeError):
-            np.array(["1", "2"])
+            np.zeros(2, dtype="invalid")
         with self.assertRaises(IndexError):
             np.arange(3)[[1, 0]]
-        with self.assertRaises(NotImplementedError):
-            np.matmul([1], [2])
+        self.assertEqual(np.matmul([1], [2]), 2)
+        with self.assertRaises(ValueError):
+            np.matmul([1, 2], [2])

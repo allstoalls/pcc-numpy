@@ -59,7 +59,7 @@ class InventoryTests(unittest.TestCase):
         top = {r["name"]: r for r in api if r["namespace"] == "numpy"}
         self.assertEqual(len(top), 497)
         self.assertEqual(top["add"]["upstream_kind"], "ufunc")
-        self.assertEqual(top["add"]["local_kind"], "callable")
+        self.assertEqual(top["add"]["local_kind"], "ufunc")
         slots = rows("c-api.tsv")
         index = {(r["table"], r["slot"]): r["symbol"] for r in slots}
         self.assertEqual(len(index), len(slots))
