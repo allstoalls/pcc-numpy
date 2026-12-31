@@ -1,0 +1,94 @@
+import unittest
+
+import pcc_numpy as np
+
+
+class ArrayTests(unittest.TestCase):
+    def test_storage_and_conversion(self):
+        a = np.array([[1, 2], [3, 4]])
+        self.assertEqual((a.shape, a.strides, a.size), ((2, 2), (16, 8), 4))
+        self.assertEqual(a.dtype, np.int64)
+        self.assertIs(np.asarray(a), a)
+        self.assertIsNot(np.array(a), a)
+        b = np.asarray(a, dtype="float64")
+        b[0, 0] = 2.5
+        self.assertEqual(a[0, 0], 1)
+        self.assertEqual(b.tolist(), [[2.5, 2.0], [3.0, 4.0]])
+        self.assertEqual(np.array([1, 0.5]).dtype, np.float64)
+
+    def test_scalar_and_empty(self):
+        scalar = np.array(7)
+        self.assertEqual((scalar.shape, scalar.size, scalar[()]), ((), 1, 7))
+        scalar[...][()] = 9
+        self.assertEqual(scalar.tolist(), 9)
+        self.assertEqual(np.array([[], []]).shape, (2, 0))
+        self.assertEqual(np.zeros((2, 0, 3)).tolist(), [[], []])
+        self.assertEqual(np.arange(0).reshape(-1, 3).shape, (0, 3))
+
+    def test_views_keep_the_owner(self):
+        owner = np.arange(12)
+        view = owner.reshape(3, 4).T[::-2, ..., np.newaxis]
+        self.assertIs(view.base, owner)
+        self.assertEqual(view.strides, (-16, 32, 0))
+        view[0, 1, 0] = -1
+        self.assertEqual(owner[7], -1)
+        copy = view.copy()
+        self.assertIsNone(copy.base)
+        copy[...] = 0
+        self.assertEqual(view[0, 1, 0], -1)
+
+    def test_reshape_views_and_copies(self):
+        a = np.arange(12)
+        b = a[::2].reshape(2, -1)
+        b[-1, -1] = 99
+        self.assertEqual(a[10], 99)
+        flat = b.T.reshape(-1)
+        self.assertEqual(flat.tolist(), [0, 6, 2, 8, 4, 99])
+        flat[0] = -1
+        self.assertEqual(a[0], 0)
+
+    def test_overlapping_assignment_and_broadcast(self):
+        a = np.arange(6)
+        a[1:] = a[:-1]
+        self.assertEqual(a.tolist(), [0, 0, 1, 2, 3, 4])
+        a[::-1] = a
+        self.assertEqual(a.tolist(), [4, 3, 2, 1, 0, 0])
+        b = a.reshape(2, 3)
+        b[:, :] = b[:, :1]
+        self.assertEqual(b.tolist(), [[4, 4, 4], [1, 1, 1]])
+
+    def test_shape_helpers_use_views(self):
+        a = np.arange(3)
+        self.assertIs(np.atleast_1d(a), a)
+        row, scalar = np.atleast_2d(a, 4)
+        self.assertEqual(scalar.shape, (1, 1))
+        np.fliplr(row)[0, 0] = 17
+        self.assertEqual(a[-1], 17)
+        self.assertEqual(np.atleast_3d(a).shape, (1, 3, 1))
+        self.assertEqual(np.flipud(a).tolist(), [17, 1, 0])
+
+    def test_arithmetic_and_promotions(self):
+        a = np.arange(3).reshape(3, 1)
+        b = 0.5 * (a + [2, 4])
+        self.assertEqual(b.dtype, np.float64)
+        self.assertEqual(b.tolist(), [[1.0, 2.0], [1.5, 2.5], [2.0, 3.0]])
+        self.assertEqual((np.ones((0, 1)) + a.T).shape, (0, 3))
+        self.assertEqual((np.array([2**63 - 1]) + 1)[0], -(2**63))
+        self.assertEqual((np.array([2**62]) * 4)[0], 0)
+        with self.assertRaises(OverflowError):
+            np.array([2**63], dtype="int64")
+
+    def test_strided_matmul_and_empty_contraction(self):
+        a = np.arange(6).reshape(2, 3)[:, ::-1]
+        self.assertEqual((a @ a.T).tolist(), [[5, 14], [14, 50]])
+        self.assertEqual((np.zeros((2, 0)) @ np.ones((0, 1))).tolist(), [[0.0], [0.0]])
+
+    def test_unsupported_inputs_fail_explicitly(self):
+        with self.assertRaises(TypeError):
+            np.zeros(2, dtype="complex128")
+        with self.assertRaises(TypeError):
+            np.array(["1", "2"])
+        with self.assertRaises(IndexError):
+            np.arange(3)[[1, 0]]
+        with self.assertRaises(NotImplementedError):
+            np.matmul([1], [2])

@@ -1,0 +1,163 @@
+"""Shape and stride arithmetic. Internal offsets and strides count elements."""
+
+
+def size_of(shape):
+    size = 1
+    for length in shape:
+        size *= length
+    return size
+
+
+def normalize_shape(shape, size=None):
+    if isinstance(shape, int):
+        shape = (shape,)
+    shape = tuple(shape)
+    unknown = None
+    count = 1
+    for axis, length in enumerate(shape):
+        if type(length) is not int:
+            raise TypeError("dimensions must be integers")
+        if length == -1 and size is not None and unknown is None:
+            unknown = axis
+        elif length < 0:
+            raise ValueError("invalid negative dimension")
+        else:
+            count *= length
+    if unknown is not None:
+        if count == 0 or size % count:
+            raise ValueError("cannot infer the requested dimension")
+        shape = shape[:unknown] + (size // count,) + shape[unknown + 1 :]
+    elif size is not None and count != size:
+        raise ValueError("cannot reshape an array to a different size")
+    return shape
+
+
+def c_strides(shape):
+    strides = [1] * len(shape)
+    for axis in range(len(shape) - 2, -1, -1):
+        strides[axis] = strides[axis + 1] * max(1, shape[axis + 1])
+    return tuple(strides)
+
+
+def reshape_strides(shape, strides, target):
+    """Group axes with the same element count. A gap inside a group needs a copy."""
+    if target == shape:
+        return strides
+    if 0 in shape:
+        return c_strides(target)
+    axes = [(n, s) for n, s in zip(shape, strides, strict=True) if n != 1]
+    result = [1] * len(target)
+    i = j = 0
+    while i < len(axes):
+        first = j
+        old_size = axes[i][0]
+        new_size = target[j]
+        while old_size != new_size:
+            if new_size < old_size:
+                j += 1
+                new_size *= target[j]
+            else:
+                i += 1
+                if axes[i - 1][1] != axes[i][0] * axes[i][1]:
+                    return None
+                old_size *= axes[i][0]
+        step = axes[i][1]
+        for axis in range(j, first - 1, -1):
+            result[axis] = step
+            step *= target[axis]
+        i += 1
+        j += 1
+    # Any remaining dimensions have size one.
+    if j:
+        result[j:] = [result[j - 1]] * (len(target) - j)
+    return tuple(result)
+
+
+def index_layout(shape, strides, offset, key):
+    """Resolve a basic index into an offset and the axes retained by the view."""
+    if not isinstance(key, tuple):
+        key = (key,)
+    missing = len(shape)
+    ellipsis = False
+    for part in key:
+        if part is Ellipsis:
+            if ellipsis:
+                raise IndexError("only one ellipsis is allowed")
+            ellipsis = True
+        elif part is not None:
+            missing -= 1
+    if missing < 0:
+        raise IndexError("too many indices for array")
+    lengths = []
+    steps = []
+    axis = 0
+    for part in key:
+        if part is None:
+            lengths.append(1)
+            steps.append(0)
+            continue
+        if part is Ellipsis:
+            lengths.extend(shape[axis : axis + missing])
+            steps.extend(strides[axis : axis + missing])
+            axis += missing
+            continue
+        n, step = shape[axis], strides[axis]
+        if type(part) is int:
+            if part < -n or part >= n:
+                raise IndexError("array index out of bounds")
+            offset += (part % n) * step
+        elif isinstance(part, slice):
+            start, stop, stride = part.indices(n)
+            count = len(range(start, stop, stride))
+            lengths.append(count)
+            steps.append(step * stride if count else step)
+            if count:
+                offset += start * step
+        else:
+            raise IndexError("expected an integer, slice, ellipsis or new axis")
+        axis += 1
+    lengths.extend(shape[axis:])
+    steps.extend(strides[axis:])
+    return tuple(lengths), tuple(steps), offset, not lengths and not ellipsis
+
+
+def broadcast_shape(left, right):
+    rank = max(len(left), len(right))
+    left = (1,) * (rank - len(left)) + left
+    right = (1,) * (rank - len(right)) + right
+    shape = []
+    for a, b in zip(left, right, strict=True):
+        if a != b and a != 1 and b != 1:
+            raise ValueError("incompatible shapes for broadcasting")
+        shape.append(b if a == 1 else a)
+    return tuple(shape)
+
+
+def broadcast_strides(shape, strides, target):
+    """Repeat a singleton axis by reading the same location on each step."""
+    if len(shape) > len(target):
+        raise ValueError("too many dimensions to broadcast")
+    result = [0] * (len(target) - len(shape))
+    for n, step in zip(shape, strides, strict=True):
+        if n != 1 and n != target[len(result)]:
+            raise ValueError("incompatible shapes for broadcasting")
+        result.append(0 if n == 1 else step)
+    return tuple(result)
+
+
+def offsets(shape, strides, offset):
+    """Walk a possibly strided view in logical C order, including rank zero."""
+    if 0 in shape:
+        return
+    position = [0] * len(shape)
+    while True:
+        yield offset
+        for axis in range(len(shape) - 1, -1, -1):
+            position[axis] += 1
+            offset += strides[axis]
+            if position[axis] < shape[axis]:
+                break
+            position[axis] = 0
+            offset -= shape[axis] * strides[axis]
+        else:
+            return
