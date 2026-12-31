@@ -1,0 +1,98 @@
+# Porting NumPy to Python
+
+The baseline is the [NumPy 2.4.4 source distribution](https://pypi.org/project/numpy/2.4.4/#files).
+Use [the checklist](numpy-2.4.4/README.md) to find a source file, then pick a
+small observable behavior. The reference package stays in the test environment.
+All shipped implementations run as Python source.
+
+## How to read the reports
+
+- [files.tsv](numpy-2.4.4/files.tsv) assigns every regular file in the
+  `numpy/` subtree one action. Paths are relative to that directory.
+  [outside.tsv](numpy-2.4.4/outside.tsv) counts the rest of the distribution
+  by directory, including documentation, benchmarks and vendored build tools.
+- [reuse.tsv](numpy-2.4.4/reuse.tsv) pairs upstream and local definitions.
+  A star denotes a whole module. `copied` files match the release bytes.
+  `relocated` files match after the listed module-name substitutions in the
+  generator. For individual definitions, `same-body` compares syntax trees
+  without docstrings and the outer decorators. `adapted` records other changes.
+  The comparison covers the definition, not the behavior of the objects it calls.
+- [python.tsv](numpy-2.4.4/python.tsv) includes static internal imports, even
+  conditional ones, and top-level functions and classes still to review.
+  A `selected` file is partially reused. A `python-port` file still has
+  dependencies or namespace work. Reexports and assignments can require
+  work even when there are no remaining definitions. Import edges do not
+  capture dynamic dispatch, dtype protocols or every method call.
+- [api.tsv](numpy-2.4.4/api.tsv) compares NumPy's top-level `__all__`,
+  exported namespaces and selected submodules and classes. The exact scopes
+  are in `public_rows`. For objects without `__all__` we use public names
+  from `dir`. Aliases count in each scope. A dash in the last column means
+  no Python function location was identified. Compare the two kind columns.
+  For example, `add` is a Python function here and a ufunc in NumPy.
+- [c-api.tsv](numpy-2.4.4/c-api.tsv) combines the named slots in
+  `_core/code_generators/numpy_api.py` with the separate DType table in
+  `_core/include/numpy/_public_dtype_api_table.h`. Reserved slots remain
+  gaps. Macros, struct layouts, ownership rules and calling conventions
+  need separate checks.
+
+The file actions distinguish runtime work from reference material.
+`rewrite` includes native implementation units, Cython, generated-source
+templates and the header-only PocketFFT implementation. The checklist groups
+these by directory and filename. Several files can contribute to one feature.
+`internal-header` and `abi-contract` files also contain inline behavior and
+must be read alongside the corresponding implementations.
+`optimization-reference` covers architecture-specific kernels and their
+support trees. Use these for behavior and measurement targets. Implement the
+numeric loops in Python. Keep `type-contract`, `reference-test`, `tooling`,
+`documentation`, `notice` and `support` files separate from the runtime port.
+
+## First work items
+
+1. **Reduce a strided array.** Start with `sum` on `a[:, ::-1]` over a
+   negative axis, then handle empty axes and integer overflow. The upstream
+   wrapper in `_core/fromnumeric.py` dispatches into a reduction. Implement
+   that operation before wiring the wrapper into the public namespace.
+2. **Extend dtypes and ufuncs.** Implement promotion and casting decisions for
+   mixed scalar and array operands. Compare dtype, exception class, signed zero
+   and output aliasing. This unblocks more of the Python statistics, masking
+   and polynomial modules.
+3. **Verify an extension boundary.** Start with a consumer that reads strides
+   and writes through a view. Keep the base alive until the last consumer
+   releases it. This requires PCC support for the binary interface.
+4. **Measure kernels after validating values.** Track numerical error and
+   timings for the same layouts, sizes, CPU and thread count. Keep compiler
+   revision, backend and code generation flags with the measurements.
+
+## What changed in the adapted code
+
+The selected routines use local constructors and Python-backed strided views.
+They omit NumPy's dispatch decorators. The current model has two real dtypes,
+C-order allocation and no array subclasses. Functions that originally relied
+on native operations now use local primitives. For example, stacking calls
+[`concatenate`](../pcc_numpy/_join.py), `array_split` accumulates lengths in
+Python and `eye` writes diagonal positions through ordinary indexing.
+The frequency helpers calculate bins without calling an FFT implementation.
+The masked-array namespace currently contains exceptions and sequence helpers.
+The typing namespace has precision markers. Neither namespace is complete.
+
+For another transfer, preserve its upstream notices and record it in
+`COPIES`, `RELOCATIONS` or `SELECTION`. Add a test using only Python, then
+compare a small case with NumPy. Check whether mutating the result must
+affect the input. Regenerate the reports after changing source positions.
+
+## Reproduce the inventory
+
+The checked-in API inventory uses CPython 3.14.7 and the NumPy 2.4.4 wheel
+on macOS arm64. Exported types and platform-specific names can vary with the
+reference environment. The source inventory uses the same archive on all hosts.
+The tool verifies its SHA-256 before reading any entries and never extracts
+or executes code from the archive.
+
+```sh
+mkdir -p build/sources
+curl -fL https://files.pythonhosted.org/packages/d7/9f/b8cef5bffa569759033adda9481211426f12f53299629b410340795c2514/numpy-2.4.4.tar.gz -o build/sources/numpy-2.4.4.tar.gz
+uv run --no-project --python 3.14 --with numpy==2.4.4 python tools/numpy_inventory.py build/sources/numpy-2.4.4.tar.gz --check
+```
+
+Omit `--check` to refresh the reports. The tool writes only the inventory.
+It leaves local implementations and the NumPy sources untouched.

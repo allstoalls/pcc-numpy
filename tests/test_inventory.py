@@ -1,0 +1,84 @@
+"""Check the published inventory even on an offline, dependency-free checkout."""
+
+import csv
+import tempfile
+import unittest
+from pathlib import Path
+
+from tools import numpy_inventory as inventory
+
+
+def rows(name):
+    with (inventory.DEST / name).open(encoding="utf8", newline="") as f:
+        return list(csv.DictReader(f, delimiter="\t"))
+
+
+class InventoryTests(unittest.TestCase):
+    def test_archive_identity_and_partition(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "numpy-2.4.4.tar.gz")
+            path.write_bytes(b"not the release")
+            with self.assertRaisesRegex(ValueError, "original numpy"):
+                inventory.verified_files(path)
+        files = rows("files.tsv")
+        self.assertEqual(len({r["path"] for r in files}), len(files))
+        self.assertEqual(len(files), 1945)
+        self.assertEqual(sum(r["path"].endswith(".py") for r in files), 516)
+        self.assertEqual(
+            len(files) + sum(int(r["regular_files"]) for r in rows("outside.tsv")), 8247
+        )
+        for r in files:
+            self.assertEqual(inventory.disposition(r["path"]), r["action"])
+        self.assertEqual(
+            {r["path"] for r in rows("python.tsv")},
+            {
+                r["path"]
+                for r in files
+                if r["action"] in ("python-port", "copied", "relocated", "selected")
+            },
+        )
+
+    def test_selection_and_licenses(self):
+        selection = rows("reuse.tsv")
+        self.assertEqual(
+            len({(r["upstream"], r["symbol"]) for r in selection}), len(selection)
+        )
+        for r in selection:
+            location = r["local"].split(":")
+            path = inventory.ROOT / location[0]
+            self.assertTrue(path.is_file())
+            if r["symbol"] != "*":
+                line = path.read_text().splitlines()[int(location[1]) - 1]
+                self.assertRegex(line, rf"^(def|class) {r['symbol']}\b")
+        for license in ("NUMPY.txt", "NUMPY-MA.txt", "PACKAGING.txt"):
+            self.assertTrue((inventory.ROOT / "licenses" / license).is_file())
+
+    def test_api_names_and_slots(self):
+        api = rows("api.tsv")
+        self.assertEqual(len({(r["namespace"], r["name"]) for r in api}), len(api))
+        top = {r["name"]: r for r in api if r["namespace"] == "numpy"}
+        self.assertEqual(len(top), 497)
+        self.assertEqual(top["add"]["upstream_kind"], "ufunc")
+        self.assertEqual(top["add"]["local_kind"], "callable")
+        slots = rows("c-api.tsv")
+        index = {(r["table"], r["slot"]): r["symbol"] for r in slots}
+        self.assertEqual(len(index), len(slots))
+        self.assertEqual(index["Array", "2"], "PyArray_Type")
+        self.assertEqual(index["Array", "321"], "PyArray_BoolDType")
+        self.assertEqual(index["Array", "368"], "PyArray_ComplexAbstractDType")
+        self.assertEqual(index["UFunc", "0"], "PyUFunc_Type")
+        self.assertNotIn(("Array", "1"), index)
+
+    def test_native_inputs_are_distinct_from_tools(self):
+        cases = {
+            "random/_bounded_integers.pyx.in": "rewrite",
+            "fft/pocketfft/pocketfft_hdronly.h": "rewrite",
+            "fft/pocketfft/pocketfft_demo.cc": "reference-test",
+            "_core/src/umath/loops.c.src": "rewrite",
+            "_core/include/numpy/arrayobject.h": "abi-contract",
+            "random/src/pcg64/pcg64-benchmark.c": "reference-test",
+            "_core/src/umath/svml/linux/avx512/svml_z0_log_d_la.s": "optimization-reference",
+            "f2py/f2py2e.py": "tooling",
+        }
+        for name, action in cases.items():
+            self.assertEqual(inventory.disposition(name), action)

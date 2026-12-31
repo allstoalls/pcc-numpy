@@ -1,5 +1,6 @@
 """Array ownership, basic indexing and constructors."""
 
+from ._axes import normalize_axis_index, normalize_axis_tuple
 from ._dtype import dtype as _dtype
 from ._dtype import float64, int64
 from ._layout import (
@@ -11,6 +12,32 @@ from ._layout import (
     reshape_strides,
     size_of,
 )
+
+
+class flatiter:
+    """Iterate in logical C order, including views with negative strides."""
+
+    def __init__(self, array):
+        self.base = array
+        self.index = 0
+        self._indices = offsets(array.shape, array._strides, array._offset)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        value = self.base._data[next(self._indices)]
+        self.index += 1
+        return value
+
+    @property
+    def coords(self):
+        pos = self.index
+        result = []
+        for length in reversed(self.base.shape):
+            pos, coord = divmod(pos, max(1, length))
+            result.append(coord)
+        return tuple(reversed(result))
 
 
 class ndarray:
@@ -66,6 +93,26 @@ class ndarray:
     def T(self):
         return self._view(self._shape[::-1], self._strides[::-1], self._offset)
 
+    @property
+    def flat(self):
+        return flatiter(self)
+
+    @property
+    def real(self):
+        return self
+
+    @property
+    def imag(self):
+        # Both supported dtypes are real. NumPy returns read-only zeros here.
+        result = ndarray(self.shape, self.dtype)
+        result._data = result._data.toreadonly()
+        return result
+
+    def __iter__(self):
+        if self.ndim == 0:
+            raise TypeError("iteration over a 0-d array")
+        return (self[i] for i in range(len(self)))
+
     def __len__(self):
         if self.ndim == 0:
             raise TypeError("len() of unsized object")
@@ -85,6 +132,8 @@ class ndarray:
         return self._view(shape, strides, start)
 
     def __setitem__(self, key, value):
+        if self._data.readonly:
+            raise ValueError("assignment destination is read-only")
         shape, strides, start, scalar = index_layout(
             self._shape, self._strides, self._offset, key
         )
@@ -105,17 +154,68 @@ class ndarray:
         for dest, src in zip(offsets(shape, strides, start), reads, strict=True):
             self._data[dest] = self.dtype.convert(source._data[src])
 
-    def reshape(self, *shape):
+    def transpose(self, *axes):
+        if not axes or (len(axes) == 1 and axes[0] is None):
+            return self.T
+        if len(axes) == 1 and isinstance(axes[0], (list, tuple, ndarray)):
+            axes = tuple(axes[0])
+        if len(axes) != self.ndim:
+            raise ValueError("axes don't match array")
+        order = normalize_axis_tuple(axes, self.ndim)
+        return self._view(
+            tuple(self.shape[i] for i in order),
+            tuple(self._strides[i] for i in order),
+            self._offset,
+        )
+
+    def swapaxes(self, axis1, axis2):
+        i = normalize_axis_index(axis1, self.ndim, "axis1")
+        j = normalize_axis_index(axis2, self.ndim, "axis2")
+        order = list(range(self.ndim))
+        order[i], order[j] = order[j], order[i]
+        return self.transpose(order)
+
+    def squeeze(self, axis=None):
+        if axis is None:
+            drop = [i for i, n in enumerate(self.shape) if n == 1]
+        elif self.ndim == 0 and axis in (0, -1):
+            return self
+        else:
+            drop = normalize_axis_tuple(axis, self.ndim)
+            if any(self.shape[i] != 1 for i in drop):
+                raise ValueError("cannot squeeze an axis with size other than one")
+        if not drop:
+            return self
+        keep = [i for i in range(self.ndim) if i not in drop]
+        return self._view(
+            tuple(self.shape[i] for i in keep),
+            tuple(self._strides[i] for i in keep),
+            self._offset,
+        )
+
+    def reshape(self, *shape, order="C", copy=None):
+        if order != "C":
+            raise NotImplementedError("reshape currently supports C order")
         if len(shape) == 1 and isinstance(shape[0], (list, tuple)):
             shape = shape[0]
         target = normalize_shape(shape, self.size)
         steps = reshape_strides(self._shape, self._strides, target)
-        if steps is None:
+        if steps is None and copy is False:
+            raise ValueError("cannot reshape without copying")
+        if steps is None or copy is True:
             return self.copy().reshape(target)
         return self._view(target, steps, self._offset)
 
     def copy(self):
         return array(self)
+
+    def ravel(self, order="C"):
+        if order != "C":
+            raise NotImplementedError("ravel currently supports C order")
+        result = self.reshape(-1)
+        if result.size > 1 and result._strides != (1,):
+            return result.copy()
+        return result
 
     def tolist(self):
         if self.ndim == 0:

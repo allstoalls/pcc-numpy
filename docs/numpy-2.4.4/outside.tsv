@@ -1,0 +1,13 @@
+outside_numpy	regular_files
+.circleci	1
+.devcontainer	2
+.github	34
+.spin	2
+benchmarks	32
+branding	13
+doc	934
+meson_cpu	11
+requirements	10
+root	24
+tools	76
+vendored-meson	5163

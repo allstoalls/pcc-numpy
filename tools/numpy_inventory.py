@@ -1,0 +1,694 @@
+"""Build the NumPy 2.4.4 migration inventory from the PyPI archive and a reference wheel."""
+
+import argparse
+import ast
+import csv
+import hashlib
+import importlib
+import inspect
+import io
+import re
+import sys
+import tarfile
+import types
+import warnings
+from collections import Counter
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = "2.4.4"
+ARCHIVE_SHA256 = "2d390634c5182175533585cc89f3608a4682ccb173cc9bb940b2881c8d6f8fa0"
+DEST = ROOT / "docs" / f"numpy-{VERSION}"
+PACKAGE = ROOT / "pcc_numpy"
+
+# Keep the selection explicit. A new file with the same name is not proof of reuse.
+COPIES = set(
+    """
+    exceptions.py _expired_attrs_2_0.py _core/_exceptions.py _core/_string_helpers.py core/_utils.py
+    _core/printoptions.py _utils/__init__.py _utils/_convertions.py _utils/_inspect.py
+    _utils/_pep440.py _typing/_shape.py _typing/_nbit.py _typing/_char_codes.py
+    _typing/_nested_sequence.py
+""".split()
+)
+LIB_MODULE = {'__module__ = "numpy.lib"': '__module__ = "pcc_numpy.lib"'}
+RELOCATIONS = {
+    "lib/_version.py": LIB_MODULE,
+    "lib/_arrayterator_impl.py": LIB_MODULE,
+    "lib/_datasource.py": {
+        "from numpy._utils import": "from .._utils import",
+        "@set_module('numpy.": "@set_module('pcc_numpy.",
+    },
+    "_globals.py": {
+        '@_set_module("numpy")': '@_set_module("pcc_numpy")',
+        "from numpy._core._internal": "from ._core._internal",
+        "Reloading numpy.": "Reloading pcc_numpy.",
+    },
+    "_typing/_nbit_base.py": {
+        "from numpy._utils": "from .._utils",
+        '@set_module("numpy.': '@set_module("pcc_numpy.',
+    },
+}
+# Map individual definitions even when several upstream modules feed one local file.
+SELECTION = [
+    (
+        "_core/einsumfunc",
+        "_core/einsumfunc",
+        "_flop_count _compute_size_by_dict _find_contraction _optimal_path "
+        "_parse_possible_contraction _update_other_results _greedy_path _parse_einsum_input einsum_path",
+    ),
+    (
+        "lib/_format_impl",
+        "lib/format",
+        "_check_version magic read_magic _wrap_header _wrap_header_guess_version _write_array_header "
+        "write_array_header_1_0 write_array_header_2_0 _read_bytes isfileobj",
+    ),
+    ("_core/records", "rec/__init__", "find_duplicate"),
+    (
+        "ma/core",
+        "ma/core",
+        "MaskedArrayFutureWarning MAError MaskError is_string_or_list_of_strings",
+    ),
+    ("ma/extras", "ma/extras", "issequence flatten_inplace"),
+    ("_core/arrayprint", "_core/arrayprint", "BoolFormat"),
+    (
+        "_core/fromnumeric",
+        "_manipulation",
+        "_wrapfunc reshape squeeze shape ndim size transpose swapaxes matrix_transpose ravel",
+    ),
+    ("_core/numeric", "_axes", "normalize_axis_tuple"),
+    ("_core/numeric", "_numbers", "base_repr binary_repr"),
+    ("_core/numeric", "_manipulation", "moveaxis rollaxis"),
+    ("_core/numeric", "_grid", "indices fromfunction outer identity"),
+    ("_core/numerictypes", "_core/numerictypes", "issubclass_"),
+    (
+        "_core/_internal",
+        "_core/_internal",
+        "_prod _gcd _lcm array_ufunc_errmsg_formatter array_function_errmsg_formatter _ufunc_doc_signature_formatter _ufunc_inspect_signature_builder",
+    ),
+    ("_core/records", "_core/records", "get_remaining_size"),
+    ("_core/shape_base", "_shape", "atleast_1d atleast_2d atleast_3d"),
+    ("_core/shape_base", "_stack", "hstack vstack stack"),
+    ("_core/shape_base", "_manipulation", "unstack"),
+    (
+        "lib/_shape_base_impl",
+        "_manipulation",
+        "expand_dims array_split split hsplit vsplit dsplit",
+    ),
+    ("lib/_shape_base_impl", "_stack", "column_stack dstack"),
+    ("lib/_shape_base_impl", "lib/_shape_base_impl", "get_array_wrap"),
+    ("lib/_twodim_base_impl", "_shape", "fliplr flipud"),
+    ("lib/_twodim_base_impl", "_grid", "eye"),
+    (
+        "lib/_index_tricks_impl",
+        "_indexing",
+        "IndexExpression ndindex ndenumerate diag_indices",
+    ),
+    ("lib/_index_tricks_impl", "_grid", "diag_indices_from"),
+    ("lib/_function_base_impl", "_manipulation", "flip rot90"),
+    ("lib/_function_base_impl", "_numbers", "iterable"),
+    ("lib/_type_check_impl", "_manipulation", "real imag"),
+    (
+        "lib/_iotools",
+        "lib/_iotools",
+        "_decode_line _is_string_like _is_bytes_like has_nested_fields LineSplitter NameValidator str2bool ConverterError ConverterLockError ConversionWarning",
+    ),
+    ("lib/_utils_impl", "lib/_utils_impl", "safe_eval"),
+    ("polynomial/polyutils", "polynomial/polyutils", "trimseq mapparms"),
+    ("polynomial/legendre", "polynomial/legendre", "legweight"),
+    ("fft/_helper", "fft/__init__", "fftfreq rfftfreq"),
+    ("linalg/_linalg", "linalg/__init__", "LinAlgError"),
+]
+
+
+def verified_files(archive):
+    with archive.open("rb") as handle:
+        if hashlib.file_digest(handle, "sha256").hexdigest() != ARCHIVE_SHA256:
+            raise ValueError("Expected the original numpy-2.4.4.tar.gz from PyPI")
+        handle.seek(0)
+        docs = {}
+        outside = Counter()
+        prefix = f"numpy-{VERSION}/"
+        with tarfile.open(fileobj=handle, mode="r:gz") as tar:
+            for item in tar:
+                if not item.isfile():
+                    continue
+                if not item.name.startswith(prefix):
+                    raise ValueError(item.name)
+                path = item.name.removeprefix(prefix)
+                if path == "LICENSE.txt":
+                    if (
+                        tar.extractfile(item).read()
+                        != (ROOT / "licenses/NUMPY.txt").read_bytes()
+                    ):
+                        raise ValueError("NumPy notice differs from the archive")
+                if not path.startswith("numpy/"):
+                    outside[path.split("/")[0] if "/" in path else "root"] += 1
+                    continue
+                name = path.removeprefix("numpy/")
+                if name in docs:
+                    raise ValueError(f"duplicate path: {name}")
+                docs[name] = tar.extractfile(item).read()
+    return docs, outside
+
+
+def component(path):
+    # Use the source directory and stem to separate calculation from transport.
+    stem = Path(path).name
+    first = path.split("/")[0]
+    if first in {"fft", "linalg", "random", "polynomial", "ma", "f2py", "distutils"}:
+        return first
+    if first in {"typing", "_typing"}:
+        return "typing"
+    if first in {"strings", "char"} or "string" in path or "chararray" in stem:
+        return "strings"
+    if first in {"rec"} or "records" in stem or "recfunction" in stem:
+        return "records"
+    if first in {"matrixlib", "matlib.py"}:
+        return "matrix"
+    if (
+        first == "ctypeslib"
+        or path.startswith(("_core/include/", "__init__."))
+        and path.endswith((".h", ".pxd", ".h.in"))
+    ):
+        return "abi"
+    if "textreading" in path or re.search(
+        r"iotools|format_impl|npyio|datasource|memmap|^format\.", stem
+    ):
+        return "io"
+    if "npysort" in path or "binsearch" in stem or "partition" in stem:
+        return "sort"
+    if any(
+        k in path
+        for k in ("simd", "highway", "svml", "cpu_dispatch", "cpu_features", "cpuinfo")
+    ):
+        return "simd"
+    if re.search("vdot|blas|einsum|matmul|xerbla", stem):
+        return "products"
+    if "npymath" in path or re.search(
+        r"half|fpmath|float_status|longdouble|dragon4", stem
+    ):
+        return "math"
+    if "datetime" in path:
+        return "time"
+    if re.search("reduction|calculation|_methods|nanfunctions|histograms", stem):
+        return "reduce"
+    if "umath" in path or "ufunc" in path:
+        return "ufunc"
+    if re.search(
+        r"types|dtype|descriptor|scalar|cast|getlimits|coercion|convert_datatype", stem
+    ):
+        return "dtype"
+    if re.search(
+        r"iter|mapping|shape|selection|stride|index|sequence|assign|overlap", stem
+    ):
+        return "index"
+    if first in {"lib", "_utils"}:
+        return "lib"
+    if first in {"_core", "core"}:
+        return "array"
+    return "package"
+
+
+def disposition(path):
+    parts = path.split("/")
+    name = parts[-1]
+    if "LICENSE" in name or name == "COPYING":
+        return "notice"
+    if (
+        set(parts) & {"tests", "test", "examples", "_examples", "benchmarks", "testing"}
+        or "_tests." in name
+        or name
+        in {"conftest.py", "_pytesttester.py", "testutils.py", "_scaled_float_dtype.c"}
+        or name.endswith(
+            (
+                "_test.cc",
+                "_test.h",
+                "-bench.py",
+                "_demo.cc",
+                "-benchmark.c",
+                "-test-data-gen.c",
+            )
+        )
+    ):
+        return "reference-test"
+    if (
+        parts[0] in {"_build_utils", "f2py", "distutils", "_pyinstaller"}
+        or "code_generators" in parts
+    ):
+        return "tooling"
+    if name.endswith(".pyi") or name == "py.typed":
+        return "type-contract"
+    if path in COPIES:
+        return "copied"
+    if path in RELOCATIONS:
+        return "relocated"
+    if path in {s + ".py" for s, _, _ in SELECTION}:
+        return "selected"
+    if path.startswith(
+        ("_core/src/common/pythoncapi-compat/", "linalg/lapack_lite/")
+    ) and name.endswith(".py"):
+        return "tooling"
+    if name in {
+        "version.py",
+        "_configtool.py",
+        "_distributor_init.py",
+        "cversions.py",
+        "dummymodule.c",
+        "check_longdouble.c",
+        "feature_detection_misc.h",
+        "feature_detection_stdio.h",
+        "__config__.py.in",
+    }:
+        return "tooling"
+    if set(parts) & {"doc", "docs"} or name.startswith("_add_newdocs"):
+        return "documentation"
+    if path.endswith(".py"):
+        return "python-port"
+    if name == "pocketfft_hdronly.h":
+        return "rewrite"
+    if name.endswith((".orig.c", ".orig.h")):
+        return "support"
+    if (
+        name.endswith((".pxd", ".pxd.in", ".h.in"))
+        or path.startswith("_core/include/numpy/")
+        and name.endswith(".h")
+    ):
+        return "abi-contract"
+    if path.startswith(
+        (
+            "_core/src/highway/",
+            "_core/src/umath/svml/",
+            "_core/src/npysort/x86-simd-sort/",
+            "_core/src/common/simd/",
+            "_core/src/_simd/",
+        )
+    ):
+        return "optimization-reference"
+    if name.endswith(
+        (".c", ".cpp", ".cc", ".pyx", ".pyx.in", ".c.src", ".cpp.src", ".inc.src", ".s")
+    ):
+        return "rewrite"
+    if name.endswith((".h", ".hpp", ".h.src", ".inc")):
+        return "internal-header"
+    return "support"
+
+
+def imports(tree):
+    paths = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            paths.update(a.name for a in n.names)
+        if isinstance(n, ast.ImportFrom):
+            if n.module:
+                paths.add("." * n.level + n.module)
+            else:
+                paths.update("." * n.level + a.name for a in n.names)
+    return sorted(paths)
+
+
+def definitions(tree):
+    return {
+        n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))
+    }
+
+
+def body(node):
+    # Compare implementations without source locations, outer decorators or docstrings.
+    clone = ast.parse(ast.unparse(node)).body[0]
+    clone.decorator_list = []
+    for n in ast.walk(clone):
+        if (
+            isinstance(n, (ast.FunctionDef, ast.ClassDef))
+            and ast.get_docstring(n) is not None
+        ):
+            n.body.pop(0)
+    return ast.dump(clone)
+
+
+def reuse(files):
+    if files["ma/LICENSE"] != (ROOT / "licenses/NUMPY-MA.txt").read_bytes():
+        raise ValueError("Masked array notice differs from the NumPy archive")
+    packaging_notice = (ROOT / "licenses/PACKAGING.txt").read_text()
+    comments = re.sub(r"(?m)^# ?", "", files["_utils/_pep440.py"].decode())
+    if not packaging_notice.strip() or packaging_notice not in comments:
+        raise ValueError("Check the embedded packaging license")
+    rows = []
+    for path in sorted(COPIES | RELOCATIONS.keys()):
+        content = files[path].decode()
+        for old, new in RELOCATIONS.get(path, {}).items():
+            if old not in content:
+                raise ValueError(f"Missing relocation in {path}: {old}")
+            content = content.replace(old, new)
+        if content.encode() != (PACKAGE / path).read_bytes():
+            raise ValueError(f"Local copy differs from declared transfer: {path}")
+        rows.append((path, "*", disposition(path), "pcc_numpy/" + path))
+    for origin, target, names in SELECTION:
+        src, dst = origin + ".py", target + ".py"
+        original = definitions(ast.parse(files[src]))
+        local = definitions(ast.parse((PACKAGE / dst).read_bytes()))
+        for name in names.split():
+            a, b = original[name], local[name]
+            kind = "same-body" if body(a) == body(b) else "adapted"
+            rows.append(
+                (f"{src}:{a.lineno}", name, kind, f"pcc_numpy/{dst}:{b.lineno}")
+            )
+    return sorted(rows)
+
+
+def c_api(files):
+    path = "_core/code_generators/numpy_api.py"
+    for n in ast.parse(files[path]).body:
+        if not isinstance(n, ast.Assign) or not isinstance(n.value, ast.Dict):
+            continue
+        kind = n.targets[0].id
+        table = "Array" if kind.startswith("multiarray") else "UFunc"
+        for key, val in zip(n.value.keys, n.value.values, strict=True):
+            if key.value == "__unused_indices__":
+                continue
+            yield table, val.elts[0].value, key.value, kind, f"{path}:{key.lineno}"
+    # The public DType slots are reserved by the generator and defined in this header.
+    path = "_core/include/numpy/_public_dtype_api_table.h"
+    for lineno, line in enumerate(files[path].decode().splitlines(), 1):
+        if not line.startswith("#define ") or "PyArray_API" not in line:
+            continue
+        match = re.search(r"PyArray_API(?: \+ (\d+)\))?\[(\d+)\]", line)
+        offset, slot = match.groups()
+        yield (
+            "Array",
+            int(offset or 0) + int(slot),
+            line.split()[1],
+            "public_dtype",
+            f"{path}:{lineno}",
+        )
+
+
+# A concrete first acceptance case per work area, shared by the report and TSV.
+WORK = {
+    "array": (
+        "Array objects and storage",
+        "Preserve ownership, array protocols and flags when a base dies before a view.",
+    ),
+    "index": (
+        "Indexing and iteration",
+        "Test advanced indexing, overlapping writes, strides, masks and iterator writeback.",
+    ),
+    "dtype": (
+        "Scalars and casting",
+        "Compare promotion, byte order, overflow and safe casting for all scalar pairs.",
+    ),
+    "ufunc": (
+        "Ufunc dispatch and kernels",
+        "Compare loop selection, out, where, errors, NaNs and signed zero on strided inputs.",
+    ),
+    "reduce": (
+        "Reductions",
+        "Check axis tuples, accumulation dtype, empty inputs and cancellation error in sum.",
+    ),
+    "products": (
+        "Matrix products and contractions",
+        "Check dot, einsum and batched matmul across layouts, then measure compiled kernels.",
+    ),
+    "sort": (
+        "Ordering and selection",
+        "Compare stable ties, NaNs, partitions, indices and search boundaries.",
+    ),
+    "math": (
+        "Floating-point primitives",
+        "Check half conversion, infinities, subnormals, rounding and shortest decimal output.",
+    ),
+    "time": ("Dates and times", "Round-trip units, NaT and business-day calendars."),
+    "strings": (
+        "Strings",
+        "Check variable-width UTF-8 storage, missing values and casts.",
+    ),
+    "io": (
+        "File formats and text input",
+        "Round-trip endian-sensitive NPY data and parse delimited text with missing values.",
+    ),
+    "abi": (
+        "Extension interfaces",
+        "Load an unchanged extension and verify shape, strides, writes and object lifetime.",
+    ),
+    "simd": (
+        "CPU selection and vectorization",
+        "Compare generated vector code with the scalar loop on tails and unaligned views.",
+    ),
+    "random": (
+        "Random sampling",
+        "Match seed sequences, generator state round trips, streams and distributions.",
+    ),
+    "fft": (
+        "Fourier transforms",
+        "Verify odd and even real and complex round trips, axis selection and normalization.",
+    ),
+    "linalg": (
+        "Linear algebra",
+        "Check residuals, batched shapes, singular errors and convergence for solvers and factorizations.",
+    ),
+    "polynomial": (
+        "Polynomials",
+        "Match coefficient order, evaluation and fitting for each basis.",
+    ),
+    "ma": (
+        "Masked arrays",
+        "Check mask propagation, missing values, fill values and shared views.",
+    ),
+    "records": (
+        "Records",
+        "Check field offsets, nested dtypes, aligned layouts and attribute access.",
+    ),
+    "matrix": (
+        "Matrix subclasses",
+        "Validate constructor, matrix multiplication and subclass propagation.",
+    ),
+    "lib": (
+        "Higher-level helpers",
+        "Restore array manipulation, statistics and text helpers as their primitives land.",
+    ),
+    "typing": (
+        "Type contracts",
+        "Resolve annotations against local array and scalar types.",
+    ),
+    "package": (
+        "Package exports",
+        "Check names and aliases without accidentally importing NumPy.",
+    ),
+}
+
+
+def implementation(obj, np):
+    if inspect.ismodule(obj):
+        return "namespace"
+    if isinstance(obj, np.ufunc):
+        return "ufunc"
+    if isinstance(
+        obj, (property, types.GetSetDescriptorType, types.MemberDescriptorType)
+    ):
+        return "attribute"
+    if inspect.isclass(obj):
+        return "class"
+    if callable(obj):
+        return "callable"
+    return "value"
+
+
+def public_rows():
+    import numpy as np
+
+    if np.__version__ != VERSION:
+        raise ValueError(f"Need NumPy {VERSION}, found {np.__version__}")
+    sys.path.insert(0, str(ROOT))
+    try:
+        import pcc_numpy as local
+    finally:
+        sys.path.pop(0)
+    if Path(local.__file__).resolve().parent != PACKAGE:
+        raise ValueError("Expected the checkout")
+    scopes = [""] + sorted(
+        key for key in np.__all__ if inspect.ismodule(getattr(np, key))
+    )
+    scopes += """
+        lib.array_utils lib.format lib.introspect lib.mixins lib.npyio lib.recfunctions
+        lib.scimath lib.stride_tricks ma.core ma.extras ma.mrecords polynomial.chebyshev
+        polynomial.hermite polynomial.hermite_e polynomial.laguerre polynomial.legendre
+        polynomial.polynomial polynomial.polyutils testing.overrides
+    """.split()
+    classes = """
+        ndarray dtype ufunc flatiter nditer broadcast generic
+        random.Generator random.RandomState random.BitGenerator random.SeedSequence
+    """.split()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        for scope in sorted(set(scopes + classes)):
+            parent = np
+            here = local
+            if scope:
+                for key in scope.split("."):
+                    parent = getattr(parent, key, None)
+                    if parent is None:
+                        parent = importlib.import_module("numpy." + scope)
+                    here = getattr(here, key, None)
+            names = getattr(parent, "__all__", None)
+            if names is None or scope in classes:
+                names = [n for n in dir(parent) if not n.startswith("_")]
+            for name in sorted(set(names)):
+                obj = getattr(parent, name)
+                kind = implementation(obj, np)
+                local_kind = "missing"
+                if here is not None and hasattr(here, name):
+                    local_kind = implementation(getattr(here, name), np)
+                where = "-"
+                target = inspect.unwrap(obj)
+                if inspect.isfunction(target):
+                    p = Path(target.__code__.co_filename).resolve()
+                    rel = (
+                        p.relative_to(Path(np.__file__).parent.resolve())
+                        if p.is_relative_to(Path(np.__file__).parent.resolve())
+                        else None
+                    )
+                    if rel is not None:
+                        where = f"{rel.as_posix()}:{target.__code__.co_firstlineno}"
+                yield (
+                    "numpy." + scope if scope else "numpy",
+                    name,
+                    kind,
+                    local_kind,
+                    where,
+                )
+
+
+def tsv(headers, rows):
+    stream = io.StringIO()
+    writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
+    writer.writerow(headers)
+    writer.writerows(rows)
+    return stream.getvalue()
+
+
+def inventory(files, outside):
+    source_rows = []
+    python_rows = []
+    work = {}
+    selected = {}
+    for source, _, names in SELECTION:
+        selected.setdefault(source + ".py", set()).update(names.split())
+    for path, data in sorted(files.items()):
+        action = disposition(path)
+        area = component(path)
+        source_rows.append((path, action, area, len(data)))
+        if action in {"selected", "python-port", "copied", "relocated"}:
+            tree = ast.parse(data)
+            deps = [n for n in imports(tree) if n.startswith((".", "numpy"))]
+            pending = sorted(set(definitions(tree)) - selected.get(path, set()))
+            if action in {"copied", "relocated"}:
+                pending = []
+            python_rows.append(
+                (path, action, area, ",".join(deps) or "-", ",".join(pending) or "-")
+            )
+        if action == "rewrite":
+            if area not in WORK:
+                raise ValueError(f"No acceptance check for {path}")
+            work.setdefault(area, []).append(path)
+    abi = sorted(c_api(files))
+    if len({r[:2] for r in abi}) != len(abi):
+        raise ValueError("Duplicate C API slots")
+    reused = reuse(files)
+    api = list(public_rows())
+    top = [r for r in api if r[0] == "numpy"]
+    counts = Counter(row[1] for row in source_rows)
+    kinds = Counter(r[2] for r in reused)
+    lines = [
+        "# NumPy 2.4.4 migration inventory",
+        "",
+        "Generated by [tools/numpy_inventory.py](../../tools/numpy_inventory.py). See the [scope and reproduction notes](../migration.md).",
+        "",
+        f"The PyPI archive contains {len(files) + sum(outside.values()):,} regular files. [files.tsv](files.tsv) covers all {len(files):,} files under `numpy/`, including {sum(p.endswith('.py') for p in files)} Python files. The other {sum(outside.values()):,} files are grouped in [outside.tsv](outside.tsv).",
+        "",
+        "## Python reuse",
+        "",
+        f"[reuse.tsv](reuse.tsv) records {counts['copied']} identical modules, {counts['relocated']} modules with namespace changes and {kinds['same-body'] + kinds['adapted']} definitions from {counts['selected']} more files. Of these definitions, {kinds['same-body']} have the same body after removing docstrings and outer decorators. The other {kinds['adapted']} have local adaptations.",
+        "",
+        f"[python.tsv](python.tsv) lists dependencies and remaining top-level definitions. {counts['python-port']} Python modules still need their dependencies or package wiring. Selected files can also contain pending definitions.",
+        "",
+        f"[api.tsv](api.tsv) lists {len(api):,} names across {len(set(r[0] for r in api))} scopes. {sum(r[3] != 'missing' for r in top)} of {len(top)} top-level names resolve locally. Presence alone says nothing about signature, dtype, numerical accuracy or speed.",
+        "",
+        "## Pure Python rewrite checklist",
+        "",
+        f"Review the behavior of the {counts['rewrite']} implementation files below. A file can contain many kernels and a single Python implementation can cover several files. Existing partial implementations still need validation.",
+        "",
+        "Area | Source files | First acceptance check",
+        "--- | ---: | ---",
+    ]
+    for area, (title, case) in WORK.items():
+        if area in work:
+            lines.append(f"[{title}](#{area}) | {len(work[area])} | {case}")
+    lines.extend(
+        [
+            "",
+            "## Extension compatibility",
+            "",
+            f"[c-api.tsv](c-api.tsv) identifies {len(abi)} named C API slots, including the public DType table. No slot is marked compatible. The first consumer test must retain a base array and mutate a strided view across the boundary.",
+            "",
+            f"Also review the {counts['abi-contract']} interface files, {counts['internal-header']} internal headers and {counts['optimization-reference']} vectorization reference files in [files.tsv](files.tsv). These include declarations, inline behavior, platform choices and third-party kernels.",
+            "",
+        ]
+    )
+    for area, (title, case) in WORK.items():
+        if area in work:
+            lines.extend([f"### {area}", "", title, ""])
+            lines.extend(
+                f"- [ ] [`{p}`](https://github.com/numpy/numpy/blob/v{VERSION}/numpy/{p})"
+                for p in work[area]
+            )
+            lines.append("")
+    return {
+        "README.md": "\n".join(lines),
+        "files.tsv": tsv(["path", "action", "area", "bytes"], source_rows),
+        "outside.tsv": tsv(["outside_numpy", "regular_files"], sorted(outside.items())),
+        "python.tsv": tsv(
+            [
+                "path",
+                "action",
+                "area",
+                "upstream_internal_imports",
+                "remaining_definitions",
+            ],
+            python_rows,
+        ),
+        "reuse.tsv": tsv(["upstream", "symbol", "transfer", "local"], reused),
+        "c-api.tsv": tsv(["table", "slot", "symbol", "group", "source"], abi),
+        "api.tsv": tsv(
+            ["namespace", "name", "upstream_kind", "local_kind", "python_definition"],
+            api,
+        ),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("sdist", type=Path)
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="fail for stale reports without writing them",
+    )
+    args = parser.parse_args()
+    reports = inventory(*verified_files(args.sdist))
+    if args.check:
+        stale = [
+            name
+            for name, data in reports.items()
+            if not (DEST / name).is_file()
+            or (DEST / name).read_bytes() != data.encode()
+        ]
+        if stale:
+            parser.error("outdated reports: " + ", ".join(stale))
+        print("NumPy inventory matches source, reference API and local code.")
+    else:
+        DEST.mkdir(exist_ok=True, parents=True)
+        for name, data in reports.items():
+            (DEST / name).write_bytes(data.encode())
+
+
+if __name__ == "__main__":
+    main()
