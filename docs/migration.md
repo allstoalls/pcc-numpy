@@ -49,7 +49,7 @@ numeric loops in Python. Keep `type-contract`, `reference-test`, `tooling`,
 ## Next work items
 
 1. **Qualify the native scalar hierarchy.** Check the
-   [complex subclass blocker](numerics.md#pcc-compiler-dependency) and repeat
+   [complex subclass change](numerics.md#pcc-compiler-dependency) and repeat
    the example on a compiler with the required runtime support.
 2. **Extend numerical checks.** The [numerical guide](numerics.md) covers
    dtype resolution, ufuncs and reductions. Check mixed precision, structured
@@ -69,6 +69,12 @@ C-order allocation and local ufunc dispatch. Functions that originally relied
 on native operations now use local primitives. For example, stacking calls
 [`concatenate`](../pcc_numpy/_join.py), `array_split` accumulates lengths in
 Python and `eye` writes diagonal positions through ordinary indexing.
+The tensor product code reuses the NumPy 2.4.4 axis grouping and contraction
+planner. Matrix products, broadcasts and reductions run through the local
+Python loops. The inventory records the corresponding definitions in
+`_core/einsumfunc.py`, `_core/numeric.py`, `lib/_shape_base_impl.py` and
+`linalg/_linalg.py`.
+
 The frequency helpers calculate bins without calling an FFT implementation.
 The masked-array namespace currently contains exceptions and sequence helpers.
 The typing namespace has precision markers. Neither namespace is complete.

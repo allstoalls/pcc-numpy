@@ -7,6 +7,7 @@ import itertools
 import operator
 
 from .._array import asarray
+from .._layout import size_of
 
 einsum_symbols = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 einsum_symbols_set = set(einsum_symbols)
@@ -235,7 +236,7 @@ def _greedy_path(input_sets, output_set, idx_dict, memory_limit):
     return path
 
 
-def _parse_einsum_input(operands):
+def _parse_einsum_input(operands, *, direct=False):
     """A reproduction of einsum c side einsum parsing in python."""
 
     if len(operands) == 0:
@@ -276,6 +277,10 @@ def _parse_einsum_input(operands):
                             "For this input type lists must contain "
                             "either int or Ellipsis"
                         ) from e
+                    if not 0 <= s < len(einsum_symbols):
+                        raise ValueError(
+                            "einsum subscript must be in the range [0, 52)"
+                        )
                     subscripts += einsum_symbols[s]
             if num != last:
                 subscripts += ","
@@ -293,6 +298,10 @@ def _parse_einsum_input(operands):
                             "For this input type lists must contain "
                             "either int or Ellipsis"
                         ) from e
+                    if not 0 <= s < len(einsum_symbols):
+                        raise ValueError(
+                            "einsum subscript must be in the range [0, 52)"
+                        )
                     subscripts += einsum_symbols[s]
     # Check for proper "->"
     if ("-" in subscripts) or (">" in subscripts):
@@ -315,6 +324,14 @@ def _parse_einsum_input(operands):
             split_subscripts = subscripts.split(",")
             out_sub = False
 
+        if len(split_subscripts) != len(operands):
+            raise ValueError("number of terms does not match the operands")
+        if (
+            out_sub
+            and "." in output_sub
+            and (output_sub.count("...") != 1 or output_sub.count(".") != 3)
+        ):
+            raise ValueError("invalid output ellipsis")
         for num, sub in enumerate(split_subscripts):
             if "." in sub:
                 if (sub.count(".") != 3) or (sub.count("...") != 1):
@@ -339,6 +356,8 @@ def _parse_einsum_input(operands):
                     split_subscripts[num] = sub.replace("...", rep_inds)
 
         subscripts = ",".join(split_subscripts)
+        if direct and longest and out_sub and "..." not in output_sub:
+            raise ValueError("output is missing an ellipsis for broadcast dimensions")
         if longest == 0:
             out_ellipse = ""
         else:
@@ -375,6 +394,8 @@ def _parse_einsum_input(operands):
 
     # Make sure output subscripts are in the input
     for char in output_subscript:
+        if char not in einsum_symbols:
+            raise ValueError("invalid output subscript")
         if output_subscript.count(char) != 1:
             raise ValueError(
                 "Output character %s appeared more than once in the output." % char
@@ -570,3 +591,179 @@ def einsum_path(*operands, optimize="greedy", einsum_call=False):
 
     path = ["einsum_path"] + path
     return (path, path_print)
+
+
+def _parse_eq_to_pure_multiplication(a_term, shape_a, b_term, shape_b, out):
+    """Align the two operands for a broadcast product without summation."""
+    desired_a = ""
+    desired_b = ""
+    new_shape_a = []
+    new_shape_b = []
+    for ix in out:
+        if ix in a_term:
+            desired_a += ix
+            new_shape_a.append(shape_a[a_term.index(ix)])
+        else:
+            new_shape_a.append(1)
+        if ix in b_term:
+            desired_b += ix
+            new_shape_b.append(shape_b[b_term.index(ix)])
+        else:
+            new_shape_b.append(1)
+
+    if desired_a != a_term:
+        eq_a = f"{a_term}->{desired_a}"
+    else:
+        eq_a = None
+    if desired_b != b_term:
+        eq_b = f"{b_term}->{desired_b}"
+    else:
+        eq_b = None
+
+    return (
+        eq_a,
+        eq_b,
+        new_shape_a,
+        new_shape_b,
+        None,  # new_shape_ab, not needed since not fusing
+        None,  # perm_ab, not needed as we transpose a and b first
+        True,  # pure_multiplication=True
+    )
+
+
+def _parse_eq_to_batch_matmul(eq, shape_a, shape_b):
+    """Plan the axis order and reshape steps for a pair of operands."""
+    lhs, out = eq.split("->")
+    a_term, b_term = lhs.split(",")
+
+    if len(a_term) != len(shape_a):
+        raise ValueError(f"Term '{a_term}' does not match shape {shape_a}.")
+    if len(b_term) != len(shape_b):
+        raise ValueError(f"Term '{b_term}' does not match shape {shape_b}.")
+
+    sizes = {}
+    singletons = set()
+
+    # parse left term to unique indices with size > 1
+    left = {}
+    for ix, d in zip(a_term, shape_a):
+        if d == 1:
+            # everything (including broadcasting) works nicely if simply ignore
+            # such dimensions, but we do need to track if they appear in output
+            # and thus should be reintroduced later
+            singletons.add(ix)
+            continue
+        if sizes.setdefault(ix, d) != d:
+            # set and check size
+            raise ValueError(f"Index {ix} has mismatched sizes {sizes[ix]} and {d}.")
+        left[ix] = True
+
+    # parse right term to unique indices with size > 1
+    right = {}
+    for ix, d in zip(b_term, shape_b):
+        # broadcast indices (size 1 on one input and size != 1
+        # on the other) should not be treated as singletons
+        if d == 1:
+            if ix not in left:
+                singletons.add(ix)
+            continue
+        singletons.discard(ix)
+
+        if sizes.setdefault(ix, d) != d:
+            # set and check size
+            raise ValueError(f"Index {ix} has mismatched sizes {sizes[ix]} and {d}.")
+        right[ix] = True
+
+    # now we classify the unique size > 1 indices only
+    bat_inds = []  # appears on A, B, O
+    con_inds = []  # appears on A, B, .
+    a_keep = []  # appears on A, ., O
+    b_keep = []  # appears on ., B, O
+    # other indices (appearing on A or B only) will
+    # be summed or traced out prior to the matmul
+    for ix in left:
+        if right.pop(ix, False):
+            if ix in out:
+                bat_inds.append(ix)
+            else:
+                con_inds.append(ix)
+        elif ix in out:
+            a_keep.append(ix)
+    # now only indices unique to right remain
+    for ix in right:
+        if ix in out:
+            b_keep.append(ix)
+
+    if not con_inds:
+        # contraction is pure multiplication, prepare inputs differently
+        return _parse_eq_to_pure_multiplication(a_term, shape_a, b_term, shape_b, out)
+
+    # only need the size one indices that appear in the output
+    singletons = [ix for ix in out if ix in singletons]
+
+    # take diagonal, remove any trivial axes and transpose left
+    desired_a = "".join((*bat_inds, *a_keep, *con_inds))
+    if a_term != desired_a:
+        eq_a = f"{a_term}->{desired_a}"
+    else:
+        eq_a = None
+
+    # take diagonal, remove any trivial axes and transpose right
+    desired_b = "".join((*bat_inds, *con_inds, *b_keep))
+    if b_term != desired_b:
+        eq_b = f"{b_term}->{desired_b}"
+    else:
+        eq_b = None
+
+    # then we want to reshape
+    if bat_inds:
+        lgroups = (bat_inds, a_keep, con_inds)
+        rgroups = (bat_inds, con_inds, b_keep)
+        ogroups = (bat_inds, a_keep, b_keep)
+    else:
+        # avoid size 1 batch dimension if no batch indices
+        lgroups = (a_keep, con_inds)
+        rgroups = (con_inds, b_keep)
+        ogroups = (a_keep, b_keep)
+
+    if any(len(group) != 1 for group in lgroups):
+        # need to fuse 'kept' and contracted indices
+        # (though could allow batch indices to be broadcast)
+        new_shape_a = tuple(
+            size_of(sizes[ix] for ix in ix_group) for ix_group in lgroups
+        )
+    else:
+        new_shape_a = None
+
+    if any(len(group) != 1 for group in rgroups):
+        # need to fuse 'kept' and contracted indices
+        # (though could allow batch indices to be broadcast)
+        new_shape_b = tuple(
+            size_of(sizes[ix] for ix in ix_group) for ix_group in rgroups
+        )
+    else:
+        new_shape_b = None
+
+    if any(len(group) != 1 for group in ogroups) or singletons:
+        new_shape_ab = (1,) * len(singletons) + tuple(
+            sizes[ix] for ix_group in ogroups for ix in ix_group
+        )
+    else:
+        new_shape_ab = None
+
+    # then we might need to permute the matmul produced output:
+    out_produced = "".join((*singletons, *bat_inds, *a_keep, *b_keep))
+    if out_produced != out:
+        perm_ab = tuple(out_produced.index(ix) for ix in out)
+    else:
+        perm_ab = None
+
+    return (
+        eq_a,
+        eq_b,
+        new_shape_a,
+        new_shape_b,
+        new_shape_ab,
+        perm_ab,
+        False,  # pure_multiplication=False
+    )

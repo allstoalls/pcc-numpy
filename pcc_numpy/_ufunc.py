@@ -86,7 +86,12 @@ def _matrix(name, a, b, dt):
                     x = dt.convert(a._data[u], casting=True)
                     if name in ("vecdot", "vecmat") and dt.kind == "c":
                         x = x.conjugate()
-                    total += x * dt.convert(b._data[v], casting=True)
+                    product = x * dt.convert(b._data[v], casting=True)
+                    if dt.kind == "c" and dt.itemsize == 8:
+                        product = dt.convert(product, casting=True)
+                        total = dt.convert(total + product, casting=True)
+                    else:
+                        total += product
                     u += a._strides[-1]
                     v += step
                 result._data[k] = dt.convert(total, casting=True)

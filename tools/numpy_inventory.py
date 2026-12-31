@@ -58,7 +58,8 @@ SELECTION = [
         "_core/einsumfunc",
         "_core/einsumfunc",
         "_flop_count _compute_size_by_dict _find_contraction _optimal_path "
-        "_parse_possible_contraction _update_other_results _greedy_path _parse_einsum_input einsum_path",
+        "_parse_possible_contraction _update_other_results _greedy_path _parse_einsum_input einsum_path "
+        "_parse_eq_to_pure_multiplication _parse_eq_to_batch_matmul",
     ),
     (
         "lib/_format_impl",
@@ -83,6 +84,9 @@ SELECTION = [
     ("_core/numeric", "_numbers", "base_repr binary_repr"),
     ("_core/numeric", "_manipulation", "moveaxis rollaxis"),
     ("_core/numeric", "_grid", "indices fromfunction outer identity"),
+    ("_core/einsumfunc", "_products", "bmm_einsum einsum"),
+    ("_core/numeric", "_tensor", "tensordot"),
+    ("lib/_shape_base_impl", "_tensor", "kron"),
     ("_core/numerictypes", "_core/numerictypes", "issubclass_"),
     (
         "_core/_internal",
@@ -120,7 +124,12 @@ SELECTION = [
     ("polynomial/polyutils", "polynomial/polyutils", "trimseq mapparms"),
     ("polynomial/legendre", "polynomial/legendre", "legweight"),
     ("fft/_helper", "fft/__init__", "fftfreq rfftfreq"),
-    ("linalg/_linalg", "linalg/__init__", "LinAlgError"),
+    (
+        "linalg/_linalg",
+        "linalg/__init__",
+        "LinAlgError _assert_2d outer diagonal trace matmul tensordot matrix_transpose vecdot "
+        "multi_dot _multi_dot_three _multi_dot_matrix_chain_order _multi_dot",
+    ),
 ]
 
 

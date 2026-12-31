@@ -6,8 +6,8 @@ We're building a NumPy-compatible array library in pure Python for
 [PCC](https://github.com/allstoalls/pcc). You can read the
 [matrix multiplication loop](pcc_numpy/_ufunc.py), run it on CPython and compile
 the same source with PCC as compiler support develops. The library has no
-runtime dependencies. The current [native build blocker](docs/numerics.md#pcc-compiler-dependency)
-is support for subclasses of Python's built-in `complex`.
+runtime dependencies. The [native example check](docs/numerics.md#pcc-compiler-dependency)
+is pending on the compiler revision with `complex` subclass support.
 
 The [NumPy 2.4.4 inventory](docs/numpy-2.4.4/README.md) tracks the
 [Python sources we reuse](docs/numpy-2.4.4/reuse.tsv), the
@@ -32,6 +32,7 @@ print((b @ b.T).tolist())  # [[101, 54], [54, 50]]
 columns = np.hsplit(a, 3)
 print(np.rot90(np.hstack(columns)).tolist())  # [[10, 5], [1, 4], [0, 3]]
 print(np.einsum_path("ij,jk->ik", a, a.T)[0])  # ['einsum_path', (0, 1)]
+print(np.einsum("ij,kj->ik", a, a).tolist())  # [[101, 54], [54, 50]]
 ```
 
 [The numerical guide](docs/numerics.md) walks through dtype selection,
@@ -46,15 +47,18 @@ masked ufuncs, reductions and the native compiler check for the example.
   flat iteration. Views share writes with the original array.
 - C-order reshape and ravel, axis movement, transposes, flips, rotations,
   splitting, concatenation and stacking.
-- Coordinate grids, identity matrices, real-valued outer products and
+- Coordinate grids, identity matrices, outer products and
   frequency bins from `fft.fftfreq` and `fft.rfftfreq`.
 - All 106 top-level NumPy 2.4.4 ufunc names, including aliases. The Python
   implementation supports broadcasting, masks, output buffers, reductions,
   scans, indexed updates and batched matrix products.
 - Reductions and statistics including `sum`, `prod`, extrema, mean, variance,
   standard deviation, cumulative operations and NaN-aware variants.
-- `einsum_path` planning, NPY format magic and header writing. Executing
-  `einsum` and loading or saving full NPY arrays are still open.
+- [Tensor products and contractions](docs/numerics.md#tensor-products-and-contractions)
+  including `dot`, `inner`, `vdot`, `tensordot`, `kron`, `einsum` and
+  `linalg.multi_dot`. Both `diagonal` and `trace` accept arbitrary axis pairs.
+- NPY format magic and header writing. Loading and saving full NPY arrays
+  are still open.
 
 This is an early subset. Importing `pcc_numpy` leaves `numpy` available for
 side-by-side comparisons. Full advanced indexing, specialized ufunc loops

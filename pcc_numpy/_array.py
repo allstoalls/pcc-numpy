@@ -350,6 +350,21 @@ class ndarray(NDArrayOperatorsMixin):
 
         return conjugate(self)
 
+    def dot(self, b, out=None):
+        from ._products import dot
+
+        return dot(self, b, out=out)
+
+    def diagonal(self, offset=0, axis1=0, axis2=1):
+        from ._products import diagonal
+
+        return diagonal(self, offset, axis1, axis2)
+
+    def trace(self, offset=0, axis1=0, axis2=1, dtype=None, out=None):
+        from ._products import trace
+
+        return trace(self, offset, axis1, axis2, dtype, out)
+
     def sum(self, *args, **kwargs):
         from ._reductions import sum
 

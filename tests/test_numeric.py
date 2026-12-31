@@ -202,3 +202,104 @@ class Reductions(unittest.TestCase):
         self.assertEqual(np.std([1.0, 3.0]), 1.0)
         self.assertEqual(np.median([4.0, 3.0, 1.0, 5.0]), 3.5)
         self.assertEqual(np.argmin([4.0, 3.0, 1.0, 1.0]), 2)
+
+
+class Products(unittest.TestCase):
+    def test_diagonal_and_transpose_views(self):
+        base = np.arange(9).reshape(3, 3)
+        flip = base[:, ::-1]
+        diagonal = np.einsum("ii->i", flip)
+        diagonal[:] = [30, 40, 50]
+        self.assertEqual(base.tolist(), [[0, 1, 30], [3, 40, 5], [50, 7, 8]])
+        transposed = np.einsum(flip, [1, 0])
+        transposed[0, 2] = 70
+        self.assertEqual(base[2, 2], 70)
+        readonly = flip.diagonal()
+        with self.assertRaises(ValueError):
+            readonly[0] = 1
+        base[0, 2] = 22
+        self.assertEqual(readonly.tolist(), [22, 40, 50])
+        self.assertEqual(flip.trace(), 112)
+        self.assertEqual(base.trace(offset=-1), 10)
+        self.assertEqual(base.diagonal(10).shape, (0,))
+
+    def test_dtype_and_outputs(self):
+        x = np.array([100, 100], dtype="int8")
+        self.assertEqual(np.einsum("i->", x), -56)
+        self.assertEqual(np.einsum("i->", x, dtype="i8"), 200)
+        wide = np.empty((), dtype=float)
+        self.assertIs(np.einsum("i->", x, out=wide), wide)
+        self.assertEqual(wide.item(), 200)
+        a = np.arange(4).reshape(2, 2)
+        self.assertIs(np.dot(a, a, out=a), a)
+        self.assertEqual(a.tolist(), [[2, 3], [6, 11]])
+        self.assertIs(np.einsum("ij->ji", a, out=a), a)
+        self.assertEqual(a.tolist(), [[2, 6], [3, 11]])
+        with self.assertRaises(ValueError):
+            a.dot(a, out=a.T)
+        with self.assertRaises(ValueError):
+            a.dot(a, out=wide)
+        with self.assertRaises(TypeError):
+            np.einsum("i->", x, dtype="u1")
+
+    def test_empty_and_complex_products(self):
+        x = np.array([1j, 2])
+        self.assertEqual(np.vdot(x, x), 5)
+        self.assertEqual(np.inner(x, x), 3)
+        self.assertEqual(np.einsum("i,i", x, x), 3)
+        a = np.zeros((2, 0))
+        self.assertEqual(np.dot(a, a.T).tolist(), [[0.0, 0.0], [0.0, 0.0]])
+        self.assertEqual(np.einsum("ij,ij->i", a, a).tolist(), [0.0, 0.0])
+        self.assertEqual(np.tensordot(a, a, 2).shape, ())
+        self.assertEqual(np.inner(a, a).shape, (2, 2))
+        self.assertEqual(
+            np.kron([1, 2], [[1, 0], [0, 1]]).tolist(), [[1, 0, 2, 0], [0, 1, 0, 2]]
+        )
+
+    def test_multi_operand_paths(self):
+        a = np.arange(6).reshape(2, 3)
+        b = np.arange(12).reshape(3, 4)
+        c = np.arange(8).reshape(4, 2)
+        args = ("ij,jk,kl->il", a, b, c)
+        path, _ = np.einsum_path(*args, optimize="optimal")
+        for method in (False, True, "optimal", path):
+            with self.subTest(method=method):
+                self.assertEqual(
+                    np.einsum(*args, optimize=method).tolist(), (a @ b @ c).tolist()
+                )
+        self.assertEqual(
+            np.linalg.multi_dot([a, b, c, a]).tolist(), (a @ b @ c @ a).tolist()
+        )
+        self.assertEqual(np.linalg.multi_dot([a[0], b, c, c[0]]), a[0] @ b @ c @ c[0])
+        with self.assertRaises(np.linalg.LinAlgError):
+            np.linalg.multi_dot([a, a[0], b])
+        with self.assertRaises(ValueError):
+            np.linalg.outer(a, b)
+
+    def test_shape_checks(self):
+        with self.assertRaises(ValueError):
+            np.einsum("ii->i", np.ones((1, 3)))
+        with self.assertRaises(ValueError):
+            np.einsum("...i->i", np.ones((2, 3)))
+        with self.assertRaises(ValueError):
+            np.einsum("i->ii", [1])
+        with self.assertRaises(ValueError):
+            np.einsum([1], [-1])
+        with self.assertRaises(ValueError):
+            np.tensordot(np.eye(3), np.eye(3), axes=([1, 1], [1, 0]))
+        with self.assertRaises(ValueError):
+            np.dot([1], [1, 2])
+        with self.assertRaises(ValueError):
+            np.trace(np.ones((3, 4)), axis1=1, axis2=-1)
+
+    def test_contraction_precision(self):
+        # The direct float32 loop rounds before adding the next term.
+        small = np.array([2**24, 1, -(2**24)], "f4")
+        self.assertEqual(np.einsum("i->", small), 0)
+        self.assertEqual(np.einsum("i->", small, dtype="f8"), 1)
+        z = np.array([16777216j, 1j, -16777216j], "c8")
+        self.assertEqual(np.dot(z, np.ones(3, dtype="c8")), 0j)
+        self.assertEqual(np.einsum("i->", z), 0j)
+        self.assertFalse(np.signbit(np.einsum("i->", [-0.0])))
+        with self.assertRaises(TypeError):
+            np.einsum("i->i", [1, 2], dtype="invalid")

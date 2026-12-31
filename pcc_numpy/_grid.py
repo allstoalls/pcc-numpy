@@ -44,15 +44,7 @@ def outer(a, b, out=None):
     a = asarray(a)
     b = asarray(b)
 
-    result = multiply(a.ravel()[:, newaxis], b.ravel()[newaxis, :])
-    if out is None:
-        return result
-    if out.shape != result.shape:
-        raise ValueError("output array has the wrong shape")
-    if out.dtype != result.dtype:
-        raise NotImplementedError("outer requires a matching output dtype")
-    out[...] = result
-    return out
+    return multiply(a.ravel()[:, newaxis], b.ravel()[newaxis, :], out=out)
 
 
 def identity(n, dtype=None, *, like=None):

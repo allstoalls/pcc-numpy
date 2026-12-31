@@ -76,6 +76,45 @@ The reference cases cover common reductions, statistics, NaN variants,
 for large statistical reductions, all accumulator/output casting combinations
 and agreement on ill-conditioned inputs.
 
+## Tensor products and contractions
+
+A single input to `einsum` can give a writable view. The diagonal stride is
+the sum of the original strides. The separate `diagonal` function returns a
+read-only view of the same storage.
+
+```python
+import pcc_numpy as np
+
+a = np.arange(9).reshape(3, 3)
+np.einsum("ii->i", a)[:] = 0
+assert a.trace() == 0
+assert np.einsum("ij,j->i", a, [1, 2, 3]).tolist() == [8, 18, 20]
+z = np.array([1j, 2])
+assert np.inner(z, z) == 3
+assert np.vdot(z, z) == 5
+```
+
+The [direct loop](../pcc_numpy/_products.py) walks output labels and sums
+the remaining labels. It accepts string or integer subscripts, ellipses,
+broadcasting, a requested dtype and an output array. It stages values before
+writing through an overlapping output. `dot` requires a C-contiguous output
+with exactly the result dtype. A full `tensordot` contraction keeps a
+zero-dimensional array.
+
+With `optimize=True`, `"optimal"` or an explicit path from `einsum_path`,
+the [planner](../pcc_numpy/_core/einsumfunc.py) selects operands and groups
+axes. Each pair uses the existing Python broadcast or matrix loop. The
+[matrix chain planner](../pcc_numpy/linalg/__init__.py) chooses a split for
+each subchain using integer multiplication counts.
+
+The two routes can round differently. The direct loop groups contiguous
+real sums in 16-byte groups and rounds float32 intermediates to their
+declared width. Different CPU reduction orders, fused operations and
+exceptional values can still differ from the reference. The comparison
+grid covers 196 numeric dtype pairs for each of four products and 19
+expressions in three planning modes. It also checks strides, overlapping
+outputs and error types on selected inputs.
+
 ## Verification
 
 Run the focused tests from the checkout.
@@ -100,8 +139,11 @@ The native macOS arm64 compiler from `python-cc` 0.1.8, revision
 `PCC-PY-BUILTIN-BASE-UNIMPLEMENTED`. The previous example run predates
 the new scalar hierarchy. It cannot qualify the current source.
 
-The compiler needs to support the base class, construction and value access.
-After that change, compare the current example with the Python result.
+PCC [6ba3105e7e](https://github.com/allstoalls/pcc/commit/6ba3105e7eb7a095effb42f8b7d91ab2a487f463)
+adds the base class, construction and value access. The native regression
+and an end-to-end run of this package remain pending in
+[PCC issue 405](https://github.com/allstoalls/pcc/issues/405).
+Use a matching compiler and runtime archive for the next check.
 
 ```sh
 mkdir -p build

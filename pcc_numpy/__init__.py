@@ -171,6 +171,7 @@ from ._ops import (
     vecdot,
     vecmat,
 )
+from ._products import diagonal, dot, einsum, inner, trace, vdot
 from ._scalars import (
     bool_,
     bytes_,
@@ -207,6 +208,7 @@ from ._scalars import (
 )
 from ._shape import atleast_1d, atleast_2d, atleast_3d, fliplr, flipud, newaxis
 from ._stack import column_stack, dstack, hstack, stack, vstack
+from ._tensor import kron, tensordot
 from ._time import datetime64, datetime_data, timedelta64
 from ._ufunc import frompyfunc, ufunc
 
@@ -347,13 +349,16 @@ __all__ = [
     "degrees",
     "diag_indices",
     "diag_indices_from",
+    "diagonal",
     "divide",
     "divmod",
+    "dot",
     "double",
     "dsplit",
     "dstack",
     "dtype",
     "dtypes",
+    "einsum",
     "einsum_path",
     "empty",
     "empty_like",
@@ -406,6 +411,7 @@ __all__ = [
     "indices",
     "inexact",
     "inf",
+    "inner",
     "int8",
     "int16",
     "int32",
@@ -426,6 +432,7 @@ __all__ = [
     "isscalar",
     "issubdtype",
     "iterable",
+    "kron",
     "lcm",
     "ldexp",
     "left_shift",
@@ -533,7 +540,9 @@ __all__ = [
     "swapaxes",
     "tan",
     "tanh",
+    "tensordot",
     "timedelta64",
+    "trace",
     "transpose",
     "true_divide",
     "trunc",
@@ -553,6 +562,7 @@ __all__ = [
     "unstack",
     "ushort",
     "var",
+    "vdot",
     "vecdot",
     "vecmat",
     "void",

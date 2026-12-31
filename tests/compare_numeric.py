@@ -232,3 +232,141 @@ class NumericComparison(unittest.TestCase):
                 return xp.nextafter(a, xp.array([0.0, -1.0, 1.0, 0.0], code)).tobytes()
 
             self.assertEqual(neighbors(np), neighbors(ref))
+
+    def test_product_type_pairs(self):
+        for left, right in product(CODES, repeat=2):
+            a = ref.array([1, 0, 3, 2], dtype=left)
+            b = ref.array([1, 2, 3, 1], dtype=right)
+            if left in "FD":
+                a[0] = 1 - 2j
+            if right in "FD":
+                b[2] = 2 + 1j
+            x = np.array(a.tolist(), left)
+            y = np.array(b.tolist(), right)
+            for op in ("dot", "inner", "vdot", "einsum"):
+                with self.subTest(op=op, left=left, right=right):
+                    args = ("i,i->",) if op == "einsum" else ()
+                    actual = getattr(np, op)(*args, x[::-1], y)
+                    expected = getattr(ref, op)(*args, a[::-1], b)
+                    self.check_values(actual, expected)
+                    self.assertEqual(
+                        isinstance(actual, np.ndarray),
+                        isinstance(expected, ref.ndarray),
+                    )
+
+    def test_einsum_expressions(self):
+        cases = [
+            ("ii", (3, 3)),
+            ("iji->ji", (2, 3, 2)),
+            ("...ij,...jk->...ik", (2, 1, 3, 4), (3, 4, 2)),
+            ("ij,jk,kl->il", (2, 3), (3, 1), (1, 4)),
+            ("ij,jk,kl->li", (2, 3), (3, 4), (4, 5)),
+            ("ij,ji->", (2, 3), (3, 2)),
+            ("ij,ij->ji", (2, 3), (2, 3)),
+            ("ij,kl->ljki", (2, 3), (4, 5)),
+            ("ab,bc,cd,de", (2, 3), (3, 2), (2, 4), (4, 2)),
+            ("...i,i->...", (2, 1, 3), (3,)),
+            ("...,...->...", (2, 1), (3,)),
+            ("ab,bc->ac", (4, 0), (0, 3)),
+            ("ab,bc->ac", (0, 4), (4, 3)),
+            ("a,b,c->abc", (2,), (3,), (2,)),
+            ("i,i", (1,), (3,)),
+            (",ij->ij", (), (2, 3)),
+            ("ii,j->ij", (3, 3), (4,)),
+            ("iij,jkk->ik", (2, 2, 3), (3, 4, 4)),
+            ("ij->j", (0, 3)),
+        ]
+        for expr, *shapes in cases:
+
+            def evaluate(xp, method, expr=expr, shapes=shapes):
+                args = []
+                for shape in shapes:
+                    a = xp.arange(int(ref.prod(shape)), dtype="f8").reshape(shape)
+                    args.append(a[..., ::-1] if a.ndim else a)
+                return xp.einsum(expr, *args, optimize=method)
+
+            for method in (False, "greedy", "optimal"):
+                with self.subTest(expr=expr, shapes=shapes, method=method):
+                    left, right = evaluate(np, method), evaluate(ref, method)
+                    self.check_values(left, right)
+                    self.assertEqual(
+                        isinstance(left, np.ndarray), isinstance(right, ref.ndarray)
+                    )
+
+    def test_product_shapes_and_strides(self):
+        def results(xp):
+            a = xp.arange(24, dtype="i2").reshape(2, 3, 4)[:, ::-1, :]
+            b = xp.arange(40, dtype="f4").reshape(2, 4, 5)[:, ::-1, :]
+            return [
+                a.dot(b),
+                xp.inner(a, a),
+                xp.vdot(a, a.T),
+                xp.tensordot(a, b, axes=([0, -1], [0, 1])),
+                xp.tensordot(a, b, axes=0),
+                xp.tensordot(a, a, axes=3),
+                xp.linalg.tensordot(a, b, axes=(2, 1)),
+                xp.linalg.matmul(a, b),
+                xp.linalg.vecdot(a, a, axis=1),
+                xp.linalg.diagonal(a, offset=-1),
+                xp.linalg.trace(a, offset=1),
+                xp.diagonal(a, axis1=2, axis2=0),
+                a.trace(0, 0, 2),
+                xp.linalg.matrix_transpose(a),
+                xp.kron(a, b[0]),
+                xp.einsum(a, [Ellipsis, 0, 1], b, [Ellipsis, 1, 2], [Ellipsis, 2, 0]),
+                xp.einsum("ijk,ijk->kji", a, a, order="F"),
+                xp.einsum("ijk,ijk->kji", a, a, order="C"),
+                xp.einsum("ijk,ijk->kji", a, a, order="K"),
+                xp.einsum("ij,jk->ik", a[0], b[0], optimize=True),
+            ]
+
+        for i, (x, y) in enumerate(zip(results(np), results(ref), strict=True)):
+            with self.subTest(i=i):
+                self.check_values(x, y)
+                if isinstance(y, ref.ndarray):
+                    self.assertEqual(x.strides, y.strides)
+
+    def test_contraction_errors(self):
+        for operation in (
+            lambda xp: xp.einsum("ii", xp.ones((1, 3))),
+            lambda xp: xp.einsum("ij,j->i", xp.ones((2, 3)), xp.ones(4)),
+            lambda xp: xp.einsum("...i->i", xp.ones((2, 3))),
+            lambda xp: xp.einsum("i->", [1], dtype="i1"),
+            lambda xp: xp.einsum("i->ii", [1]),
+            lambda xp: xp.einsum([1], [52]),
+            lambda xp: xp.einsum("...,...", [1, 2]),
+            lambda xp: xp.dot([2], [2, 3]),
+            lambda xp: xp.dot(xp.eye(2), xp.eye(2), out=xp.eye(2).T),
+            lambda xp: xp.tensordot(xp.eye(2), xp.eye(2), axes=([0], [0, 1])),
+            lambda xp: xp.diagonal(xp.eye(2), 0.25),
+            lambda xp: xp.linalg.multi_dot([xp.eye(3), xp.ones(3), xp.eye(3)]),
+        ):
+            with self.subTest(line=operation.__code__.co_firstlineno):
+                self.compare(operation)
+
+    def test_products_output_and_mixed_precision(self):
+        def operations(xp):
+            a = xp.arange(12, dtype="i8").reshape(3, 4)
+            x = a[:, ::-1]
+            buf = xp.zeros((3, 6), dtype="f8")
+            out = buf[:, 1::2]
+            self.assertIs(xp.einsum("ij,kj->ik", x, a, out=out), out)
+            wide = xp.zeros((), dtype="f8")
+            small = xp.array([100, 100], dtype="i1")
+            self.assertIs(xp.einsum("i,i", small, small, out=wide), wide)
+            self.assertIs(xp.einsum("ij,ij->ij", a, x, out=a), a)
+            chain = [a, x.T, a, a.T]
+            return [
+                buf,
+                wide,
+                a,
+                xp.einsum("ij,jk->ik", a, a.T, optimize=True, dtype="f4"),
+                xp.einsum("ij,jk->ik", a, a.T, dtype="f4", casting="unsafe"),
+                xp.linalg.multi_dot(chain),
+                xp.linalg.multi_dot([a[1], x.T, a, a[0]]),
+                xp.linalg.outer(a[1], x[1]),
+                xp.outer(a, x.T, out=xp.zeros((12, 12), dtype="f8")),
+            ]
+
+        for x, y in zip(operations(np), operations(ref), strict=True):
+            self.check_values(x, y)
