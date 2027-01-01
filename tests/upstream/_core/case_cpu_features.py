@@ -141,7 +141,7 @@ class TestEnvPrivation:
     BASELINE_FEAT = None if len(__cpu_baseline__) == 0 else __cpu_baseline__[0]
     SCRIPT = """
 def main():
-    from numpy._core._multiarray_umath import (
+    from pcc_numpy._core._multiarray_umath import (
         __cpu_features__,
         __cpu_dispatch__
     )

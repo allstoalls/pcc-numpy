@@ -16,7 +16,7 @@ _build_utils/tempita/LICENSE.txt	notice	package	1072
 _build_utils/tempita/__init__.py	tooling	package	152
 _build_utils/tempita/_looper.py	tooling	package	4000
 _build_utils/tempita/_tempita.py	tooling	package	36992
-_configtool.py	tooling	package	1007
+_configtool.py	relocated	package	1007
 _configtool.pyi	type-contract	package	24
 _core/__init__.py	python-port	array	6662
 _core/__init__.pyi	type-contract	array	9973
@@ -1768,7 +1768,7 @@ testing/__init__.py	reference-test	package	581
 testing/__init__.pyi	reference-test	package	2188
 testing/_private/__init__.py	reference-test	package	0
 testing/_private/__init__.pyi	reference-test	package	0
-testing/_private/extbuild.py	reference-test	package	7716
+testing/_private/extbuild.py	copied	package	7716
 testing/_private/extbuild.pyi	reference-test	package	653
 testing/_private/utils.py	selected	package	98720
 testing/_private/utils.pyi	reference-test	package	13225

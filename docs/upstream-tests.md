@@ -8,7 +8,7 @@ files. Parametrization changes the number of cases that pytest runs.
 ## What runs
 
 Each group runs whole files. The [group list](../tools/numpy_upstream.py)
-and the `group` column in the inventory identify the 120 files enabled in CI.
+and the `group` column in the inventory identify the 131 files enabled in CI.
 Run one group at a time in a fresh interpreter. The runner requires an
 environment without NumPy and disables automatic pytest plugin loading.
 For `display`, `scalarmath`, `statistics`, `operations` and `descriptors`, Hypothesis imports
@@ -23,10 +23,12 @@ tests read historical NumPy object arrays from the verified archive. Object
 loading requires explicit pickle permission. Only enable it for trusted data.
 
 ```sh
-for group in transforms arrays numeric scalars storage strings precision sampling casting display scalarmath statistics assertions operations descriptors linalg randomstate masked iterators io threads
+for group in transforms arrays numeric scalars storage strings precision sampling casting display scalarmath statistics assertions operations descriptors linalg randomstate masked iterators io threads platform
 do
     uv run --no-project --isolated --python 3.14 --with pytest==9.2.0 --with hypothesis==6.179.0 python tools/numpy_upstream.py "$group" || exit 1
 done
+uv build --wheel
+uv run --no-project --isolated --python 3.14 --with pytest==9.2.0 --with dist/*.whl python -I tools/numpy_upstream.py commands
 python -S -m unittest tests.test_reference_vectors tests.test_inventory
 ```
 
@@ -40,6 +42,8 @@ python -S -m unittest tests.test_reference_vectors tests.test_inventory
 | scalars | 15 | NEP 50 promotions, constructors, array protocols, typing, records, masks, shared memory and einsum |
 | precision | 7 | Unary half-precision loops, complex special values, indexing, identity tables, numeric types, strides and warnings |
 | io | 1 | Text and record parsing, NPY and NPZ round trips, archive ownership and large arrays |
+| platform | 9 | CPU detection, dispatch, reloads, build configuration and optional compiled interfaces |
+| commands | 2 | Wheel console scripts, module execution and pkg-config metadata |
 | threads | 1 | Concurrent array creation, record views, strided indexing, temporary arrays, reductions, random draws and formatting |
 | iterators | 1 | Stride order, axis remapping, cast buffers, overlap, masked writeback, nested loops and reductions |
 | masked | 1 | Masked scalars, shared data and masks, structured fields, filling, sorting, dtype changes and reductions |
@@ -68,8 +72,9 @@ caller filename uses the mirrored `case_` prefix when the original assertion
 checks the test file's own name. Imports of `pickle` use
 [pcc_numpy._pickle](../pcc_numpy/_pickle.py), which resolves NumPy globals
 through the same unpickler as `load(..., allow_pickle=True)`. Serialization
-uses the standard library. Embedded pickle bytes and all other literals
-stay unchanged. Independent tests also use the standard library directly.
+uses the standard library. The command tests use the installed package's
+`pcc-numpy-config`, `pcc-f2py` and `pcc_numpy` pkg-config entry point.
+Embedded pickle bytes stay unchanged. Independent tests also use the standard library directly.
 The runner reports skips, expected failures and unexpected passes separately.
 The [independent vector checks](../tests/test_reference_vectors.py) read
 20 floating-point datasets. They compare IEEE encodings against the error
@@ -100,7 +105,15 @@ The project keeps one protective difference for file loading. With
 file for writing. NumPy 2.4.4 can truncate the file and then raise `TypeError`.
 Use `lib.format.open_memmap` with an explicit shape to create a mapped file.
 
-Twenty enabled files originally import native modules. The replacements
+The platform group includes six files with prerequisite checks that can skip
+every case in a source checkout. `array_interface`, `mem_policy`, `cython`,
+`limited_api`, `numpy_config` and `extending` need compiled dependencies,
+a different build system or an installed native package. These files are
+tracked separately from successful test executions. The installed command
+group exercises the wheel in isolation. It does not verify a native ABI.
+`_get_ndarray_c_version()` returns zero for the Python backend.
+
+Twenty-two enabled files originally import native modules. The replacements
 exercise Python arithmetic, descriptor resolution, sequence indexing, argument
 conversion, object identity, iterator size checks and rational scalars. Passing these helpers does
 not establish NumPy C ABI compatibility. Python's ctypes supplies pointer
@@ -119,8 +132,8 @@ but the exported snapshot cannot reflect those updates.
 
 ## Scope of the mirror
 
-- `pending` marks the other 24 mirrored test modules. These files have not
-  passed as a group. The `native_imports` column flags 11 of these files with
+- `pending` marks the other 13 mirrored test modules. These files have not
+  passed as a group. The `native_imports` column flags 9 of these files with
   explicit imports of native NumPy modules such as `_multiarray_tests`.
   This includes function-local imports. Dynamic imports and indirect
   dependencies can impose additional requirements.

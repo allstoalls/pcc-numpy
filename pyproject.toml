@@ -12,6 +12,13 @@ license-files = ["LICENSE", "licenses/*.txt"]
 requires-python = ">=3.11"
 dependencies = []
 
+[project.scripts]
+pcc-numpy-config = "pcc_numpy._configtool:main"
+pcc-f2py = "pcc_numpy.f2py.__main__:main"
+
+[project.entry-points.pkg_config]
+pcc_numpy = "pcc_numpy._core.lib.pkgconfig"
+
 [project.urls]
 Repository = "https://github.com/allstoalls/pcc-numpy"
 Issues = "https://github.com/allstoalls/pcc-numpy/issues"

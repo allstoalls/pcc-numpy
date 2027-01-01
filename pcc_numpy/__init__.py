@@ -1,7 +1,29 @@
 """Pure Python arrays for PCC."""
 
-from . import dtypes, exceptions
+import sys as _sys
+import weakref as _weakref
+import warnings as _warnings
+
+# Existing arrays, dtypes and interchange capsules depend on a single set
+# of class identities. Keep one live package instance per interpreter.
+_previous = getattr(_sys, "_pcc_numpy_instance", lambda: None)()
+if _previous is _sys.modules[__name__]:
+    _warnings.warn(
+        "The pcc_numpy module was reloaded. This can cause subtle issues.",
+        UserWarning,
+        stacklevel=2,
+    )
+elif _previous is not None:
+    raise ImportError("cannot load module more than once per process")
+del _previous
+
+from . import __config__ as __config__, dtypes, exceptions
 from ._globals import _NoValue as _NoValue, _CopyMode as _CopyMode
+from ._core.multiarray import (
+    _get_ndarray_c_version as _get_ndarray_c_version,
+    get_handler_name as get_handler_name,
+    get_handler_version as get_handler_version,
+)
 from ._array import (
     arange,
     array,
@@ -1289,3 +1311,5 @@ _install_dispatch(
         "zeros_like",
     ],
 )
+
+_sys._pcc_numpy_instance = _weakref.ref(_sys.modules[__name__])

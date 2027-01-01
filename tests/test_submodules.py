@@ -12,6 +12,24 @@ from pcc_numpy.lib import recfunctions as rf
 
 
 class Modules(unittest.TestCase):
+    def test_dispatch_metadata_and_storage_owner(self):
+        from pcc_numpy._core._cpu import features
+        from pcc_numpy._core import multiarray, _multiarray_tests, _internal
+
+        self.assertTrue(features(["ASIMD"], "aarch64")["NEON"])
+        self.assertFalse(features(["SSE2"], "x86_64")["X86_V2"])
+        a = np.arange(4)
+        self.assertEqual(multiarray.get_handler_name(a), "default_allocator")
+        self.assertIsNone(multiarray.get_handler_name(a[1:]))
+        self.assertEqual(multiarray.get_handler_version(a), 1)
+        self.assertEqual(multiarray._get_ndarray_c_version(), 0)
+        self.assertEqual(
+            _multiarray_tests.run_scalar_intp_converter(np.array([1, 2])), (1, 2)
+        )
+        self.assertEqual(_internal._dtype_from_pep3118("T{h:x:h:y:}").names, ("x", "y"))
+        self.assertEqual(np.__config__.show("dicts"), np.show_config("dicts"))
+        self.assertRaises(AttributeError, np.show_config, "bad")
+
     def test_scalar_repr_and_array_layout(self):
         record = np.void((True, 2), dtype="?,<i8")
         self.assertEqual(

@@ -27,7 +27,9 @@ def assert_raises_regex(exception_class, expected_regexp, *args, **kwargs):
     )
 
 
+from ._private import extbuild as extbuild
 from ._support import (
+    _no_tracing as _no_tracing,
     _gen_alignment_data as _gen_alignment_data,
     _glibc_older_than as _glibc_older_than,
     requires_memory as requires_memory,

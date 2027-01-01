@@ -46,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [transforms, arrays, numeric, scalars, storage, strings, precision, sampling, casting, display, scalarmath, statistics, assertions, operations, descriptors, randomstate, masked, iterators, io, threads]
+        group: [transforms, arrays, numeric, scalars, storage, strings, precision, sampling, casting, display, scalarmath, statistics, assertions, operations, descriptors, randomstate, masked, iterators, io, threads, commands, platform]
         include:
           - {group: linalg, part: condition}
           - {group: linalg, part: eigen}
@@ -64,4 +64,9 @@ jobs:
           NPY_AVAILABLE_MEM: 2GiB
         run: |
           python -m pip install pytest==9.2.0 hypothesis==6.179.0
-          python tools/numpy_upstream.py ${{ matrix.group }} ${{ matrix.part }}
+          if [ "${{ matrix.group }}" = commands ]; then
+            python -m pip install --no-deps .
+            python -I tools/numpy_upstream.py commands
+          else
+            python tools/numpy_upstream.py ${{ matrix.group }} ${{ matrix.part }}
+          fi

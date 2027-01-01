@@ -32,11 +32,14 @@ COPIES = set(
     exceptions.py _expired_attrs_2_0.py _core/_exceptions.py _core/_string_helpers.py core/_utils.py
     _core/printoptions.py _utils/__init__.py _utils/_convertions.py _utils/_inspect.py
     _utils/_pep440.py _typing/_shape.py _typing/_nbit.py _typing/_char_codes.py
-    _typing/_nested_sequence.py
+    _typing/_nested_sequence.py testing/_private/extbuild.py
 """.split()
 )
 LIB_MODULE = {'__module__ = "numpy.lib"': '__module__ = "pcc_numpy.lib"'}
 RELOCATIONS = {
+    "_configtool.py": {
+        "from .lib._utils_impl import get_include": "from ._configuration import get_include"
+    },
     "_core/_dtype.py": {
         "import numpy as np": 'import sys\nnp = sys.modules[__package__.rpartition(".")[0]]'
     },
@@ -186,7 +189,7 @@ SELECTION = [
     (
         "_core/_internal",
         "_core/_internal",
-        "_prod _gcd _lcm array_ufunc_errmsg_formatter array_function_errmsg_formatter _ufunc_doc_signature_formatter _ufunc_inspect_signature_builder",
+        "_Stream _dtype_from_pep3118 __dtype_from_pep3118 _fix_names _add_trailing_padding _prod _gcd _lcm array_ufunc_errmsg_formatter array_function_errmsg_formatter _ufunc_doc_signature_formatter _ufunc_inspect_signature_builder",
     ),
     ("_core/records", "_core/records", "get_remaining_size"),
     ("_core/shape_base", "_shape", "atleast_1d atleast_2d atleast_3d"),
@@ -348,7 +351,7 @@ SELECTION = [
     (
         "testing/_private/utils",
         "testing/_support",
-        "KnownFailureException IgnoreException assert_string_equal print_assert_equal runstring rundocs decorate_methods tempdir temppath clear_and_catch_warnings suppress_warnings break_cycles run_threaded _gen_alignment_data build_err_msg assert_approx_equal requires_memory check_free_memory _parse_size _get_mem_available _get_glibc_version",
+        "_no_tracing KnownFailureException IgnoreException assert_string_equal print_assert_equal runstring rundocs decorate_methods tempdir temppath clear_and_catch_warnings suppress_warnings break_cycles run_threaded _gen_alignment_data build_err_msg assert_approx_equal requires_memory check_free_memory _parse_size _get_mem_available _get_glibc_version",
     ),
     (
         "lib/_format_impl",

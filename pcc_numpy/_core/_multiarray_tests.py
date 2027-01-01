@@ -6,6 +6,60 @@ from operator import index as _index
 _UNSET = object()
 
 
+def npy_cabs(z):
+    from .._elementary import hypot
+
+    return z.dtype.component.scalar(hypot(z.real.item(), z.imag.item()))
+
+
+def npy_carg(z):
+    from .._elementary import atan2
+
+    return z.dtype.component.scalar(atan2(z.imag.item(), z.real.item()))
+
+
+def _scalar_math(name):
+    from .._loops import compute
+
+    def apply(value):
+        return value.dtype.scalar(compute(name, value.item(), None, value.dtype, set()))
+
+    apply.__name__ = "npy_" + name
+    return apply
+
+
+npy_log10 = _scalar_math("log10")
+npy_cosh = _scalar_math("cosh")
+npy_sinh = _scalar_math("sinh")
+npy_tan = _scalar_math("tan")
+npy_tanh = _scalar_math("tanh")
+
+
+def run_scalar_intp_converter(obj):
+    import sys
+
+    try:
+        values = (_index(obj),)
+    except TypeError:
+        try:
+            items = iter(obj)
+        except TypeError:
+            raise TypeError(
+                f"expected a sequence of integers or a single integer, got '{obj}'"
+            ) from None
+        values = tuple(map(_index, items))
+    if any(v > sys.maxsize or v < -sys.maxsize - 1 for v in values):
+        raise ValueError("Maximum allowed dimension exceeded")
+    return values
+
+
+def run_scalar_intp_from_sequence(obj):
+    values = run_scalar_intp_converter(obj)
+    if len(values) != 1:
+        raise ValueError("expected a single dimension")
+    return values
+
+
 def test_nditer_too_large(arrays, axis, mode):
     """Check the iteration domain after an optional axis removal."""
     import sys

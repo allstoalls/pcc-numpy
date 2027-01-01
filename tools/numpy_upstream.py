@@ -22,6 +22,12 @@ GROUPS = {
     "iterators": ["_core/nditer"],
     "io": ["lib/io"],
     "threads": ["_core/multithreading"],
+    "commands": ["package/configtool", "package/scripts"],
+    "platform": """
+        _core/cpu_dispatcher _core/cpu_features package/numpy_config
+        _core/array_interface _core/mem_policy _core/cython _core/limited_api
+        random/extending package/reloading
+    """.split(),
     "scalarmath": ["_core/scalarmath"],
     "statistics": ["lib/function_base"],
     "operations": ["_core/numeric", "matrixlib/matrix_linalg"],
@@ -139,7 +145,65 @@ def relocate(data, source_stem=None):
             )
 
     for node in ast.walk(ast.parse(data)):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            # Map executable module names and distribution entry points.
+            value = node.value
+            if source_stem == "test_scripts":
+                value = {"-mnumpy.f2py": "-mpcc_numpy.f2py", "f2py": "pcc-f2py"}.get(
+                    value, value
+                )
+            elif source_stem == "test_configtool" and value == "numpy-config":
+                value = "pcc-numpy-config"
+            elif source_stem == "test_numpy_config" and value.startswith(
+                "numpy.__config__."
+            ):
+                value = "pcc_" + value
+            if value != node.value:
+                start = starts[node.lineno - 1] + node.col_offset
+                stop = starts[node.end_lineno - 1] + node.end_col_offset
+                edits.append(
+                    (
+                        start,
+                        stop,
+                        data[start:stop].replace(node.value.encode(), value.encode()),
+                    )
+                )
         if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "entry_points"
+        ):
+            for kw in node.keywords:
+                if (
+                    kw.arg == "name"
+                    and isinstance(kw.value, ast.Constant)
+                    and kw.value.value == "numpy"
+                ):
+                    arg = kw.value
+                    start = starts[arg.lineno - 1] + arg.col_offset
+                    stop = starts[arg.end_lineno - 1] + arg.end_col_offset
+                    edits.append(
+                        (start, stop, data[start:stop].replace(b"numpy", b"pcc_numpy"))
+                    )
+        if (
+            isinstance(node, ast.Assign)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+            and any(isinstance(t, ast.Name) and t.id == "SCRIPT" for t in node.targets)
+        ):
+            arg = node.value
+            start = starts[arg.lineno - 1] + arg.col_offset
+            stop = starts[arg.end_lineno - 1] + arg.end_col_offset
+            part = data[start:stop]
+            code = arg.value.encode()
+            replacement = re.sub(
+                rb"(?m)^([ \t]*(?:from|import)[ \t]+)numpy(?=[. \t])",
+                rb"\1pcc_numpy",
+                code,
+            )
+            if replacement != code:
+                edits.append((start, stop, part.replace(code, replacement, 1)))
+        elif (
             isinstance(node, ast.Assign)
             and any(isinstance(t, ast.Name) and t.id == "code" for t in node.targets)
             and isinstance(node.value, ast.Call)
@@ -447,7 +511,17 @@ def main():
     args = parser.parse_args()
     if args.part and args.group != "linalg":
         parser.error("Only linalg runs in parts")
-    sys.path.insert(0, str(ROOT))
+    if args.group == "commands":
+        import pcc_numpy
+
+        if not pcc_numpy.testing.IS_INSTALLED:
+            parser.error("Run commands with -I and an installed pcc-numpy wheel")
+        # Child interpreters must resolve the installed wheel, too.
+        os.chdir(ROOT / "tools")
+    else:
+        sys.path.insert(0, str(ROOT))
+    if args.group == "platform":
+        os.environ["PYTHONPATH"] = str(ROOT)
     if importlib.util.find_spec("numpy") is not None:
         parser.error("Use an isolated Python environment without NumPy")
     if args.group in {"iterators", "io"}:

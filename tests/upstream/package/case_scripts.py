@@ -19,9 +19,9 @@ def find_f2py_commands():
     if sys.platform == 'win32':
         exe_dir = dirname(sys.executable)
         if exe_dir.endswith('Scripts'):  # virtualenv
-            return [os.path.join(exe_dir, 'f2py')]
+            return [os.path.join(exe_dir, 'pcc-f2py')]
         else:
-            return [os.path.join(exe_dir, "Scripts", 'f2py')]
+            return [os.path.join(exe_dir, "Scripts", 'pcc-f2py')]
     else:
         # Three scripts are installed in Unix-like systems:
         # 'f2py', 'f2py{major}', and 'f2py{major.minor}'. For example,
@@ -30,7 +30,7 @@ def find_f2py_commands():
         version = sys.version_info
         major = str(version.major)
         minor = str(version.minor)
-        return ['f2py', 'f2py' + major, 'f2py' + major + '.' + minor]
+        return ['pcc-f2py', 'pcc-f2py' + major, 'pcc-f2py' + major + '.' + minor]
 
 
 @pytest.mark.skipif(is_inplace, reason="Cannot test f2py command inplace")
@@ -44,5 +44,5 @@ def test_f2py(f2py_cmd):
 
 @pytest.mark.skipif(IS_WASM, reason="Cannot start subprocess")
 def test_pep338():
-    stdout = subprocess.check_output([sys.executable, '-mnumpy.f2py', '-v'])
+    stdout = subprocess.check_output([sys.executable, '-mpcc_numpy.f2py', '-v'])
     assert_equal(stdout.strip(), np.__version__.encode('ascii'))

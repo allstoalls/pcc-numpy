@@ -82,6 +82,23 @@ class InventoryTests(unittest.TestCase):
             source.replace(b":numpy.", b":pcc_numpy."),
         )
 
+    def test_program_and_launcher_relocation(self):
+        script = b'SCRIPT = """from numpy._core import a\nprint(1)"""'
+        relocate = inventory.numpy_upstream.relocate
+        self.assertEqual(
+            relocate(script), script.replace(b"from numpy", b"from pcc_numpy")
+        )
+        entry = b"entry_points(group='pkg_config',name='numpy')"
+        self.assertEqual(
+            relocate(b"metadata." + entry),
+            b"metadata." + entry.replace(b"'numpy'", b"'pcc_numpy'"),
+        )
+        argv = b"args=['-mnumpy.f2py','-v']"
+        self.assertEqual(
+            relocate(argv, "test_scripts"), argv.replace(b"-mnumpy", b"-mpcc_numpy")
+        )
+        self.assertEqual(relocate(argv, "test_other"), argv)
+
     def test_warning_source_file_relocation(self):
         source = b'assert "test_draw" in record.filename\nassert text == "test_draw"'
         self.assertEqual(

@@ -20,7 +20,7 @@ PKG_CONFIG_DIR = NUMPY_ROOT / '_core' / 'lib' / 'pkgconfig'
                     reason="wasm interpreter cannot start subprocess")
 class TestNumpyConfig:
     def check_numpyconfig(self, arg):
-        p = subprocess.run(['numpy-config', arg], capture_output=True, text=True)
+        p = subprocess.run(['pcc-numpy-config', arg], capture_output=True, text=True)
         p.check_returncode()
         return p.stdout.strip()
 
@@ -40,7 +40,7 @@ class TestNumpyConfig:
 @pytest.mark.skipif(not IS_INSTALLED,
                     reason="numpy must be installed to check its entrypoints")
 def test_pkg_config_entrypoint():
-    (entrypoint,) = importlib.metadata.entry_points(group='pkg_config', name='numpy')
+    (entrypoint,) = importlib.metadata.entry_points(group='pkg_config', name='pcc_numpy')
     assert entrypoint.value == numpy._core.lib.pkgconfig.__name__
 
 

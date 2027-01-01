@@ -13,8 +13,12 @@ from .._dtype import dtype as descriptor
 from .._layout import size_of
 
 
-# The Python loops have no architecture-specific SIMD dispatch.
-__cpu_features__ = {}
+from ._cpu import detect as _detect_cpu
+
+# The portable Python loops have no architecture-specific build targets.
+__cpu_features__ = _detect_cpu()
+__cpu_baseline__ = []
+__cpu_dispatch__ = []
 MAXDIMS = 64
 PZERO = 0.0
 NZERO = -0.0

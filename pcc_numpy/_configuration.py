@@ -46,24 +46,9 @@ def get_include():
 
 
 def show_config(mode="stdout"):
-    import platform
+    from .__config__ import show
 
-    config = {
-        "Compilers": {},
-        "Machine Information": {"system": platform.system(), "cpu": platform.machine()},
-        "Build Dependencies": {},
-        "Python Information": {
-            "version": platform.python_version(),
-            "implementation": platform.python_implementation(),
-        },
-        "SIMD Extensions": {},
-    }
-    if mode == "dicts":
-        return config
-    if mode != "stdout":
-        raise ValueError("mode must be stdout or dicts")
-    for key, value in config.items():
-        print(key, value)
+    return show(mode)
 
 
 def show_runtime():

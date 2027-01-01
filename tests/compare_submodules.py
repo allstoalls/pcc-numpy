@@ -10,6 +10,27 @@ from tools.numpy_inventory import public_rows
 
 
 class ModuleComparison(unittest.TestCase):
+    def test_runtime_descriptors(self):
+        def observe(xp):
+            from importlib import import_module
+
+            internal = import_module(xp.__name__ + "._core._internal")
+            arr = xp.arange(5)
+            ma = xp._core.multiarray
+            return (
+                tuple(
+                    (ma.get_handler_name(a), ma.get_handler_version(a))
+                    for a in (arr, arr[::2])
+                ),
+                [
+                    internal._dtype_from_pep3118(s).descr
+                    for s in ("T{h:x:h:y:}", "T{>i:a:(2)f:b:}", "T{b:x:xxxb:y:}")
+                ],
+                sorted(xp.show_config("dicts").keys()),
+            )
+
+        self.assertEqual(observe(np), observe(ref))
+
     def test_record_buffer_views(self):
         def observe(xp):
             dt = xp.dtype([("name", "U16"), ("grades", "f8", (2,))])

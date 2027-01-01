@@ -1,0 +1,6 @@
+includedir=${pcfiledir}/../../include
+
+Name: pcc-numpy
+Description: PCC Python array package (no binary NumPy ABI)
+Version: 0.1.0a0
+Cflags: -I${includedir}

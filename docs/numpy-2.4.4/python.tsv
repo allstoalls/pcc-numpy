@@ -1,12 +1,13 @@
 path	action	area	upstream_internal_imports	remaining_definitions
 __init__.py	python-port	package	._array_api_info,._core,._distributor_init,._expired_attrs_2_0,._globals,.exceptions,.lib,.lib._arraypad_impl,.lib._arraysetops_impl,.lib._function_base_impl,.lib._histograms_impl,.lib._index_tricks_impl,.lib._nanfunctions_impl,.lib._npyio_impl,.lib._polynomial_impl,.lib._shape_base_impl,.lib._stride_tricks_impl,.lib._twodim_base_impl,.lib._type_check_impl,.lib._ufunclike_impl,.lib._utils_impl,.matrixlib,.version,numpy.__config__,numpy._pytesttester,numpy.char,numpy.core,numpy.ctypeslib,numpy.distutils,numpy.dtypes,numpy.exceptions,numpy.f2py,numpy.fft,numpy.linalg,numpy.ma,numpy.matlib,numpy.polynomial,numpy.random,numpy.rec,numpy.strings,numpy.testing,numpy.typing	-
 _array_api_info.py	selected	package	numpy._core,numpy._utils	-
+_configtool.py	relocated	package	.lib._utils_impl,.version	-
 _core/__init__.py	python-port	array	._add_newdocs,._add_newdocs_scalars,._dtype,._dtype_ctypes,._internal,._methods,.einsumfunc,.fromnumeric,.function_base,.getlimits,.memmap,.multiarray,.numeric,.numerictypes,.records,.shape_base,.umath,numpy._pytesttester,numpy.version	_DType_reconstruct,_DType_reduce,_ufunc_reduce
 _core/_asarray.py	selected	array	.multiarray,.overrides	-
 _core/_dtype.py	relocated	dtype	numpy	-
 _core/_dtype_ctypes.py	relocated	dtype	numpy	-
 _core/_exceptions.py	copied	array	-	-
-_core/_internal.py	selected	array	.multiarray,numpy,numpy.exceptions	_Stream,__dtype_from_pep3118,_add_trailing_padding,_array_descr,_commastring,_convert_to_stringdtype_kwargs,_copy_fields,_ctypes,_dtype_from_pep3118,_fix_names,_getfield_is_safe,_getintp_ctype,_makenames_list,_missing_ctypes,_newnames,_promote_fields,_usefields,_view_is_safe,dummy_ctype,npy_ctypes_check
+_core/_internal.py	selected	array	.multiarray,numpy,numpy.exceptions	_array_descr,_commastring,_convert_to_stringdtype_kwargs,_copy_fields,_ctypes,_getfield_is_safe,_getintp_ctype,_makenames_list,_missing_ctypes,_newnames,_promote_fields,_usefields,_view_is_safe,dummy_ctype,npy_ctypes_check
 _core/_methods.py	selected	reduce	numpy,numpy._core,numpy._core.multiarray,numpy._globals,numpy.lib._stride_tricks_impl	_all,_amax,_amin,_any,_bitwise_count,_count_reduce_items,_dump,_dumps,_mean,_prod,_ptp,_std,_sum,_var
 _core/_string_helpers.py	copied	strings	-	-
 _core/_type_aliases.py	python-port	array	numpy._core.multiarray	-
@@ -127,7 +128,8 @@ random/__init__.py	python-port	random	._bounded_integers,._common,._generator,._
 random/_pickle.py	python-port	random	._generator,._mt19937,._pcg64,._philox,._sfc64,.bit_generator,.mtrand	__bit_generator_ctor,__generator_ctor,__randomstate_ctor
 rec/__init__.py	python-port	records	numpy._core.records	-
 strings/__init__.py	python-port	strings	numpy._core.strings	-
-testing/_private/utils.py	selected	package	numpy,numpy._core,numpy._core.numerictypes,numpy.distutils.misc_util,numpy.linalg._umath_linalg	_Dummy,_no_tracing
+testing/_private/extbuild.py	copied	package	-	-
+testing/_private/utils.py	selected	package	numpy,numpy._core,numpy._core.numerictypes,numpy.distutils.misc_util,numpy.linalg._umath_linalg	_Dummy
 testing/overrides.py	relocated	package	numpy,numpy._core.overrides,numpy._core.umath,numpy.lib	-
 typing/__init__.py	python-port	typing	numpy._pytesttester,numpy._typing,numpy._typing._add_docstring	__dir__,__getattr__
 typing/mypy_plugin.py	selected	typing	numpy	_get_c_intp_name,_get_extended_precision_list
