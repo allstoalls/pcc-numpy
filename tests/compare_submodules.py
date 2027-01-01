@@ -10,6 +10,37 @@ from tools.numpy_inventory import public_rows
 
 
 class ModuleComparison(unittest.TestCase):
+    def test_vector_lanes_against_arrays(self):
+        from pcc_numpy._core._simd import targets
+
+        for impl in targets.values():
+            for kind, code in (
+                ("u8", "u1"),
+                ("s16", "i2"),
+                ("u32", "u4"),
+                ("f32", "f4"),
+                ("f64", "f8"),
+            ):
+                n = getattr(impl, "nlanes_" + kind)
+                load = getattr(impl, "load_" + kind)
+                a = ref.arange(n, dtype=code)
+                b = a[::-1]
+                for name, op in (
+                    ("add", ref.add),
+                    ("sub", ref.subtract),
+                    ("mul", ref.multiply),
+                ):
+                    got = getattr(impl, name + "_" + kind)(
+                        load(a.tolist()), load(b.tolist())
+                    )
+                    self.assertEqual(list(got), op(a, b).tolist())
+                if kind.startswith("f"):
+                    v = load([i + 0.5 for i in range(n)])
+                    self.assertEqual(
+                        list(getattr(impl, "rint_" + kind)(v)),
+                        ref.rint(a + 0.5).tolist(),
+                    )
+
     def test_array_reference_pickle_protocols(self):
         import pickle
         from pcc_numpy import _pickle

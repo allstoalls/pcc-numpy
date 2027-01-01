@@ -12,6 +12,24 @@ from pcc_numpy.lib import recfunctions as rf
 
 
 class Modules(unittest.TestCase):
+    def test_software_vectors(self):
+        from pcc_numpy._core import _simd
+
+        a, b = _simd.targets.values()
+        self.assertEqual(a.loadn2_s32(range(8), -2), [6, 7, 4, 5])
+        dest = [-1] * 9
+        a.storen_till_s32(dest, -2, 3, a.load_s32(range(4)))
+        self.assertEqual(dest, [-1, -1, -1, -1, 2, -1, 1, -1, 0])
+        self.assertEqual(a.adds_s8(a.setall_s8(127), a.setall_s8(1)), [127] * 16)
+        self.assertEqual(a.add_s8(a.setall_s8(127), a.setall_s8(1)), [-128] * 16)
+        self.assertRaises(TypeError, b.add_s8, a.zero_s8(), a.zero_s8())
+        self.assertEqual(a.reinterpret_u32_f32(a.setall_f32(-0.0)), [2**31] * 4)
+        _simd.clear_floatstatus()
+        negative = a.setall_f32(-1)
+        a.sqrt_f32(negative)
+        self.assertEqual(_simd.clear_floatstatus(), 8)
+        self.assertEqual(_simd.get_floatstatus(), 0)
+
     def test_pickle_storage_and_out_of_band(self):
         base = np.arange(16, dtype="i4").reshape(4, 4)
         for protocol in (2, 3, 4, 5):

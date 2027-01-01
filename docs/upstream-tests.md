@@ -8,7 +8,7 @@ files. Parametrization changes the number of cases that pytest runs.
 ## What runs
 
 Each group runs whole files. The [group list](../tools/numpy_upstream.py)
-and the `group` column in the inventory identify the 133 files enabled in CI.
+and the `group` column in the inventory identify the 135 files enabled in CI.
 Run one group at a time in a fresh interpreter. The runner requires an
 environment without NumPy and disables automatic pytest plugin loading.
 For `display`, `scalarmath`, `statistics`, `operations` and `descriptors`, Hypothesis imports
@@ -23,7 +23,7 @@ tests read historical NumPy object arrays from the verified archive. Object
 loading requires explicit pickle permission. Only enable it for trusted data.
 
 ```sh
-for group in transforms arrays numeric scalars storage strings precision sampling casting display scalarmath statistics assertions operations descriptors linalg randomstate masked iterators io threads platform regression
+for group in transforms arrays numeric scalars storage strings precision sampling casting display scalarmath statistics assertions operations descriptors linalg randomstate masked iterators io threads platform regression vectors
 do
     uv run --no-project --isolated --python 3.14 --with pytest==9.2.0 --with hypothesis==6.179.0 python tools/numpy_upstream.py "$group" || exit 1
 done
@@ -45,6 +45,7 @@ python -S -m unittest tests.test_reference_vectors tests.test_inventory
 | platform | 9 | CPU detection, dispatch, reloads, build configuration and optional compiled interfaces |
 | commands | 2 | Wheel console scripts, module execution and pkg-config metadata |
 | regression | 1 | Array and scalar serialization, shape and stride rules, object ownership, conversion and numerical edge cases |
+| vectors | 2 | Integer, floating-point and mask lanes, conversions, strided transfers and reductions |
 | threads | 1 | Concurrent array creation, record views, strided indexing, temporary arrays, reductions, random draws and formatting |
 | iterators | 1 | Stride order, axis remapping, cast buffers, overlap, masked writeback, nested loops and reductions |
 | masked | 1 | Masked scalars, shared data and masks, structured fields, filling, sorting, dtype changes and reductions |
@@ -114,7 +115,12 @@ tracked separately from successful test executions. The installed command
 group exercises the wheel in isolation. It does not verify a native ABI.
 `_get_ndarray_c_version()` returns zero for the Python backend.
 
-Twenty-three enabled files originally import native modules. The replacements
+The vectors group uses two Python implementations of the NPYV interface
+with 128-bit and 256-bit vectors. Each lane is computed in Python. These
+targets exercise vector semantics independently of CPU dispatch. Their
+results do not measure SIMD hardware performance.
+
+Twenty-five enabled files originally import native modules. The replacements
 exercise Python arithmetic, descriptor resolution, sequence indexing, argument
 conversion, object identity, iterator size checks and rational scalars. Passing these helpers does
 not establish NumPy C ABI compatibility. Python's ctypes supplies pointer
@@ -133,8 +139,8 @@ but the exported snapshot cannot reflect those updates.
 
 ## Scope of the mirror
 
-- `pending` marks the other 11 mirrored test modules. These files have not
-  passed as a group. The `native_imports` column flags 8 of these files with
+- `pending` marks the other 9 mirrored test modules. These files have not
+  passed as a group. The `native_imports` column flags 6 of these files with
   explicit imports of native NumPy modules such as `_multiarray_tests`.
   This includes function-local imports. Dynamic imports and indirect
   dependencies can impose additional requirements.

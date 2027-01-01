@@ -22,6 +22,7 @@ GROUPS = {
     "iterators": ["_core/nditer"],
     "io": ["lib/io"],
     "threads": ["_core/multithreading"],
+    "vectors": ["_core/simd", "_core/simd_module"],
     "regression": ["_core/regression"],
     "commands": ["package/configtool", "package/scripts"],
     "platform": """
