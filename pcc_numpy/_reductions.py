@@ -93,11 +93,11 @@ def _values(a, inner, steps, start, mask, mask_steps, mask_start):
     data = offsets(inner, steps, start)
     if mask is None:
         for i in data:
-            yield a._data[i]
+            yield a._storage[i]
     else:
         for i, j in zip(data, offsets(inner, mask_steps, mask_start), strict=True):
-            if mask._data[j]:
-                yield a._data[i]
+            if mask._storage[j]:
+                yield a._storage[i]
 
 
 def _groups(a, axes, where):
@@ -161,6 +161,22 @@ def _fold(f, values, dt, start, flags):
     return acc
 
 
+def _finish_reduction(source, result, axis, dest):
+    if dest is not None or not isinstance(source, ndarray) or type(source) is ndarray:
+        return finish(result, dest)
+    from ._classes import matrix
+
+    if isinstance(source, matrix):
+        if not result.ndim:
+            return result[()]
+        if result.ndim == 1 and axis in (1, -1, (1,), (-1,)):
+            result = result.reshape(-1, 1)
+        return result.view(matrix)
+    if type(source).__getitem__ is ndarray.__getitem__:
+        return source.__array_wrap__(result, None, not result.ndim)
+    return finish(result, dest)
+
+
 def reduce(f, array, axis, dtype, out, keepdims, initial, where):
     a = asarray(array)
     axes = _axes(a, axis)
@@ -196,9 +212,9 @@ def reduce(f, array, axis, dtype, out, keepdims, initial, where):
             v = dt.convert(v, casting=True)
         else:
             v = _fold(f, values, dt, start, flags)
-        result._data[i] = v
+        result._storage[i] = v
     report(flags, f.__name__)
-    return finish(result, dest)
+    return _finish_reduction(array, result, axis, dest)
 
 
 def scan(f, array, axis, dtype, out, indices):
@@ -233,21 +249,23 @@ def scan(f, array, axis, dtype, out, indices):
         if indices is None:
             acc = _MISSING
             for j in range(length):
-                x = dt.convert(a._data[origin + j * step], casting=True)
+                x = dt.convert(a._storage[origin + j * step], casting=True)
                 acc = (
                     x
                     if j == 0
                     else dt.convert(_run(f, (acc, x), dt, flags), casting=True)
                 )
-                result._data[dest + j * stride] = acc
+                result._storage[dest + j * stride] = acc
         else:
             for j, start in enumerate(indices):
                 stop = indices[j + 1] if j + 1 < len(indices) else length
                 items = (
-                    a._data[origin + k * step]
+                    a._storage[origin + k * step]
                     for k in range(start, builtins.max(start + 1, stop))
                 )
-                result._data[dest + j * stride] = _fold(f, items, dt, _MISSING, flags)
+                result._storage[dest + j * stride] = _fold(
+                    f, items, dt, _MISSING, flags
+                )
     report(flags, f.__name__)
     return finish(result, output_tuple(out, 1)[0])
 
@@ -297,6 +315,7 @@ def ptp(a, axis=None, out=None, keepdims=False):
 def _stats(
     a, axis, dtype, out, keepdims, where, kind, ddof=0, skip_nan=False, center=None
 ):
+    source = a
     a = asarray(a)
     axes = _axes(a, axis)
     dt = (
@@ -340,7 +359,7 @@ def _stats(
                 value = _pairwise(squares, n, work.component) / (n - ddof)
                 if kind == "std":
                     value = sqrt(value)
-        result._data[i] = dt.convert(value, casting=True)
+        result._storage[i] = dt.convert(value, casting=True)
     if warned:
         warnings.warn(
             "Mean of empty slice"
@@ -349,7 +368,7 @@ def _stats(
             RuntimeWarning,
             stacklevel=3,
         )
-    return finish(result, output_tuple(out, 1)[0])
+    return _finish_reduction(source, result, axis, output_tuple(out, 1)[0])
 
 
 def mean(a, axis=None, dtype=None, out=None, keepdims=False, *, where=True):
@@ -415,6 +434,7 @@ def std(
 
 
 def _arg(a, axis, out, keepdims, largest, skip_nan):
+    source = a
     a = asarray(a)
     axes = _axes(a, axis)
     if axis is not None and isinstance(axis, tuple):
@@ -437,8 +457,8 @@ def _arg(a, axis, out, keepdims, largest, skip_nan):
                 index = j
         if index < 0:
             raise ValueError("All-NaN slice encountered")
-        result._data[i] = index
-    return finish(result, output_tuple(out, 1)[0])
+        result._storage[i] = index
+    return _finish_reduction(source, result, axis, output_tuple(out, 1)[0])
 
 
 def argmin(a, axis=None, out=None, *, keepdims=False):
@@ -454,6 +474,7 @@ def count_nonzero(a, axis=None, *, keepdims=False):
 
 
 def _cum(f, a, axis, dtype, out, initial, flatten):
+    source = a
     a = asarray(a)
     if axis is None:
         if not flatten and a.ndim != 1:
@@ -461,7 +482,12 @@ def _cum(f, a, axis, dtype, out, initial, flatten):
         a = a.ravel()
         axis = 0
     if not initial:
-        return f.accumulate(a, axis, dtype, out)
+        result = f.accumulate(a, axis, dtype, out)
+        return (
+            source.__array_wrap__(result)
+            if out is None and isinstance(source, ndarray)
+            else result
+        )
     x = f.accumulate(a, axis, dtype)
     axis = normalize_axis_index(axis, a.ndim)
     shape = list(a.shape)
@@ -470,7 +496,7 @@ def _cum(f, a, axis, dtype, out, initial, flatten):
     key = (slice(None),) * axis
     result[key + (0,)] = f.identity
     result[key + (slice(1, None),)] = x
-    return finish(result, output_tuple(out, 1)[0])
+    return _finish_reduction(source, result, axis, output_tuple(out, 1)[0])
 
 
 def cumsum(a, axis=None, dtype=None, out=None):
@@ -490,14 +516,15 @@ def cumulative_prod(x, /, *, axis=None, dtype=None, out=None, include_initial=Fa
 
 
 def _replace_nan(a, replacement):
+    source = a
     a = asarray(a)
     if a.dtype.kind not in "fc":
-        return a
+        return source if isinstance(source, ndarray) else a
     a = a.copy()
     for i, x in enumerate(a.flat):
         if x != x:
-            a._data[i] = replacement
-    return a
+            a._storage[i] = replacement
+    return source.__array_wrap__(a) if isinstance(source, ndarray) else a
 
 
 def nansum(a, *args, **kwargs):
@@ -583,6 +610,7 @@ def nanstd(
 def _median(a, axis, out, keepdims, skip_nan):
     from ._sorting import _permutation, order_key
 
+    source = a
     a = asarray(a)
     key = order_key(a.dtype)
     axes = _axes(a, axis)
@@ -605,8 +633,8 @@ def _median(a, axis, out, keepdims, skip_nan):
             value = (numbers[indices[lo]] + numbers[indices[hi]]) / 2
         else:
             value = nan
-        result._data[j] = result.dtype.convert(value, casting=True)
-    return finish(result, output_tuple(out, 1)[0])
+        result._storage[j] = result.dtype.convert(value, casting=True)
+    return _finish_reduction(source, result, axis, output_tuple(out, 1)[0])
 
 
 def median(a, axis=None, out=None, overwrite_input=False, keepdims=False):
@@ -620,10 +648,11 @@ def nanmedian(a, axis=None, out=None, overwrite_input=False, keepdims=False):
 def average(a, axis=None, weights=None, returned=False, *, keepdims=False):
     from ._array import full
 
+    source = a
     a = asarray(a)
     axes = _axes(a, axis)
     if weights is None:
-        value = mean(a, axis, keepdims=keepdims)
+        value = mean(source, axis, keepdims=keepdims)
         if not returned:
             return value
         w = full(value.shape, size_of(tuple(a.shape[i] for i in axes)), value.dtype)
@@ -641,4 +670,5 @@ def average(a, axis=None, weights=None, returned=False, *, keepdims=False):
     if any(ops.equal(scale, 0)):
         raise ZeroDivisionError("weights sum to zero")
     value = ops.divide(sum(product, axis, keepdims=keepdims), scale)
+    value = _finish_reduction(source, asarray(value), axis, None)
     return (value, scale) if returned else value

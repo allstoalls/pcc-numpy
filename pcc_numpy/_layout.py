@@ -1,5 +1,19 @@
 """Shape and stride arithmetic. Internal offsets and strides count elements."""
 
+import sys
+
+
+def check_size(shape, itemsize):
+    """Validate byte counts before allocating or materializing index lists."""
+    limit = sys.maxsize // max(1, itemsize)
+    size = 1
+    for n in shape:
+        if n > sys.maxsize:
+            raise ValueError("maximum allowed dimension exceeded")
+        size *= max(1, n)
+        if size > limit:
+            raise ValueError("array is too big for the requested shape and dtype")
+
 
 def size_of(shape):
     size = 1
@@ -105,7 +119,9 @@ def index_layout(shape, strides, offset, key):
         elif part is not None:
             missing -= 1
     if missing < 0:
-        raise IndexError("too many indices for array")
+        raise IndexError(
+            f"too many indices for array: array is {len(shape)}-dimensional, but {len(shape) - missing} were indexed"
+        )
     lengths = []
     steps = []
     axis = 0
@@ -147,7 +163,7 @@ def broadcast_shape(left, right):
     shape = []
     for a, b in zip(left, right, strict=True):
         if a != b and a != 1 and b != 1:
-            raise ValueError("incompatible shapes for broadcasting")
+            raise ValueError("operands could not be broadcast together")
         shape.append(b if a == 1 else a)
     return tuple(shape)
 
@@ -155,11 +171,13 @@ def broadcast_shape(left, right):
 def broadcast_strides(shape, strides, target):
     """Repeat a singleton axis by reading the same location on each step."""
     if len(shape) > len(target):
-        raise ValueError("too many dimensions to broadcast")
+        raise ValueError(
+            "input operand has more dimensions than allowed by the axis remapping"
+        )
     result = [0] * (len(target) - len(shape))
     for n, step in zip(shape, strides, strict=True):
         if n != 1 and n != target[len(result)]:
-            raise ValueError("incompatible shapes for broadcasting")
+            raise ValueError("operands could not be broadcast together")
         result.append(0 if n == 1 else step)
     return tuple(result)
 

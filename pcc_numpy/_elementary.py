@@ -1,6 +1,7 @@
 """Elementary scalar functions using Python arithmetic, independent of libm wrappers."""
 
 from ._storage import float_bits, from_bits
+from . import _wide_math
 
 pi = 3.141592653589793
 inf = float("inf")
@@ -156,6 +157,9 @@ def _fixed_half_pi():
     return 8 * series(5) - 2 * series(239)
 
 
+_HALF_PI_1152 = _fixed_half_pi()
+
+
 def sincos(x):
     if not finite(x):
         return nan, nan
@@ -165,7 +169,7 @@ def sincos(x):
         k = round(x / (pi / 2))
         r = (x - k * 1.5707963267341256) - k * 6.077100506506192e-11
     else:
-        half_pi = _fixed_half_pi()
+        half_pi = _HALF_PI_1152
         a, b = float(x).as_integer_ratio()
         numerator = (a << 1152) // b
         k = (numerator + half_pi // 2) // half_pi
@@ -279,47 +283,32 @@ def unary(name, x):
         k = round(x)
         return ldexp(exp((x - k) * _ln2), k)
     if name == "expm1":
-        return expm1(x)
+        return _wide_math.expm1(x)
     if name == "log":
         return log(x)
-    if name == "log2":
-        if x > 0 and x != inf:
-            m, e = frexp(x)
-            return (e - 1) + log(2 * m) / _ln2
-        return log(x)
-    if name == "log10":
-        return log(x) / _ln10
+    if name in ("log2", "log10"):
+        return _wide_math.logarithm(x, 2 if name == "log2" else 10)
     if name == "log1p":
-        return log1p(x)
+        return _wide_math.log1p(x)
     if name in ("degrees", "rad2deg"):
         return x * (180.0 / pi)
     if name in ("radians", "deg2rad"):
         return x * (pi / 180.0)
-    if name in ("sin", "cos", "tan"):
+    if name == "tan":
+        return _wide_math.tangent(x, _HALF_PI_1152)
+    if name in ("sin", "cos"):
         s, c = sincos(x)
-        return s if name == "sin" else c if name == "cos" else s / c
+        return s if name == "sin" else c
     if name == "arctan":
         return atan(x)
     if name in ("arcsin", "arccos"):
-        y = sqrt((1 - x) * (1 + x))
-        return atan2(x, y) if name == "arcsin" else atan2(y, x)
+        return _wide_math.inverse_sine(x, name == "arccos")
     a = abs(x)
     if name == "tanh":
         v = expm1(-2 * a)
         return copysign(-v / (2 + v), x)
-    if name == "sinh":
-        if a < 1:
-            return (expm1(x) - expm1(-x)) / 2
-        return copysign(exp(a - _ln2) - 0.5 * exp(-a), x)
     if name == "cosh":
         return exp(a - _ln2) + 0.5 * exp(-a)
-    if name == "arctanh":
-        return 0.5 * (log1p(x) - log1p(-x))
-    if name == "arcsinh":
-        v = log(a) + _ln2 if a > 1e150 else log1p(a + a * a / (1 + hypot(a, 1)))
-        return copysign(v, x)
-    if name == "arccosh":
-        if x < 1:
-            return nan
-        return log(x) + _ln2 if x > 1e150 else log1p(x - 1 + sqrt((x - 1) * (x + 1)))
+    if name in ("sinh", "arccosh", "arcsinh", "arctanh"):
+        return _wide_math.hyperbolic(name, x)
     raise ValueError(name)

@@ -2,6 +2,48 @@
 
 
 class generic:
+    def __class_getitem__(cls, key):
+        from types import GenericAlias
+        from ._time import datetime64
+
+        if cls not in (
+            number,
+            integer,
+            inexact,
+            unsignedinteger,
+            signedinteger,
+            floating,
+            complexfloating,
+            bool_,
+            datetime64,
+        ):
+            raise TypeError(f"type {cls.__name__} is not subscriptable")
+        count = len(key) if isinstance(key, tuple) else 1
+        if not count:
+            raise TypeError(f"Too few arguments for {cls.__name__}")
+        if count > (2 if cls is complexfloating else 1):
+            raise TypeError(f"Too many arguments for {cls.__name__}")
+        return GenericAlias(cls, key)
+
+    def __array_wrap__(self, obj, context=None, return_scalar=None, /):
+        return obj[()] if return_scalar is not False and not obj.ndim else obj
+
+    def to_device(self, device, /, *, stream=None):
+        if device != "cpu" or stream is not None:
+            raise ValueError("only CPU without a stream is supported")
+        return self
+
+    def __copy__(self, /):
+        return self
+
+    def __deepcopy__(self, memo, /):
+        return self
+
+    def __array_namespace__(self, /, *, api_version=None):
+        from ._array_methods import ArrayMethods
+
+        return ArrayMethods.__array_namespace__(self, api_version=api_version)
+
     @property
     def dtype(self):
         from ._dtype import dtype
@@ -75,16 +117,16 @@ class generic:
     def itemsize(self):
         return self.dtype.itemsize
 
-    def item(self):
+    def item(self, /, *args):
+        if args:
+            return self._array_view().item(*args)
         return self.dtype.convert(self)
 
-    def tolist(self):
+    def tolist(self, /):
         return self.item()
 
-    def astype(self, dtype):
-        from ._dtype import dtype as descriptor
-
-        return descriptor(dtype).scalar(self.item(), casting=True)
+    def astype(self, /, dtype, order="K", casting="unsafe", subok=True, copy=True):
+        return self._array_view().astype(dtype, order, casting, subok, copy)[()]
 
     def __getitem__(self, key):
         if key == ():
@@ -99,7 +141,11 @@ class number(generic):
 
 
 class integer(number):
-    pass
+    def bit_count(self, /):
+        return int(self).bit_count()
+
+    def is_integer(self, /):
+        return True
 
 
 class signedinteger(integer):
@@ -115,11 +161,38 @@ class inexact(number):
 
 
 class floating(inexact):
-    pass
+    def is_integer(self, /):
+        try:
+            return self.as_integer_ratio()[1] == 1
+        except (OverflowError, ValueError):
+            return False
+
+    def as_integer_ratio(self, /):
+        return self.item().as_integer_ratio()
 
 
 class complexfloating(inexact):
-    pass
+    def _order(self, other, operation):
+        if isinstance(other, generic):
+            other = other.item()
+        if not isinstance(other, (int, float, complex)):
+            return NotImplemented
+        left, right = complex(self), complex(other)
+        if left != left or right != right:
+            return False
+        return operation((left.real, left.imag), (right.real, right.imag))
+
+    def __lt__(self, other):
+        return self._order(other, tuple.__lt__)
+
+    def __le__(self, other):
+        return self._order(other, tuple.__le__)
+
+    def __ge__(self, other):
+        return self._order(other, tuple.__ge__)
+
+    def __gt__(self, other):
+        return self._order(other, tuple.__gt__)
 
 
 class flexible(generic):
@@ -127,7 +200,8 @@ class flexible(generic):
 
 
 class character(flexible):
-    pass
+    def __radd__(self, other):
+        return NotImplemented
 
 
 class _Value:
@@ -163,6 +237,8 @@ class _Value:
         return str(self._value)
 
     def __repr__(self):
+        if type(self).__module__ != __name__:
+            return f"{type(self).__name__}({self._value!r})"
         return repr(self._value)
 
     def __format__(self, spec):
@@ -306,15 +382,23 @@ class _Value:
         return self._value != (other._value if isinstance(other, _Value) else other)
 
     def __lt__(self, other):
+        if isinstance(self, complexfloating):
+            return complexfloating.__lt__(self, other)
         return self._value < (other._value if isinstance(other, _Value) else other)
 
     def __gt__(self, other):
+        if isinstance(self, complexfloating):
+            return complexfloating.__gt__(self, other)
         return self._value > (other._value if isinstance(other, _Value) else other)
 
     def __le__(self, other):
+        if isinstance(self, complexfloating):
+            return complexfloating.__le__(self, other)
         return self._value <= (other._value if isinstance(other, _Value) else other)
 
     def __ge__(self, other):
+        if isinstance(self, complexfloating):
+            return complexfloating.__ge__(self, other)
         return self._value >= (other._value if isinstance(other, _Value) else other)
 
     def __neg__(self):
@@ -349,6 +433,46 @@ class _Value:
 
 
 class _IntValue(_Value):
+    # Python integers compare exactly even beyond the fixed-width range.
+    def _comparison(self, other, method):
+        if isinstance(other, _Value):
+            other = other.item()
+        if not isinstance(other, (int, float, complex)):
+            return NotImplemented
+        return bool_(method(self._value, other))
+
+    def __eq__(self, other):
+        import operator
+
+        return self._comparison(other, operator.eq)
+
+    def __ne__(self, other):
+        import operator
+
+        return self._comparison(other, operator.ne)
+
+    def __le__(self, other):
+        import operator
+
+        return self._comparison(other, operator.le)
+
+    def __lt__(self, other):
+        import operator
+
+        return self._comparison(other, operator.lt)
+
+    def __ge__(self, other):
+        import operator
+
+        return self._comparison(other, operator.ge)
+
+    def __gt__(self, other):
+        import operator
+
+        return self._comparison(other, operator.gt)
+
+    __hash__ = _Value.__hash__
+
     def __index__(self):
         return self._value
 
@@ -405,8 +529,22 @@ class float32(_Value, floating):
     pass
 
 
+_UNSET = object()
+
+
+def _complex_parts(value, imag):
+    if imag is _UNSET:
+        return value
+    if isinstance(value, (complex, complexfloating)) or isinstance(
+        imag, (complex, complexfloating)
+    ):
+        raise TypeError("real and imaginary parts must be real numbers")
+    return complex(float(value), float(imag))
+
+
 class complex64(_Value, complexfloating):
-    pass
+    def __new__(cls, value=0, imag=_UNSET):
+        return super().__new__(cls, _complex_parts(value, imag))
 
 
 class float64(floating, float):
@@ -419,7 +557,8 @@ class float64(floating, float):
 
 
 class complex128(complexfloating, complex):
-    def __new__(cls, value=0):
+    def __new__(cls, value=0, imag=_UNSET):
+        value = _complex_parts(value, imag)
         if isinstance(value, (tuple, list)):
             from ._array import array
 
@@ -427,7 +566,30 @@ class complex128(complexfloating, complex):
         return complex.__new__(cls, value)
 
 
+def _native_arithmetic(method):
+    # Python float and complex drop subclasses in scalar arithmetic.
+    # Preserve the declared width while allowing reflected array operations.
+    def calculate(self, other):
+        value = method(self, other)
+        if type(value) is float:
+            return float64(value)
+        if type(value) is complex:
+            return complex128(value)
+        return value
+
+    return calculate
+
+
+for _scalar, _builtin in ((float64, float), (complex128, complex)):
+    for _op in ("add", "sub", "mul", "truediv", "radd", "rsub", "rmul", "rtruediv"):
+        _name = "__" + _op + "__"
+        setattr(_scalar, _name, _native_arithmetic(getattr(_builtin, _name)))
+
+
 class str_(str, character):
+    def __new__(cls, value="", /, *args, **kwargs):
+        return str.__new__(cls, value, *args, **kwargs)
+
     @property
     def dtype(self):
         from ._dtype import dtype
@@ -436,6 +598,11 @@ class str_(str, character):
 
 
 class bytes_(bytes, character):
+    def __new__(cls, value=b"", /, *args, **kw):
+        if not args and not kw and isinstance(value, (str, int, float, complex)):
+            value = str(value).encode("ascii")
+        return bytes.__new__(cls, value, *args, **kw)
+
     @property
     def dtype(self):
         from ._dtype import dtype
@@ -444,7 +611,59 @@ class bytes_(bytes, character):
 
 
 class void(bytes, flexible):
-    pass
+    def __new__(cls, value, dtype=None):
+        from ._dtype import dtype as descriptor
+        from ._array import ndarray, array
+
+        if isinstance(value, memoryview):
+            return array([bytes([x]) for x in value.cast("B")], dtype or "V1")
+        if dtype is None:
+            if isinstance(value, ndarray) and value.ndim:
+                return value.view("V" + str(value.itemsize))
+            if isinstance(value, ndarray):
+                raw = bytes(int(value)) if value.dtype.kind in "iu" else value.tobytes()
+            else:
+                raw = bytes(value)
+            dt = descriptor("V" + str(len(raw)))
+        else:
+            dt = descriptor(dtype)
+            if dt.kind != "V" or dt.subdtype:
+                raise TypeError(
+                    f"void: descr must be a `void` dtype, got {dt.subdtype or dt}"
+                )
+            if dt.fields is not None:
+                rec = ndarray((), dt)
+                rec[()] = value.item() if isinstance(value, ndarray) else value
+                raw = rec.tobytes()
+            else:
+                raw = bytes(value)[: dt.itemsize].ljust(dt.itemsize, b"\0")
+        scalar = bytes.__new__(cls, raw)
+        scalar._dtype = dt
+        return scalar
+
+    @property
+    def dtype(self):
+        return self._dtype
+
+    def item(self):
+        if self.dtype.fields is None:
+            return bytes(self)
+        from ._storage import Buffer
+
+        return Buffer(self.dtype, 1, bytes(self))[0]
+
+    def __getitem__(self, key):
+        if self.dtype.fields is None:
+            return super().__getitem__(key)
+        index = self.dtype.names.index(key) if isinstance(key, str) else key
+        return self.item()[index]
+
+    def __eq__(self, other):
+        return (
+            self.item() == other if isinstance(other, tuple) else super().__eq__(other)
+        )
+
+    __hash__ = bytes.__hash__
 
 
 class object_(generic):
@@ -455,13 +674,27 @@ class object_(generic):
 class longdouble(_Value, floating):
     """Real scalar in the platform long double layout."""
 
+    def __new__(cls, value=0):
+        result = super().__new__(cls, value)
+        if (
+            isinstance(value, str)
+            and abs(result.item()) == float("inf")
+            and "inf" not in value.lower()
+        ):
+            import warnings
+
+            warnings.warn(
+                "overflow encountered in conversion", RuntimeWarning, stacklevel=2
+            )
+        return result
+
 
 class clongdouble(_Value, complexfloating):
     """Two platform long double components."""
 
 
 def _scalar_method(name):
-    def method(self, *args, **kwargs):
+    def method(self, /, *args, **kwargs):
         result = getattr(self._array_view(), name)(*args, **kwargs)
         if getattr(result, "ndim", None) == 0:
             return result[()]
@@ -471,7 +704,21 @@ def _scalar_method(name):
     return method
 
 
-for _name in (
-    "all any argmax argmin argsort byteswap choose clip compress conj conjugate copy cumprod cumsum diagonal dump dumps fill flatten getfield max mean min nonzero prod put ravel repeat reshape resize round searchsorted setfield setflags sort squeeze std sum swapaxes take to_device tobytes tofile trace transpose var view"
-).split():
-    setattr(generic, _name, _scalar_method(_name))
+def bind_array_methods(array_type):
+    """Delegate methods on immutable scalars through a read-only 0-D view."""
+    for name in (
+        "all any argmax argmin argsort byteswap choose clip compress conj conjugate copy cumprod cumsum diagonal dump dumps fill flatten getfield max mean min nonzero prod put ravel repeat reshape resize round searchsorted setfield setflags sort squeeze std sum swapaxes take tobytes tofile trace transpose var view"
+    ).split():
+        method = _scalar_method(name)
+        method.__wrapped__ = getattr(array_type, name)
+        setattr(generic, name, method)
+
+
+# Register the scalar tower with the standard numeric abstract base classes.
+from numbers import Integral, Real, Complex, Number
+
+Number.register(number)
+Complex.register(inexact)
+Integral.register(integer)
+Real.register(floating)
+Complex.register(complexfloating)

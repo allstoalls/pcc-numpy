@@ -6,6 +6,7 @@
 # and the upstream decorators are outside the current array protocol.
 
 from ._array import asarray
+from ._construction import asanyarray
 
 newaxis = None
 
@@ -14,7 +15,7 @@ newaxis = None
 def atleast_1d(*arys):
     """Give scalars a length-one axis, leaving higher ranks unchanged."""
     if len(arys) == 1:
-        result = asarray(arys[0])
+        result = asanyarray(arys[0])
         if result.ndim == 0:
             result = result.reshape(1)
         return result
@@ -31,7 +32,7 @@ def atleast_2d(*arys):
     """Turn vectors into row views."""
     res = []
     for ary in arys:
-        ary = asarray(ary)
+        ary = asanyarray(ary)
         if ary.ndim == 0:
             result = ary.reshape(1, 1)
         elif ary.ndim == 1:
@@ -49,7 +50,7 @@ def atleast_3d(*arys):
     """Add singleton axes so each result has at least three dimensions."""
     res = []
     for ary in arys:
-        ary = asarray(ary)
+        ary = asanyarray(ary)
         if ary.ndim == 0:
             result = ary.reshape(1, 1, 1)
         elif ary.ndim == 1:

@@ -26,6 +26,7 @@ jobs:
         run: >-
           python -S -m unittest tests.test_arrays tests.test_reuse tests.test_inventory tests.test_numeric
           tests.test_indexing tests.test_sorting tests.test_top_level tests.test_submodules
+          tests.test_reference_vectors
       - name: Install the wheel built from the sdist
         run: |
           python -m pip install build
@@ -38,3 +39,22 @@ jobs:
           python -m pip install --only-binary=:all: numpy==2.4.4
           python -m unittest tests.against_numpy tests.compare_reuse tests.compare_numeric \
             tests.compare_indexing tests.compare_sorting tests.compare_top_level tests.compare_submodules
+
+  upstream:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [transforms, arrays, numeric, scalars]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Run Python tests from NumPy 2.4.4
+        run: |
+          python -m pip install pytest==9.2.0 hypothesis==6.179.0
+          python tools/numpy_upstream.py ${{ matrix.group }}

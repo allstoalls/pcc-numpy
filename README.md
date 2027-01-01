@@ -21,6 +21,11 @@ The [submodule inventory](docs/submodules.md) also checks 1,692 members of
 modules and classes. The [top-level guide](docs/top-level.md) describes the
 behavior we test and the limits of the implementations.
 
+[Upstream tests](docs/upstream-tests.md) exercise complete NumPy test files
+against this package in isolation. The dependency-free checks include 26,610
+floating-point vectors with per-input error limits and 10,000 raw random
+generator outputs from the release.
+
 ## Try it
 
 From the checkout, run `python -S example.py` with Python 3.11 or later.
@@ -93,7 +98,7 @@ The first command runs the dependency-free tests. The second compares results
 with an isolated installation of NumPy 2.4.4.
 
 ```sh
-python -S -m unittest tests.test_arrays tests.test_reuse tests.test_inventory tests.test_numeric tests.test_indexing tests.test_sorting tests.test_top_level tests.test_submodules
+python -S -m unittest tests.test_arrays tests.test_reuse tests.test_inventory tests.test_numeric tests.test_indexing tests.test_sorting tests.test_top_level tests.test_submodules tests.test_reference_vectors
 uv run --no-project --python 3.14 --with numpy==2.4.4 python -m unittest tests.against_numpy tests.compare_reuse tests.compare_numeric tests.compare_indexing tests.compare_sorting tests.compare_top_level tests.compare_submodules
 ```
 

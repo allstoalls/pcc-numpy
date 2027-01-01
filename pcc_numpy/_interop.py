@@ -18,7 +18,7 @@ def from_dlpack(x, /, *, device=None, copy=None):
         if copy:
             return x.copy()
         view = x.view()
-        view._data = x._data.toreadonly()
+        view._storage = x._storage.toreadonly()
         return view
     if x.__dlpack_device__()[0] != 1:
         raise BufferError("a CPU tensor is required")
@@ -82,5 +82,5 @@ def from_dlpack(x, /, *, device=None, copy=None):
     view = base._view(shape, steps, -low if span else 0)
     if copy:
         return view.copy("K")
-    view._data = base._data.toreadonly()
+    view._storage = base._storage.toreadonly()
     return view

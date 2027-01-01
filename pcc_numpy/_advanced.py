@@ -6,6 +6,7 @@ from ._layout import (
     broadcast_shape,
     broadcast_strides,
     compact_strides,
+    check_size,
     index_layout,
     offsets,
 )
@@ -55,7 +56,7 @@ def coordinates(mask):
         offsets(mask.shape, mask._strides, mask._offset),
         strict=True,
     ):
-        if mask._data[pos]:
+        if mask._storage[pos]:
             values.extend(coord)
     data = asarray(values, int)
     length = len(values) // mask.ndim
@@ -71,7 +72,7 @@ def _deltas(indices, shape):
     for positions in zip(*streams, strict=True):
         delta = 0
         for (x, length, stride), pos in zip(indices, positions, strict=True):
-            index = x._data[pos]
+            index = x._storage[pos]
             if not -length <= index < length:
                 raise IndexError(
                     f"index {index} is out of bounds for axis of size {length}"
@@ -100,7 +101,7 @@ class Selection:
                         offsets(mask.shape, mask._strides, mask._offset),
                         strict=True,
                     )
-                    if mask._data[src]
+                    if mask._storage[src]
                 ]
                 self.start = 0
                 self.basic_shape = self.basic_steps = ()
@@ -120,7 +121,9 @@ class Selection:
                     k.ndim if isinstance(k, ndarray) and k.dtype.kind == "b" else 1
                 )
         if consumed > a.ndim:
-            raise IndexError("too many indices for array")
+            raise IndexError(
+                f"too many indices for array: array is {a.ndim}-dimensional, but {consumed} were indexed"
+            )
 
         axis = retained = groups = 0
         in_group = False
@@ -183,6 +186,7 @@ class Selection:
                 ) from None
         i = self.insert
         self.shape = self.basic_shape[:i] + self.index_shape + self.basic_shape[i:]
+        check_size(self.shape, a.itemsize)
         self.scalar = not self.shape and not ellipsis
         self.deltas = list(_deltas(indices, self.index_shape))
 
@@ -210,7 +214,7 @@ class Selection:
         dest = offsets(result.shape, result._strides, 0)
         for delta in self.deltas:
             for pos in offsets(self.basic_shape, self.basic_steps, self.start + delta):
-                result._data[next(dest)] = a._data[pos]
+                result._storage[next(dest)] = a._storage[pos]
         i = self.insert
         n = len(self.index_shape)
         if i and n:

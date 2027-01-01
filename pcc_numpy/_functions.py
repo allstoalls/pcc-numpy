@@ -40,6 +40,8 @@ from ._ops import (
 from ._selection import where
 from ._stack import vstack
 
+from .lib import add_newdoc as add_newdoc
+
 np = sys.modules[__package__]
 _MISSING = object()
 
@@ -83,6 +85,17 @@ def linspace(
         if np.dtype(dtype).kind in "iu":
             y = np.floor(y)
         y = y.astype(dtype, copy=False)
+    owners = [
+        x
+        for x in (start, stop)
+        if isinstance(x, np.ndarray)
+        and type(x) is not np.ndarray
+        and type(x).__getitem__ is np.ndarray.__getitem__
+    ]
+    if owners:
+        y = max(
+            owners, key=lambda x: getattr(x, "__array_priority__", 0)
+        ).__array_wrap__(y)
     return (y, step) if retstep else y
 
 
@@ -95,9 +108,13 @@ def ediff1d(ary, to_end=None, to_begin=None):
             continue
         x = asarray(value)
         if not np.can_cast(x, a.dtype, casting="same_kind"):
-            raise TypeError("invalid difference endpoint")
+            name = "to_begin" if front else "to_end"
+            raise TypeError(
+                f"dtype of `{name}` must be compatible with input `ary` under the `same_kind` rule"
+            )
         parts.insert(0 if front else len(parts), x.astype(a.dtype).ravel())
-    return concatenate(parts)
+    values = concatenate(parts)
+    return ary.__array_wrap__(values) if isinstance(ary, np.ndarray) else values
 
 
 def interp(x, xp, fp, left=None, right=None, period=None):
@@ -143,7 +160,7 @@ def interp(x, xp, fp, left=None, right=None, period=None):
                 v = ys[a]
             else:
                 v = ys[a] + (ys[b] - ys[a]) * ((t - xs[a]) / (xs[b] - xs[a]))
-        result._data[i] = v
+        result._storage[i] = v
     return result[()]
 
 
@@ -191,7 +208,7 @@ def _signal(a, v, mode, correlation):
         total = 0
         for j in range(max(0, i - m + 1), min(n, i + 1)):
             total += x[j] * kernel[i - j]
-        out._data[i - start] = dt.convert(total, casting=True)
+        out._storage[i - start] = dt.convert(total, casting=True)
     return out
 
 
@@ -213,7 +230,7 @@ def vander(x, N=None, increasing=False):
     for i, value in enumerate(a.tolist()):
         p = 1
         for j in range(n):
-            out._data[i * n + (j if increasing else n - 1 - j)] = p
+            out._storage[i * n + (j if increasing else n - 1 - j)] = p
             p = dt.convert(p * value, casting=True)
     return out
 

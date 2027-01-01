@@ -60,7 +60,7 @@ class errstate:
 
     def __enter__(self):
         if self.active:
-            raise TypeError("errstate cannot be entered twice")
+            raise TypeError("Cannot enter `np.errstate` twice")
         options = self.options.copy()
         callback = options.pop("call", geterrcall())
         self.before = seterr(**options)
@@ -74,7 +74,6 @@ class errstate:
     def __exit__(self, *args):
         seterr(**self.before)
         seterrcall(self.old_call)
-        self.active = False
 
     def __call__(self, func):
         def wrapped(*args, **kwargs):

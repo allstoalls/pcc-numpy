@@ -19,6 +19,8 @@ from ._time import NAT
 
 
 def _missing(value, dt):
+    if dt.kind == "T" and hasattr(dt, "na_object"):
+        return value is dt.na_object
     if dt.kind in "mM":
         return value == NAT
     return dt.kind in "fc" and value != value
@@ -37,9 +39,26 @@ def unique(
     """Find distinct values or slices and optionally describe their source positions."""
     a = asarray(ar)
     key = order_key(a.dtype)
+    if axis is not None:
+        if not hasattr(axis, "__index__"):
+            raise TypeError("integer argument expected")
+        axis = normalize_axis_index(axis, a.ndim)
+        if a.ndim == 1:
+            axis = None
     if axis is None:
         values = list(_values(a))
-        keys = [key(x) for x in values]
+        if a.dtype.kind == "T" and hasattr(a.dtype, "na_object"):
+            if sorted and a.dtype.na_object is None and None in values:
+                raise ValueError("Cannot compare null strings")
+            keys = [
+                (x is a.dtype.na_object, "" if x is a.dtype.na_object else x)
+                for x in values
+            ]
+        elif hasattr(ar, "_mask"):
+            flags = ar.mask.ravel().tolist()
+            keys = [(m, None if m else key(x)) for m, x in zip(flags, values)]
+        else:
+            keys = [key(x) for x in values]
         inverse_shape = a.shape
     else:
         axis = normalize_axis_index(axis, a.ndim)
@@ -57,7 +76,9 @@ def unique(
         if first:
             prev, current = values[first[-1]], values[i]
             if axis is None:
-                if _missing(current, a.dtype):
+                if hasattr(ar, "_mask") and (flags[i] or flags[first[-1]]):
+                    same = flags[i] and flags[first[-1]]
+                elif _missing(current, a.dtype):
                     same = equal_nan and _missing(prev, a.dtype)
                 else:
                     same = current == prev
@@ -71,7 +92,7 @@ def unique(
             counts.append(0)
         counts[-1] += 1
         if return_inverse:
-            inverse._data[i] = len(first) - 1
+            inverse._storage[i] = len(first) - 1
     if (
         not sorted
         and axis is None
@@ -87,6 +108,16 @@ def unique(
         if not distinct.size and distinct.ndim > 1:
             distinct._strides = c_strides(distinct.shape)
         distinct = moveaxis(distinct, 0, axis)
+    if hasattr(ar, "_mask"):
+        from .ma import MaskedArray
+
+        distinct = MaskedArray(distinct, mask=take(ar.mask, indices, axis=axis))
+    elif (
+        isinstance(ar, ndarray)
+        and type(ar) is not ndarray
+        and type(ar).__getitem__ is ndarray.__getitem__
+    ):
+        distinct = ar.__array_wrap__(distinct)
     result = [distinct]
     if return_index:
         result.append(indices)
@@ -158,8 +189,15 @@ def isin(element, test_elements, assume_unique=False, invert=False, *, kind=None
     if integers and kind != "sort":
         # Sparse integer lookup also bounds storage for widely spaced values.
         table = set(_values(b))
+        if kind == "table" and table and b.dtype.kind in "iu":
+            from ._dtype import iinfo
+
+            if max(table) - min(table) > iinfo(b.dtype).max:
+                raise RuntimeError(
+                    "The input range would exceed the maximum value of the integer dtype"
+                )
         for i, value in enumerate(_values(a)):
-            result._data[i] = (value in table) != bool(invert)
+            result._storage[i] = (value in table) != bool(invert)
         return result
     if (
         a.dtype.hasobject
@@ -168,7 +206,7 @@ def isin(element, test_elements, assume_unique=False, invert=False, *, kind=None
     ):
         candidates = list(_values(b))
         for i, value in enumerate(_values(a)):
-            result._data[i] = any(value == y for y in candidates) != bool(invert)
+            result._storage[i] = any(value == y for y in candidates) != bool(invert)
         return result
     dt = result_type(a, b)
     a = a.astype(dt, copy=False)
@@ -176,8 +214,8 @@ def isin(element, test_elements, assume_unique=False, invert=False, *, kind=None
     b.sort()
     locations = asarray(searchsorted(b, a))
     for i, (value, j) in enumerate(zip(_values(a), _values(locations), strict=True)):
-        present = j < b.size and not _missing(value, dt) and b._data[j] == value
-        result._data[i] = present != bool(invert)
+        present = j < b.size and not _missing(value, dt) and b._storage[j] == value
+        result._storage[i] = present != bool(invert)
     return result
 
 

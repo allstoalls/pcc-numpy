@@ -23,8 +23,27 @@ def _adopt(obj, a):
 class matrix(ndarray):
     """A two-dimensional array with matrix product semantics for *."""
 
+    def __array_finalize__(self, obj):
+        if self.ndim < 2:
+            self._strides = (0,) * (2 - self.ndim) + self._strides
+            self._shape = (1,) * (2 - self.ndim) + self.shape
+        elif self.ndim > 2:
+            raise ValueError("matrix must be two-dimensional")
+
+    def diagonal(self, offset=0, axis1=0, axis2=1):
+        return asmatrix(super().diagonal(offset, axis1, axis2))
+
+    @property
+    def real(self):
+        return asmatrix(self.A.real)
+
+    @property
+    def imag(self):
+        return asmatrix(self.A.imag)
+
     def __init__(self, data, dtype=None, copy=True):
         if isinstance(data, str):
+            data = data.strip().removeprefix("[").removesuffix("]")
             data = [
                 [ast.literal_eval(v) for v in row.replace(",", " ").split()]
                 for row in data.split(";")
@@ -42,6 +61,7 @@ class matrix(ndarray):
             x.ndim == 1
             and isinstance(key, tuple)
             and len(key) == 2
+            and not isinstance(key[1], ndarray)
             and hasattr(key[1], "__index__")
             and not isinstance(key[0], int)
         ):
@@ -96,7 +116,9 @@ class matrix(ndarray):
 
     def __mul__(self, other):
         return asmatrix(
-            self.A * other if not asarray(other).ndim else dot(self.A, other)
+            self.A * other
+            if not asarray(other).ndim
+            else dot(self.A, asmatrix(other).A)
         )
 
     def __rmul__(self, other):
@@ -181,13 +203,13 @@ class record(generic):
         if not isinstance(name, str):
             name = self.dtype.names[name]
         dt, offset = self.dtype.fields[name]
-        return dt.scalar(self._owner._data.field(dt, offset)[self._index])
+        return dt.scalar(self._owner._storage.field(dt, offset)[self._index])
 
     def __setitem__(self, name, value):
         if not isinstance(name, str):
             name = self.dtype.names[name]
         dt, offset = self.dtype.fields[name]
-        self._owner._data.field(dt, offset)[self._index] = dt.convert(value)
+        self._owner._storage.field(dt, offset)[self._index] = dt.convert(value)
 
     def __getattr__(self, name):
         if name in self.dtype.names:
@@ -201,7 +223,7 @@ class record(generic):
             object.__setattr__(self, name, value)
 
     def item(self):
-        return self._owner._data[self._index]
+        return self._owner._storage[self._index]
 
     def tolist(self):
         return self.item()

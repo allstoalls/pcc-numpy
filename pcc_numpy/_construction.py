@@ -35,13 +35,13 @@ class Flags:
         if getattr(self._a, "_aligned", True) is False:
             return False
         alignment = self._a.dtype.alignment
-        return not self._a._data.offset % alignment and all(
+        return not self._a._storage.offset % alignment and all(
             not s % alignment for s in self._a.strides
         )
 
     @property
     def writeable(self):
-        return not self._a._data.readonly
+        return not self._a._storage.readonly
 
     @writeable.setter
     def writeable(self, value):
@@ -160,6 +160,10 @@ def repeat(a, repeats, axis=None):
 
 
 def tile(A, reps):
+    if hasattr(A, "_mask"):
+        from .ma import MaskedArray
+
+        return MaskedArray(tile(A.data, reps), mask=tile(A._mask, reps))
     a = asarray(A)
     reps = (reps,) if isinstance(reps, int) else tuple(reps)
     reps = normalize_shape(reps)
@@ -180,7 +184,7 @@ def resize(a, new_shape):
     result = ndarray(normalize_shape(new_shape), a.dtype)
     if a.size:
         for i in range(result.size):
-            result._data[i] = a._data[a._offset + i % a.size * a._strides[0]]
+            result._storage[i] = a._storage[a._offset + i % a.size * a._strides[0]]
     return result
 
 

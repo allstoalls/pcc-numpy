@@ -134,22 +134,40 @@ class Buffer:
         self.pitch = dt.itemsize if pitch is None else pitch
         if raw is None:
             raw = (
-                ["" if dt.kind == "T" else 0] * count
+                ["" if dt.kind == "T" else dt.convert(0)] * count
                 if dt.hasobject
                 else bytearray(count * dt.itemsize)
             )
         self.raw = raw
+        self.components = None
         self.typed = None
-        if dt.isnative and not offset and self.pitch == dt.itemsize:
+        self.path = ()
+        if (
+            not isinstance(raw, list)
+            and dt.isnative
+            and not offset
+            and self.pitch == dt.itemsize
+        ):
             code = {"l": "q", "L": "Q"}.get(dt.char, dt.char)
             if code in "bBhHiIqQfd?":
                 self.typed = memoryview(raw).cast(code)
+            elif code in ("F", "D"):
+                self.components = memoryview(raw).cast("f" if code == "F" else "d")
 
     def __getitem__(self, i):
         if self.typed is not None:
+            # Some interpreters read only the low bit of a '?' memoryview.
+            # NumPy views treat every nonzero byte as true.
+            if self.typed.format == "?":
+                return bool(self.raw[i])
             return self.typed[i]
-        if self.dtype.hasobject:
-            return self.raw[i]
+        if self.components is not None:
+            return complex(self.components[2 * i], self.components[2 * i + 1])
+        if isinstance(self.raw, list):
+            value = self.raw[i]
+            for field in self.path:
+                value = value[field]
+            return value
         return _decode(self.raw, self.offset + i * self.pitch, self.dtype)
 
     def __setitem__(self, i, value):
@@ -157,13 +175,34 @@ class Buffer:
             raise ValueError("assignment destination is read-only")
         if self.typed is not None:
             self.typed[i] = value
-        elif self.dtype.hasobject:
+        elif self.components is not None:
+            self.components[2 * i] = value.real
+            self.components[2 * i + 1] = value.imag
+        elif isinstance(self.raw, list):
+            if self.path:
+                record = self.raw[i]
+                parents = []
+                for field in self.path:
+                    parents.append((record, field))
+                    record = record[field]
+                for record, field in reversed(parents):
+                    value = record[:field] + (value,) + record[field + 1 :]
             self.raw[i] = value
         else:
             _encode(self.raw, self.offset + i * self.pitch, self.dtype, value)
 
     def field(self, dt, offset):
-        return Buffer(dt, 0, self.raw, self.offset + offset, self.pitch, self.readonly)
+        view = Buffer(dt, 0, self.raw, self.offset + offset, self.pitch, self.readonly)
+        if isinstance(self.raw, list) and self.dtype.fields is not None:
+            index = next(
+                i
+                for i, field in enumerate(self.dtype.fields.values())
+                if field == (dt, offset)
+            )
+            view.path = self.path + (index,)
+        return view
 
     def toreadonly(self):
-        return Buffer(self.dtype, 0, self.raw, self.offset, self.pitch, True)
+        view = Buffer(self.dtype, 0, self.raw, self.offset, self.pitch, True)
+        view.path = self.path
+        return view

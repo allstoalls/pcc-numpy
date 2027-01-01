@@ -1,0 +1,224 @@
+"""Mirror the Python runtime tests from the verified NumPy source distribution.
+
+Keep tests importable alongside the reference package. Only import targets
+change. Numeric literals, expected failures, fixtures and assertions are
+preserved. The .py files use a case_ prefix for explicit pytest selection.
+"""
+
+import ast
+import csv
+import hashlib
+import io
+from pathlib import Path
+import re
+
+ROOT = Path(__file__).resolve().parents[1]
+DEST = ROOT / "tests" / "upstream"
+
+# Each group runs entire release test files. Never suppress a failing node.
+GROUPS = {
+    "transforms": """
+        polynomial/chebyshev polynomial/classes polynomial/hermite
+        polynomial/hermite_e polynomial/laguerre polynomial/legendre
+        polynomial/polynomial polynomial/polyutils polynomial/printing
+        polynomial/symbol fft/helper fft/pocketfft lib/_version lib/array_utils
+        lib/ufunclike lib/polynomial _core/array_api_info random/seed_sequence
+        package/matlib
+    """.split(),
+    "arrays": """
+        lib/_iotools lib/arraypad lib/arrayterator lib/mixins lib/packbits
+        lib/shape_base lib/twodim_base lib/type_check lib/utils _core/_exceptions
+        _core/errstate _core/indexerrors _core/item_selection _core/scalar_methods
+        ma/arrayobject matrixlib/numeric matrixlib/multiarray linalg/deprecations
+    """.split(),
+    "numeric": """
+        _core/abc _core/arrayobject _core/finfo _core/function_base _core/getlimits
+        _core/scalarinherit _core/unicode lib/arraysetops lib/histograms
+        matrixlib/interaction matrixlib/regression ma/deprecations
+        package/numpy_version
+    """.split(),
+    "scalars": """
+        _core/nep50_promotions _core/protocols _core/scalar_ctors ma/regression
+        package/_all__ lib/regression typing/runtime
+    """.split(),
+}
+
+
+def selected_tests():
+    for group, names in GROUPS.items():
+        for name in names:
+            area, stem = name.split("/")
+            yield DEST / area / f"case_{stem}.py", group
+
+
+# Paths moved in the Python implementation. These are module substitutions,
+# never per-test rewrites.
+MODULES = {
+    "numpy._core.tests._locales": "tests.upstream._core._locales",
+    "numpy._core.tests._natype": "tests.upstream._core._natype",
+    "numpy._core.tests.test_stringdtype": "tests.upstream._core.case_stringdtype",
+    "numpy.lib.tests.test_io": "tests.upstream.lib.case_io",
+    "numpy.linalg.tests.test_linalg": "tests.upstream.linalg.case_linalg",
+    "numpy._core": "pcc_numpy._core",
+    "numpy._core.numeric": "pcc_numpy",
+    "numpy._core.numerictypes": "pcc_numpy._core",
+    "numpy._core.umath": "pcc_numpy._ops",
+    "numpy._core.multiarray": "pcc_numpy",
+    "numpy._core.fromnumeric": "pcc_numpy",
+    "numpy._core.shape_base": "pcc_numpy",
+    "numpy._core.function_base": "pcc_numpy._functions",
+    "numpy._core.arrayprint": "pcc_numpy._printing",
+    "numpy._core.records": "pcc_numpy.rec",
+    "numpy._core.overrides": "pcc_numpy.core.overrides",
+    "numpy.lib._arraypad_impl": "pcc_numpy._padding",
+    "numpy.lib._function_base_impl": "pcc_numpy._functions",
+    "numpy.lib._index_tricks_impl": "pcc_numpy._index_helpers",
+    "numpy.lib._nanfunctions_impl": "pcc_numpy._reductions",
+    "numpy.lib._npyio_impl": "pcc_numpy._io",
+    "numpy.lib._stride_tricks_impl": "pcc_numpy.lib.stride_tricks",
+    "numpy.linalg._linalg": "pcc_numpy.linalg",
+    "numpy.testing._private.utils": "pcc_numpy.testing",
+}
+
+
+def relocate(data):
+    """Use AST byte spans to leave comments, literals and test bodies intact."""
+    starts = [0]
+    for line in data.splitlines(keepends=True):
+        starts.append(starts[-1] + len(line))
+    edits = []
+    for node in ast.walk(ast.parse(data)):
+        if isinstance(node, ast.ImportFrom) and not node.level and node.module:
+            start = starts[node.lineno - 1] + node.col_offset
+            if not (node.module == "numpy" or node.module.startswith("numpy.")):
+                continue
+            name = node.module.encode()
+            start = data.index(name, start)
+            replacement = MODULES.get(node.module, "pcc_" + node.module)
+            edits.append((start, start + len(name), replacement.encode()))
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if not (alias.name == "numpy" or alias.name.startswith("numpy.")):
+                    continue
+                start = starts[alias.lineno - 1] + alias.col_offset
+                replacement = MODULES.get(alias.name, "pcc_" + alias.name)
+                if not alias.asname:
+                    replacement += (
+                        " as numpy"
+                        if replacement == "pcc_numpy"
+                        else ", pcc_numpy as numpy"
+                    )
+                edits.append((start, start + len(alias.name), replacement.encode()))
+    for start, stop, text in sorted(edits, reverse=True):
+        data = data[:start] + text + data[stop:]
+    return data
+
+
+def candidates(files):
+    for name, data in sorted(files.items()):
+        parts = name.split("/")
+        if "tests" not in parts:
+            continue
+        if not (parts[0] == "tests" or len(parts) > 2 and parts[1] == "tests"):
+            continue
+        if parts[0] in ("f2py", "distutils", "_pyinstaller"):
+            continue
+        if parts[0] == "typing" and name != "typing/tests/test_runtime.py":
+            continue
+        area = "package" if parts[0] == "tests" else parts[0]
+        path = Path(area, *parts[parts.index("tests") + 1 :])
+        if path.suffix == ".py" and path.name != "__init__.py":
+            if path.name.startswith("test"):
+                path = path.with_name("case" + path.name[4:])
+            yield name, path, relocate(data)
+        elif "data" in parts and path.suffix in (
+            ".csv",
+            ".txt",
+            ".npy",
+            ".npz",
+            ".fits",
+            ".gz",
+            ".pkl",
+        ):
+            yield name, path, data
+
+
+def inventory(files, write=False):
+    locations = {}
+    groups = dict(selected_tests())
+    for name, path, data in candidates(files):
+        target = DEST / path
+        if write:
+            target.parent.mkdir(exist_ok=True, parents=True)
+            target.write_bytes(data)
+        if not target.exists() or target.read_bytes() != data:
+            raise ValueError(f"Upstream test or fixture has drifted: {target}")
+        locations[name] = target.relative_to(ROOT).as_posix()
+    missing = set(groups) - {ROOT / t for t in locations.values()}
+    if missing:
+        raise ValueError(f"Unknown test modules: {missing}")
+    table = io.StringIO()
+    rows = csv.writer(table, delimiter="\t", lineterminator="\n")
+    rows.writerow(
+        ["source", "definitions", "target", "source_sha256", "target_sha256", "group"]
+    )
+    for path, data in sorted(files.items()):
+        if (
+            path in locations
+            or "tests" in path.split("/")
+            and re.match(r"test.*\.py$", Path(path).name)
+        ):
+            count = "-"
+            if path.endswith(".py"):
+                count = sum(
+                    isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and n.name.startswith("test")
+                    for n in ast.walk(ast.parse(data))
+                )
+            location = locations.get(path)
+            target = ROOT / location if location else None
+            if not target:
+                group = "excluded"
+            elif target.name.startswith("case_") and target.suffix == ".py":
+                group = groups.get(target, "pending")
+            else:
+                group = "fixture"
+            rows.writerow(
+                [
+                    path,
+                    count,
+                    location or "-",
+                    hashlib.sha256(data).hexdigest(),
+                    hashlib.sha256(target.read_bytes()).hexdigest() if target else "-",
+                    group,
+                ]
+            )
+    return table.getvalue()
+
+
+def main():
+    import argparse
+    import importlib.util
+    import os
+    import sys
+
+    parser = argparse.ArgumentParser(
+        description="Run complete groups of Python tests without NumPy"
+    )
+    parser.add_argument("group", choices=GROUPS)
+    args = parser.parse_args()
+    sys.path.insert(0, str(ROOT))
+    if importlib.util.find_spec("numpy") is not None:
+        parser.error("Use an isolated Python environment without NumPy")
+    os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    import pytest
+
+    files = [str(path) for path, group in selected_tests() if group == args.group]
+    status = pytest.main(["--import-mode=importlib", "--tb=short", "-q", "-ra", *files])
+    if "numpy" in sys.modules:
+        raise RuntimeError("unexpected NumPy import")
+    return status
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

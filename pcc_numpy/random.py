@@ -117,7 +117,7 @@ def _sample(draw, size, dtype):
         return draw()
     result = ndarray(normalize_shape(size), dtype)
     for i in range(result.size):
-        result._data[i] = result.dtype.convert(draw())
+        result._storage[i] = result.dtype.convert(draw())
     return result
 
 
@@ -392,17 +392,27 @@ def default_rng(seed=None):
 
 
 class RandomState(Generator):
-    """Legacy MT19937 uniform stream for scalar integer seeds."""
+    """Legacy MT19937 stream for single words or sequences of 32-bit words."""
 
     def __init__(self, seed=None):
         self.seed(seed)
 
     def seed(self, seed=None):
-        seed = (
-            int.from_bytes(os.urandom(4), "little")
-            if seed is None
-            else operator.index(seed)
-        )
+        words = None
+        if seed is None:
+            seed = int.from_bytes(os.urandom(4), "little")
+        elif isinstance(seed, (tuple, list, ndarray)) and getattr(seed, "ndim", 1):
+            arr = asarray(seed)
+            if arr.ndim != 1 or not arr.size:
+                raise ValueError("seed must be a nonempty vector")
+            if arr.dtype.kind not in "iub":
+                raise TypeError("seed must contain integers")
+            words = arr.tolist()
+            if any(not 0 <= x <= _MASK32 for x in words):
+                raise ValueError("seed words must fit in uint32")
+            seed = 19650218
+        else:
+            seed = operator.index(seed)
         if not 0 <= seed <= _MASK32:
             raise ValueError("seed must be a 32-bit unsigned integer")
         self._gauss = None
@@ -410,6 +420,22 @@ class RandomState(Generator):
         for i in range(1, 624):
             last = self._mt[-1]
             self._mt.append((1812433253 * (last ^ (last >> 30)) + i) & _MASK32)
+        if words is not None:
+            # MT19937 init_by_array, with modulo 2**32 updates in each pass.
+            i = 1
+            for factor, count in ((1664525, max(len(words), 624)), (1566083941, 623)):
+                for k in range(count):
+                    prev = self._mt[i - 1]
+                    j = k % len(words)
+                    delta = words[j] + j if factor == 1664525 else -i
+                    self._mt[i] = (
+                        (self._mt[i] ^ ((prev ^ (prev >> 30)) * factor)) + delta
+                    ) & _MASK32
+                    i += 1
+                    if i == 624:
+                        self._mt[0] = self._mt[-1]
+                        i = 1
+            self._mt[0] = 1 << 31
         self._pos = 624
         self.bit_generator = self
 
@@ -441,7 +467,28 @@ class RandomState(Generator):
         return self.normal(size=shape or None)
 
     def randint(self, low, high=None, size=None, dtype=int):
-        return self.integers(low, high, size, dtype)
+        if high is None:
+            low, high = 0, low
+        low, high = operator.index(low), operator.index(high)
+        dt = descriptor(dtype)
+        if dt.kind not in "iub":
+            raise TypeError("expected integer dtype")
+        if high <= low:
+            raise ValueError("low must be less than high")
+        dt.convert(low)
+        dt.convert(high - 1)
+        bound = high - low - 1
+        mask = (1 << bound.bit_length()) - 1
+
+        def draw():
+            if not bound:
+                return low
+            while True:
+                value = (self._raw() if bound > _MASK32 else self._u32()) & mask
+                if value <= bound:
+                    return low + value
+
+        return _sample(draw, size, dt) if size is not None else dt.scalar(draw())
 
     random_sample = Generator.random
     _next_uint64 = _raw

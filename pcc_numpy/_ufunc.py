@@ -30,7 +30,7 @@ def output_tuple(out, n):
         if target is not None:
             if not isinstance(target, ndarray):
                 raise TypeError("out must contain arrays")
-            if target._data.readonly:
+            if target._storage.readonly:
                 raise ValueError("output is read-only")
     return out
 
@@ -47,7 +47,7 @@ def finish(result, out=None, mask=None):
         writes = offsets(out.shape, out._strides, out._offset)
         for use, i, j in zip(mask, reads, writes, strict=True):
             if use:
-                out._data[j] = out.dtype.convert(result._data[i], casting=True)
+                out._storage[j] = out.dtype.convert(result._storage[i], casting=True)
     return out
 
 
@@ -85,10 +85,10 @@ def _matrix(name, a, b, dt):
                 v = q + j * db
                 total = 0
                 for _ in range(depth):
-                    x = dt.convert(a._data[u], casting=True)
+                    x = dt.convert(a._storage[u], casting=True)
                     if name in ("vecdot", "vecmat") and dt.kind == "c":
                         x = x.conjugate()
-                    product = x * dt.convert(b._data[v], casting=True)
+                    product = x * dt.convert(b._storage[v], casting=True)
                     if dt.kind == "c" and dt.itemsize == 8:
                         product = dt.convert(product, casting=True)
                         total = dt.convert(total + product, casting=True)
@@ -96,7 +96,7 @@ def _matrix(name, a, b, dt):
                         total += product
                     u += a._strides[-1]
                     v += step
-                result._data[k] = dt.convert(total, casting=True)
+                result._storage[k] = dt.convert(total, casting=True)
                 k += 1
     return result
 
@@ -117,6 +117,16 @@ def _inputs(name, args, arrays, dt, casting):
         if name == "ldexp" and index == 1 or name in LOGICAL and casting == "same_kind":
             continue
         if type(value) in (int, float, complex, bool):
+            if (
+                type(value) is int
+                and dt.kind in "fc"
+                and casting in ("same_kind", "unsafe")
+            ):
+                # A weak Python integer enters complex loops through the
+                # Python complex conversion, including clongdouble loops.
+                if dt.kind == "c":
+                    complex(value)
+                continue
             if type(value) is int and dt.kind in "iu":
                 # A weak integer fits the destination by value, even for unsigned loops.
                 if name not in COMPARISONS:
@@ -135,7 +145,12 @@ def _cast(x, source, dt, name, index):
         name in COMPARISONS and source.kind in "iu" and dt.kind in "iu"
     ):
         return x
-    return dt.convert(x, casting=True)
+    try:
+        return dt.convert(x, casting=True)
+    except OverflowError:
+        if dt.char != "g" or not isinstance(x, int):
+            raise
+        return float("-inf") if x < 0 else float("inf")
 
 
 def _run(f, values, dt, flags):
@@ -194,7 +209,18 @@ def _override(f, method, operands, kwargs):
 class ufunc:
     """A scalar operation with dtype selection and a strided array interface."""
 
-    __slots__ = ("identity", "nargs", "nin", "nout", "signature", "__dict__")
+    @property
+    def identity(self):
+        """Value used to start a reduction when no initial value is given.
+
+        For addition the identity is zero and for multiplication it is one.
+        Reducing an empty array with these functions returns their identity.
+        Operations such as minimum have no identity and require an explicit
+        initial value for an empty input.
+        """
+        return self._identity
+
+    __slots__ = ("_identity", "nargs", "nin", "nout", "signature", "__dict__")
 
     def __init__(
         self, name, nin, identity=None, nout=1, function=None, reorderable=False
@@ -203,7 +229,7 @@ class ufunc:
         self.nin = nin
         self.nout = nout
         self.nargs = nin + nout
-        self.identity = identity
+        self._identity = identity
         self.signature = _SIGNATURES.get(name)
         self._function = function
         self._reorderable = reorderable or identity is not None
@@ -315,7 +341,21 @@ class ufunc:
             if dtype is not None:
                 raise TypeError("cannot specify dtype and signature together")
             dtype = signature[-1]
-        arrays, common = _operands(args)
+        if (
+            name in ("add", "subtract")
+            and any(isinstance(v, (ndarray,)) or hasattr(v, "dtype") for v in args)
+            and any(
+                getattr(getattr(v, "dtype", None), "kind", None) == "M" for v in args
+            )
+        ):
+            arrays = tuple(asarray(v) for v in args)
+            kinds = "".join(x.dtype.kind for x in arrays)
+            if kinds in ("Mi", "Mu") or name == "add" and kinds in ("iM", "uM"):
+                common = arrays[kinds.index("M")].dtype
+            else:
+                arrays, common = _operands(args)
+        else:
+            arrays, common = _operands(args)
         if self._function is not None:
             dt = descriptor(object)
             types = (dt,) * self.nout
@@ -349,7 +389,7 @@ class ufunc:
                 raise TypeError("where array must be boolean")
             shape = broadcast_shape(shape, w.shape)
             ws = broadcast_strides(w.shape, w._strides, shape)
-            mask = [bool(w._data[j]) for j in offsets(shape, ws, w._offset)]
+            mask = [bool(w._storage[j]) for j in offsets(shape, ws, w._offset)]
         for o in outputs:
             if o is not None and o.shape != shape:
                 raise ValueError("output shape cannot be broadcast")
@@ -365,15 +405,35 @@ class ufunc:
             for a, strides in zip(arrays, layouts, strict=True)
         ]
         flags = set()
+        scalar_integer = (
+            dt.kind in "iu"
+            and not shape
+            and not any(isinstance(arg, ndarray) for arg in args)
+            and name in ("add", "subtract", "multiply")
+        )
+        if dt.kind in "fc":
+            for arg in args:
+                if type(arg) not in (int, float, complex):
+                    continue
+                try:
+                    converted = dt.convert(arg, casting=True)
+                except OverflowError:
+                    if dt.char != "g":
+                        raise
+                    converted = float("-inf") if arg < 0 else float("inf")
+                if abs(converted) == float("inf") and abs(arg) != float("inf"):
+                    flags.add("over")
         for k, dest in enumerate(offsets(shape, temps[0]._strides, 0)):
             positions = [next(st) for st in streams]
             if mask is not None and not mask[k]:
                 continue
             values = [
-                _cast(a._data[positions[i]], a.dtype, dt, name, i)
+                _cast(a._storage[positions[i]], a.dtype, dt, name, i)
                 for i, a in enumerate(arrays)
             ]
             value = _run(self, values, dt, flags)
+            if scalar_integer and dt.convert(value, casting=True) != value:
+                flags.add("over")
             if dt.kind in "fc" and name in (
                 "add",
                 "subtract",
@@ -400,9 +460,35 @@ class ufunc:
                         flags.add("under")
             parts = (value,) if self.nout == 1 else value
             for t, v in zip(temps, parts, strict=True):
-                t._data[dest] = _store(v, t.dtype, flags)
+                t._storage[dest] = _store(v, t.dtype, flags)
         report(flags, name)
-        values = tuple(finish(t, o, mask) for t, o in zip(temps, outputs, strict=True))
+        from ._array import ndarray
+
+        candidates = [
+            a for a in args if isinstance(a, ndarray) and type(a) is not ndarray
+        ]
+        owner = (
+            max(
+                candidates,
+                key=lambda x: getattr(x, "__array_priority__", 0),
+                default=None,
+            )
+            if subok
+            else None
+        )
+
+        def wrap(t, o, i):
+            if o is not None or owner is None:
+                return finish(t, o, mask)
+            if hasattr(owner, "__array_wrap__"):
+                return owner.__array_wrap__(t, (self, args, i), not t.ndim)
+            if type(owner).__getitem__ is ndarray.__getitem__:
+                return t.view(type(owner))
+            return finish(t, o, mask)
+
+        values = tuple(
+            wrap(t, o, i) for i, (t, o) in enumerate(zip(temps, outputs, strict=True))
+        )
         return values[0] if self.nout == 1 else values
 
     def reduce(
@@ -454,11 +540,15 @@ class ufunc:
     def at(self, a, indices, b=_MISSING):
         from ._array import asarray, ndarray
 
+        args = (a, indices) if b is _MISSING else (a, indices, b)
+        overridden = _override(self, "at", args, {})
+        if overridden is not _MISSING:
+            return overridden
         if self.signature or self.nout != 1 or self.nin not in (1, 2):
             raise ValueError("unsupported ufunc for at")
         if not isinstance(a, ndarray) or (self.nin == 1) != (b is _MISSING):
             raise TypeError("invalid arguments to at")
-        if a._data.readonly:
+        if a._storage.readonly:
             raise ValueError("assignment destination is read-only")
         from ._advanced import indexed_positions
 
@@ -470,7 +560,7 @@ class ufunc:
         for i, index in enumerate(targets):
             x = a._scalar(index)
             v = self(x) if self.nin == 1 else self(x, values[i])
-            a._data[index] = a.dtype.convert(v, casting=True)
+            a._storage[index] = a.dtype.convert(v, casting=True)
 
 
 def frompyfunc(func, nin, nout, *, identity=None):

@@ -40,7 +40,7 @@ import warnings
 from .. import asarray, conjugate, take, roll, integer, ndarray, dtype, can_cast
 from .._axes import normalize_axis_index
 from .._elementary import sincos, pi, sqrt
-from .._indexing import ndindex
+from .._layout import offsets
 
 integer_types = (int, integer)
 _SWAP_DIRECTION_MAP = {
@@ -52,8 +52,10 @@ _SWAP_DIRECTION_MAP = {
 
 
 def _phase(k, n):
-    sn, cs = sincos(2 * pi * (k % n) / n)
-    return complex(cs, sn)
+    # Reduce to the nearest quadrant before rounding the angle.
+    quadrant = (8 * k + n) // (2 * n)
+    sn, cs = sincos((4 * k - quadrant * n) * (pi / 2) / n)
+    return (1, 1j, -1, -1j)[quadrant % 4] * complex(cs, sn)
 
 
 def _transform(x, sign, cache):
@@ -81,6 +83,12 @@ def _transform(x, sign, cache):
         cache[n, sign] = [_phase(sign * k, n) for k in range(n)]
     roots = cache[n, sign]
     parts = [_transform(x[j::p], sign, cache) for j in range(p)]
+    if p == 2:
+        even, odd = parts
+        twiddled = [v * roots[k] for k, v in enumerate(odd)]
+        return [v + w for v, w in zip(even, twiddled)] + [
+            v - w for v, w in zip(even, twiddled)
+        ]
     return [
         sum(part[k % m] * roots[j * k % n] for j, part in enumerate(parts))
         for k in range(n)
@@ -90,7 +98,7 @@ def _transform(x, sign, cache):
 def _raw_fft(a, n, axis, is_real, is_forward, norm, out=None):
     n = operator.index(n)
     if n <= 0:
-        raise ValueError("transform length must be positive")
+        raise ValueError(f"Invalid number of FFT data points ({n}) specified.")
     axis = normalize_axis_index(axis, a.ndim)
     if norm not in (None, "backward", "forward", "ortho"):
         raise ValueError("invalid normalization")
@@ -104,10 +112,12 @@ def _raw_fft(a, n, axis, is_real, is_forward, norm, out=None):
     )
     shape = a.shape[:axis] + (size,) + a.shape[axis + 1 :]
     if out is not None:
+        if not isinstance(out, ndarray):
+            raise TypeError("return arrays must be of ArrayType")
         if out.shape != shape:
-            raise ValueError("wrong output shape")
+            raise ValueError("output array has wrong shape")
         if not can_cast(dt, out.dtype, "same_kind"):
-            raise TypeError("incompatible FFT output dtype")
+            raise TypeError("Cannot cast FFT output to the requested dtype")
     result = ndarray(shape, dt)
     factor = (
         1 / sqrt(n)
@@ -117,15 +127,31 @@ def _raw_fft(a, n, axis, is_real, is_forward, norm, out=None):
         else 1
     )
     cache = {}
-    for ij in ndindex(shape[:axis] + shape[axis + 1 :]):
-        key = ij[:axis] + (slice(None),) + ij[axis:]
-        count = half if is_real and not is_forward else n
-        data = [complex(v) for v in a[key].tolist()[:count]]
-        data.extend([0j] * (count - len(data)))
-        if count != n:
+    batch = shape[:axis] + shape[axis + 1 :]
+
+    def starts(x):
+        return offsets(batch, x._strides[:axis] + x._strides[axis + 1 :], x._offset)
+
+    count = half if is_real and not is_forward else n
+    used = min(count, a.shape[axis])
+    source, dest = a._storage, result._storage
+    step, stride = a._strides[axis], result._strides[axis]
+    for start, target in zip(starts(a), starts(result), strict=True):
+        data = [complex(source[start + i * step]) for i in range(used)]
+        data.extend([0j] * (count - used))
+        if is_real and not is_forward:
+            data[0] = complex(data[0].real)
+            if n % 2 == 0:
+                data[-1] = complex(data[-1].real)
             data.extend(data[k].conjugate() for k in range(n - count, 0, -1))
+        if abs(data[0]) < float("inf") and data.count(data[0]) == n:
+            # The transform of a constant signal has only a DC component.
+            first = data[0].real if dt.kind == "f" else data[0]
+            dest[target] = first * (n * factor)
+            continue
         y = _transform(data, -1 if is_forward else 1, cache)
-        result[key] = [(v.real if dt.kind == "f" else v) * factor for v in y[:size]]
+        for j in range(size):
+            dest[target + j * stride] = (y[j].real if dt.kind == "f" else y[j]) * factor
     if out is None:
         return result
     out[...] = result

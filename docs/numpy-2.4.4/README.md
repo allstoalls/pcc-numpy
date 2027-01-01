@@ -6,11 +6,13 @@ The PyPI archive contains 8,247 regular files. [files.tsv](files.tsv) covers all
 
 ## Python reuse
 
-[reuse.tsv](reuse.tsv) records 14 identical modules, 16 modules with namespace changes and 518 definitions from 42 more files. Of these definitions, 203 have the same body after removing docstrings and outer decorators. The other 315 have local adaptations.
+[reuse.tsv](reuse.tsv) records 14 identical modules, 17 modules with namespace changes and 526 definitions from 43 more files. Of these definitions, 209 have the same body after removing docstrings and outer decorators. The other 317 have local adaptations.
 
-[python.tsv](python.tsv) lists dependencies and remaining top-level definitions. 59 Python modules still need their dependencies or package wiring. Selected files can also contain pending definitions.
+[python.tsv](python.tsv) lists dependencies and remaining top-level definitions. 58 Python modules still need their dependencies or package wiring. Selected files can also contain pending definitions.
 
 [api.tsv](api.tsv) lists 2,189 names across 59 scopes. 497 of 497 top-level names resolve locally. 1,692 of 1,692 submodule and class entries match by category. Presence alone says nothing about signature, dtype, numerical accuracy or speed.
+
+[tests.tsv](tests.tsv) pairs the upstream Python tests and data with import-relocated copies, checksums and [test groups](../upstream-tests.md).
 
 ## Pure Python rewrite checklist
 

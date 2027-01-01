@@ -12,6 +12,10 @@ from ._shape import atleast_1d, atleast_2d, atleast_3d, newaxis
 # numpy/_core/shape_base.py
 def vstack(tup, *, dtype=None, casting="same_kind"):
     """Stack arrays in sequence vertically (row wise)."""
+    if not hasattr(tup, "__getitem__"):
+        raise TypeError(
+            "arrays to stack must be passed as a sequence type such as list or tuple"
+        )
     arrs = atleast_2d(*tup)
     if not isinstance(arrs, tuple):
         arrs = (arrs,)
@@ -20,6 +24,10 @@ def vstack(tup, *, dtype=None, casting="same_kind"):
 
 def hstack(tup, *, dtype=None, casting="same_kind"):
     """Stack arrays in sequence horizontally (column wise)."""
+    if not hasattr(tup, "__getitem__"):
+        raise TypeError(
+            "arrays to stack must be passed as a sequence type such as list or tuple"
+        )
     arrs = atleast_1d(*tup)
     if not isinstance(arrs, tuple):
         arrs = (arrs,)
@@ -32,6 +40,11 @@ def hstack(tup, *, dtype=None, casting="same_kind"):
 
 def stack(arrays, axis=0, out=None, *, dtype=None, casting="same_kind"):
     """Join a sequence of arrays along a new axis."""
+    from ._classes import matrix
+
+    arrays = tuple(arrays)
+    if any(isinstance(x, matrix) for x in arrays):
+        raise ValueError("shape too large to be a matrix")
     arrays = [asarray(arr) for arr in arrays]
     if not arrays:
         raise ValueError("need at least one array to stack")
@@ -53,6 +66,10 @@ def stack(arrays, axis=0, out=None, *, dtype=None, casting="same_kind"):
 # numpy/lib/_shape_base_impl.py
 def column_stack(tup):
     """Stack 1-D arrays as columns into a 2-D array."""
+    if not hasattr(tup, "__getitem__"):
+        raise TypeError(
+            "arrays to stack must be passed as a sequence type such as list or tuple"
+        )
     arrays = []
     for v in tup:
         arr = asarray(v)
@@ -64,6 +81,10 @@ def column_stack(tup):
 
 def dstack(tup):
     """Stack arrays in sequence depth wise (along third axis)."""
+    if not hasattr(tup, "__getitem__"):
+        raise TypeError(
+            "arrays to stack must be passed as a sequence type such as list or tuple"
+        )
     arrs = atleast_3d(*tup)
     if not isinstance(arrs, tuple):
         arrs = (arrs,)

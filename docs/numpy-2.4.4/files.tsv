@@ -1080,7 +1080,7 @@ _pytesttester.py	reference-test	package	6328
 _pytesttester.pyi	type-contract	package	503
 _typing/__init__.py	python-port	typing	5466
 _typing/_add_docstring.py	python-port	typing	3999
-_typing/_array_like.py	python-port	typing	4188
+_typing/_array_like.py	selected	typing	4188
 _typing/_char_codes.py	copied	typing	8764
 _typing/_dtype_like.py	python-port	typing	3864
 _typing/_extended_precision.py	python-port	typing	434
@@ -1611,7 +1611,7 @@ ma/tests/test_mrecords.py	reference-test	ma	19837
 ma/tests/test_old_ma.py	reference-test	ma	33075
 ma/tests/test_regression.py	reference-test	ma	2719
 ma/tests/test_subclassing.py	reference-test	ma	16970
-ma/testutils.py	reference-test	ma	10213
+ma/testutils.py	relocated	ma	10213
 ma/testutils.pyi	type-contract	ma	2290
 matlib.py	selected	matrix	10638
 matlib.pyi	type-contract	package	9731

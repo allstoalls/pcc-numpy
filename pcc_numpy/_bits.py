@@ -9,6 +9,8 @@ from ._sorting import _rows
 
 def _bits(a, axis, bitorder, count, pack):
     a = asarray(a)
+    if not isinstance(bitorder, str):
+        raise TypeError("bitorder must be a string")
     if bitorder not in ("big", "little"):
         raise ValueError("bitorder must be 'big' or 'little'")
     if axis is None or not a.ndim:
@@ -30,15 +32,40 @@ def _bits(a, axis, bitorder, count, pack):
             if length < 0:
                 raise ValueError("cannot trim more bits than the array contains")
     result = ndarray(a.shape[:axis] + (length,) + a.shape[axis + 1 :], "u1")
+    if (
+        pack
+        and a.dtype.kind == "b"
+        and a.flags.c_contiguous
+        and axis == a.ndim - 1
+        and n
+        and a._storage.pitch == 1
+    ):
+        # Fold eight adjacent bool bytes into the high byte of their product.
+        source = a._storage.raw
+        start = a._storage.offset + a._offset
+        factor = 0x8040201008040201 if bitorder == "big" else 0x0102040810204080
+        for j in range(a.size // n):
+            row = start + j * n
+            for k in range(length):
+                pos = row + 8 * k
+                word = int.from_bytes(source[pos : min(row + n, pos + 8)], "little")
+                # Views of byte arrays may contain true values other than 1.
+                word |= word >> 4
+                word |= word >> 2
+                word |= word >> 1
+                result._storage.raw[j * length + k] = (
+                    (word & 0x0101010101010101) * factor >> 56
+                ) & 255
+        return result
     for src, dest in zip(_rows(a, axis), _rows(result, axis), strict=True):
         for i in range(n if pack else min(length, 8 * n)):
             byte, bit = divmod(i, 8)
             shift = bit if bitorder == "little" else 7 - bit
             if pack:
-                if a._data[src[i]]:
-                    result._data[dest[byte]] |= 1 << shift
+                if a._storage[src[i]]:
+                    result._storage[dest[byte]] |= 1 << shift
             else:
-                result._data[dest[i]] = (a._data[src[byte]] >> shift) & 1
+                result._storage[dest[i]] = (a._storage[src[byte]] >> shift) & 1
     return result
 
 

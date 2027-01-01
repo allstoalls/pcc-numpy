@@ -50,12 +50,14 @@ def as_ctypes_type(dtype):
 
 def as_ctypes(obj):
     a = asarray(obj)
-    if not a.flags.c_contiguous or a._data.readonly:
+    if not a.flags.c_contiguous or a._storage.readonly:
         raise TypeError("expected writable C-order storage")
     t = as_ctypes_type(a.dtype)
     for d in a.shape[::-1]:
         t = t * d
-    out = t.from_buffer(a._data.raw, a._data.offset + a._offset * a._data.pitch)
+    out = t.from_buffer(
+        a._storage.raw, a._storage.offset + a._offset * a._storage.pitch
+    )
     out._array_owner = a
     return out
 
@@ -132,7 +134,7 @@ class _ArrayCTypes:
             return 0
         if a.dtype.hasobject:
             raise TypeError("object arrays have no C pointer table")
-        buf = a._data.raw
+        buf = a._storage.raw
         if memoryview(buf).readonly:
 
             class PyBuffer(ctypes.Structure):
@@ -160,7 +162,7 @@ class _ArrayCTypes:
                 ctypes.pythonapi.PyBuffer_Release(ctypes.byref(info))
         else:
             start = ctypes.addressof(ctypes.c_char.from_buffer(buf))
-        return start + a._data.offset + a._offset * a._data.pitch
+        return start + a._storage.offset + a._offset * a._storage.pitch
 
     def data_as(self, obj):
         p = ctypes.cast(self.data, obj)

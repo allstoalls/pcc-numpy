@@ -183,6 +183,12 @@ def descr_to_dtype(descr):
 def drop_metadata(dtype, /):
     from .._dtype import dtype as descriptor
 
+    if dtype.metadata is None:
+        children = [t for t, _ in (dtype.fields or {}).values()]
+        if dtype.subdtype:
+            children.append(dtype.base)
+        if all(drop_metadata(t) is t for t in children):
+            return dtype
     if dtype.fields:
         return descriptor(
             dict(

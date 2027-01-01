@@ -14,7 +14,7 @@ def byte_bounds(a):
 
     a = asarray(a)
     low, high = _bounds(a)
-    start = a.ctypes.data - a._data.offset - a._offset * a._data.pitch
+    start = a.ctypes.data - a._storage.offset - a._offset * a._storage.pitch
     return (start + low, start + high) if a.size else (0, 0)
 
 

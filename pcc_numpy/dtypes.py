@@ -123,7 +123,19 @@ class TimeDelta64DType(dtype):
     type = _TYPES[_code][3]
 
 
+_NO_NA = object()
+
+
 class StringDType(dtype):
+    def __new__(cls, spec=None, *, na_object=_NO_NA, coerce=True, **kw):
+        return object.__new__(cls)
+
+    def __init__(self, spec=None, *, na_object=_NO_NA, coerce=True, **kw):
+        super().__init__(spec, **kw)
+        if na_object is not _NO_NA:
+            self.na_object = na_object
+        self.coerce = coerce
+
     _code = "T"
     type = _TYPES[_code][3]
 

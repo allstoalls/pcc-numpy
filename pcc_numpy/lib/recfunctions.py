@@ -34,7 +34,7 @@ def structured_to_unstructured(arr, dtype=None, copy=False, casting="unsafe"):
         if not np.can_cast(x.dtype, dt, casting):
             raise TypeError("incompatible fields")
     if not copy and all(x.dtype == dt and x.ndim == a.ndim for x in fields):
-        starts = [x._data.offset for x in fields]
+        starts = [x._storage.offset for x in fields]
         step = starts[1] - starts[0] if len(starts) > 1 else dt.itemsize
         if (
             step % dt.itemsize == 0
@@ -46,11 +46,11 @@ def structured_to_unstructured(arr, dtype=None, copy=False, casting="unsafe"):
             view = a._view(
                 a.shape + (len(fields),),
                 tuple(s // dt.itemsize for s in a.strides) + (step // dt.itemsize,),
-                a._offset * a._data.pitch // dt.itemsize,
+                a._offset * a._storage.pitch // dt.itemsize,
             )
             view._dtype = dt
-            view._data = Buffer(
-                dt, 0, a._data.raw, starts[0], readonly=a._data.readonly
+            view._storage = Buffer(
+                dt, 0, a._storage.raw, starts[0], readonly=a._storage.readonly
             )
             return view
     return np.concatenate(
@@ -170,7 +170,9 @@ def append_fields(
         names, data = [names], [data]
     if not isinstance(dtypes, (list, tuple)):
         dtypes = [dtypes] * len(names)
-    cols = [(k, base[k]) for k in base.dtype.names]
+    cols = (
+        [(k, base[k]) for k in base.dtype.names] if base.dtype.names else [("f0", base)]
+    )
     cols.extend(
         (k, np.asanyarray(v, dtype=dt))
         for k, v, dt in zip(names, data, dtypes, strict=True)

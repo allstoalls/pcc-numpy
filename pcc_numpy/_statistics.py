@@ -129,7 +129,7 @@ def _quantile(a, q, axis, out, method, keepdims, weights, scale, ignore):
                 value = np._time.NAT if dt.kind in "mM" else np.nan
             else:
                 value = _at_quantile(row, level, method, row_weights)
-            result._data[i + j * stride] = dt.convert(value, casting=True)
+            result._storage[i + j * stride] = dt.convert(value, casting=True)
     return finish(result, out)
 
 
@@ -209,7 +209,7 @@ def bincount(x, /, weights=None, minlength=0):
             raise ValueError("weights must match the data")
     result = ndarray(n, float if weights is not None and a.size else int)
     for i, x in enumerate(a.tolist()):
-        result._data[x] += 1 if weights is None else weights.item(i)
+        result._storage[x] += 1 if weights is None else weights.item(i)
     return result
 
 
@@ -220,11 +220,13 @@ def _ptp(x):
 def histogram_bin_edges(a, bins=10, range=None, weights=None):
     a = asarray(a)
     if weights is not None and asarray(weights).shape != a.shape:
-        raise ValueError("weights must match data")
+        raise ValueError("weights should have the same shape as a")
     a = a.ravel()
     if not isinstance(bins, str) and np.ndim(bins):
         edges = asarray(bins)
-        if edges.ndim != 1 or np.any(edges[1:] < edges[:-1]):
+        if edges.ndim != 1:
+            raise ValueError("`bins` must be 1d, when an array")
+        if np.any(edges[1:] < edges[:-1]):
             raise ValueError("bin edges must increase monotonically")
         return edges
     low, high = _get_outer_edges(a, range)
@@ -242,11 +244,12 @@ def histogram_bin_edges(a, bins=10, range=None, weights=None):
         n = operator.index(bins)
         if n <= 0:
             raise ValueError("bins must be positive")
-    edges = np.linspace(
-        low, high, n + 1, dtype=a.dtype if a.dtype.kind == "f" else float
-    )
+    edge_type = np.result_type(low, high, a)
+    if edge_type.kind in "biu":
+        edge_type = float
+    edges = np.linspace(low, high, n + 1, dtype=edge_type)
     if np.any(edges[1:] <= edges[:-1]):
-        raise ValueError("too many bins for the data range")
+        raise ValueError("Too many bins for data range")
     return edges
 
 
@@ -267,6 +270,15 @@ def _bin(edges, x):
 
 def histogram(a, bins=10, range=None, density=None, weights=None):
     a = asarray(a)
+    if a.dtype.kind == "b":
+        import warnings
+
+        warnings.warn(
+            "Converting input from bool to uint8 for compatibility.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        a = a.astype("u1")
     edges = histogram_bin_edges(a, bins, range, weights)
     values = edges.tolist()
     w = asarray(weights).ravel() if weights is not None else None
@@ -274,8 +286,8 @@ def histogram(a, bins=10, range=None, density=None, weights=None):
     for i, x in enumerate(a.ravel().tolist()):
         k = _bin(values, x)
         if k >= 0:
-            counts._data[k] = counts.dtype.convert(
-                counts._data[k] + (1 if w is None else w.item(i)), casting=True
+            counts._storage[k] = counts.dtype.convert(
+                counts._storage[k] + (1 if w is None else w.item(i)), casting=True
             )
     if density:
         counts = counts / np.diff(edges).astype(float) / counts.sum()
@@ -295,6 +307,8 @@ def histogramdd(sample, bins=10, range=None, density=None, weights=None):
         range = [None] * d
     if len(bins) != d or len(range) != d:
         raise ValueError("expected one bin definition per dimension")
+    if any(isinstance(b, float) and b < 1 for b in bins):
+        raise ValueError("bins must be positive integers")
     edges = [histogram_bin_edges(a[:, i], bins[i], range[i]) for i in _range(d)]
     edges_list = [x.tolist() for x in edges]
     shape = tuple(x.size - 1 for x in edges)
@@ -312,7 +326,7 @@ def histogramdd(sample, bins=10, range=None, density=None, weights=None):
                 break
             k += step * pos
         else:
-            result._data[k] += 1 if weights is None else weights.item(i)
+            result._storage[k] += 1 if weights is None else weights.item(i)
     if density:
         total = result.sum()
         for i, e in enumerate(edges):
@@ -321,10 +335,31 @@ def histogramdd(sample, bins=10, range=None, density=None, weights=None):
     return result, edges
 
 
+def _histogram2d_dispatcher(x, y, bins=None, range=None, density=None, weights=None):
+    yield x
+    yield y
+
+    # This terrible logic is adapted from the checks in histogram2d
+    try:
+        N = len(bins)
+    except TypeError:
+        N = 1
+    if N == 2:
+        yield from bins  # bins=[x, y]
+    else:
+        yield bins
+
+    yield weights
+
+
 def histogram2d(x, y, bins=10, range=None, density=None, weights=None):
     if len(x) != len(y):
-        raise ValueError("x and y must have equal length")
+        raise ValueError("x and y must have the same length.")
     if not np.isscalar(bins) and len(bins) != 2:
+        if len(bins) == 1:
+            raise ValueError(
+                "The dimension of bins must be equal to the dimension of the sample x."
+            )
         bins = [bins, bins]
     counts, edges = histogramdd([x, y], bins, range, density, weights)
     return counts, *edges

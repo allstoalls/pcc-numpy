@@ -166,11 +166,18 @@ def _read_text(
     if names:
         names = [names[k] for k in columns]
     dt = descriptor(dtype) if dtype is not None else None
+    nested = None
     if dt is not None and dt.names:
-        if len(dt.names) != len(columns):
-            raise ValueError("column count does not match fields")
         names = names or list(dt.names)
         dtypes = [dt.fields[k][0] for k in dt.names]
+        if any(t.names or t.subdtype for t in dtypes):
+            from .lib._iotools import flatten_dtype
+
+            nested = dt
+            dtypes = flatten_dtype(dt, flatten_base=True)
+            names = None
+        if len(dtypes) != len(columns):
+            raise ValueError("column count does not match fields")
     else:
         dtypes = [dt] * len(columns)
 
@@ -197,9 +204,21 @@ def _read_text(
             dtypes[j] = _guess(
                 [row[j] for i, row in enumerate(selected) if not masks[-1][i]]
             )
-    if not names and len(set(dtypes)) > 1:
+    if nested is not None:
+        dt = nested
+    elif not names and len(set(dtypes)) > 1:
         names = [defaultfmt % i for i in range(len(columns))]
-    if names:
+    if nested is not None:
+
+        def record(t, cells):
+            if t.names:
+                return tuple(record(t[name], cells) for name in t.names)
+            if t.subdtype:
+                return tuple(
+                    record(t.base, cells) for _ in range(t.itemsize // t.base.itemsize)
+                )
+            return next(cells)
+    elif names:
         dt = descriptor(list(zip(names, dtypes, strict=True)))
     elif dtypes:
         dt = dtypes[0]
@@ -236,7 +255,15 @@ def _read_text(
                         "S": b"",
                     }.get(t.kind, 0)
             result.append(value)
-        values.append(tuple(result) if names else result)
+        values.append(
+            record(nested, iter(result))
+            if nested is not None
+            else tuple(result)
+            if names
+            else result
+        )
+    if nested is not None:
+        names = dt.names
     x = asarray(values, dt)
     if not names and not values:
         x = x.reshape(0, len(columns))

@@ -15,7 +15,7 @@ def array_function_dispatch(
             operands = dispatcher(*args, **kwargs)
             candidates = {}
             for x in operands:
-                if hasattr(type(x), "__array_function__"):
+                if type(x) is not ndarray and hasattr(type(x), "__array_function__"):
                     candidates.setdefault(type(x), x)
             if dispatcher is _like and "like" in kwargs:
                 like = kwargs.pop("like")
@@ -81,5 +81,9 @@ def install(namespace, names):
                 if name in sequences
                 else _operands
             )
+            if name == "histogram2d":
+                from ._statistics import _histogram2d_dispatcher
+
+                dispatcher = _histogram2d_dispatcher
             wrapped[original] = array_function_dispatch(dispatcher)(original)
         namespace[name] = wrapped[original]

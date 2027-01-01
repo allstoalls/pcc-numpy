@@ -46,7 +46,7 @@ class broadcast:
 def _view(a, shape, steps, pos, write):
     view = a._view(shape, steps, pos)
     if not write:
-        view._data = a._data.toreadonly()
+        view._storage = a._storage.toreadonly()
     return view
 
 
@@ -205,8 +205,25 @@ class nditer:
                 if "allocate" not in f:
                     raise ValueError("missing operand requires allocate")
                 arrays[i] = ndarray(shape, dt)
+                if "no_subtype" not in f:
+                    candidates = [
+                        v
+                        for v in values
+                        if isinstance(v, ndarray) and type(v) is not ndarray
+                    ]
+                    if candidates:
+                        owner = max(
+                            candidates,
+                            key=lambda a: getattr(a, "__array_priority__", 0),
+                        )
+                        try:
+                            arrays[i] = owner.__array_wrap__(arrays[i])
+                        except ValueError as e:
+                            raise RuntimeError(
+                                "cannot allocate output with the input subtype"
+                            ) from e
                 continue
-            if write and a._data.readonly:
+            if write and a._storage.readonly:
                 raise ValueError("operand is read-only")
             if shape != a.shape and (
                 "no_broadcast" in f or write and "reduce_ok" not in self._flags
@@ -230,7 +247,7 @@ class nditer:
                 "copy_if_overlap" in self._flags
                 and not write
                 and any(
-                    w and b is not None and a._data.raw is b._data.raw
+                    w and b is not None and a._storage.raw is b._storage.raw
                     for b, w in zip(arrays, self._write, strict=True)
                 )
             ):

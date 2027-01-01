@@ -151,7 +151,16 @@ class ModuleComparison(unittest.TestCase):
             with self.subTest(values=values):
                 a = np.asarray(values)
                 w, v = np.linalg.eig(a)
-                self.same(a @ v, v * w)
+
+                def check_residual(v, w):
+                    # Keep the product on the right independent of the
+                    # implementation under test.
+                    expected = ref.asarray(v.tolist(), dtype=v.dtype.str) * ref.asarray(
+                        w.tolist(), dtype=w.dtype.str
+                    )
+                    self.same(a @ v, expected)
+
+                check_residual(v, w)
                 # The order of conjugate pairs is not prescribed.
                 remaining = list(ref.linalg.eigvals(values))
                 for root in w.tolist():
@@ -160,7 +169,7 @@ class ModuleComparison(unittest.TestCase):
                     remaining.remove(nearest)
                 if np.array_equal(a, a.conj().T):
                     w, v = np.linalg.eigh(a)
-                    self.same(a @ v, v * w)
+                    check_residual(v, w)
                     self.same(w, ref.linalg.eigvalsh(values))
 
     def test_polynomial_families(self):

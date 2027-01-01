@@ -118,7 +118,7 @@ def _contract(arrays, terms, output, dt, order="C", *, conjugate=False, einsum=F
     reduced = tuple(sizes[label] for label in summed)
     result = _allocate(shape, dt, order, arrays, layouts, output, summed)
     starts = _walk(layouts, output, shape, [a._offset for a in arrays])
-    buffers = [a._data for a in arrays]
+    buffers = [a._storage for a in arrays]
     convert = [a.dtype != dt for a in arrays]
     # Use a fixed 16-byte group for contiguous real sums. In particular,
     # alternating double values accumulate independently before the final add.
@@ -162,7 +162,7 @@ def _contract(arrays, terms, output, dt, order="C", *, conjugate=False, einsum=F
                 dt.convert(totals[i] + totals[i + 1], casting=True)
                 for i in range(0, len(totals), 2)
             ]
-        result._data[dest] = dt.convert(totals[0], casting=True)
+        result._storage[dest] = dt.convert(totals[0], casting=True)
     return result
 
 
@@ -170,7 +170,7 @@ def _output(out):
     if out is not None:
         if not isinstance(out, ndarray):
             raise TypeError("out must be an array")
-        if out._data.readonly:
+        if out._storage.readonly:
             raise ValueError("output is read-only")
 
 
@@ -339,7 +339,7 @@ def diagonal(a, offset=0, axis1=0, axis2=1):
         tuple(steps[k] for k in keep) + (steps[i] + steps[j],),
         base,
     )
-    view._data = view._data.toreadonly()
+    view._storage = view._storage.toreadonly()
     return view
 
 

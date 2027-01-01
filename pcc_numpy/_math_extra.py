@@ -87,7 +87,7 @@ def round(a, decimals=0, out=None):
             if isinstance(x, complex)
             else rounded(x)
         )
-        result._data[i] = result.dtype.convert(v, casting=True)
+        result._storage[i] = result.dtype.convert(v, casting=True)
     return finish(result, out)
 
 

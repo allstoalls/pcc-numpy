@@ -38,6 +38,45 @@ class InventoryTests(unittest.TestCase):
             },
         )
 
+    def test_upstream_tests(self):
+        import hashlib
+        from collections import Counter
+        from tools import numpy_upstream
+
+        records = rows("tests.tsv")
+        counts = Counter(r["group"] for r in records)
+        self.assertEqual(len(records) - counts["fixture"], 195)
+        self.assertEqual(counts["excluded"], 51)
+        groups = dict(numpy_upstream.selected_tests())
+        self.assertEqual(len(groups), sum(map(len, numpy_upstream.GROUPS.values())))
+        targets = set()
+        for row in records:
+            if row["group"] == "excluded":
+                self.assertEqual(row["target"], "-")
+                continue
+            path = inventory.ROOT / row["target"]
+            self.assertTrue(path.is_relative_to(numpy_upstream.DEST))
+            self.assertNotIn(path, targets)
+            targets.add(path)
+            self.assertEqual(
+                hashlib.sha256(path.read_bytes()).hexdigest(),
+                row["target_sha256"],
+                path,
+            )
+            if path.suffix != ".py":
+                self.assertEqual(row["target_sha256"], row["source_sha256"])
+            if row["group"] != "fixture":
+                self.assertEqual(row["group"], groups.get(path, "pending"))
+        self.assertLessEqual(set(groups), targets)
+        self.assertEqual(
+            sum(
+                int(r["definitions"])
+                for r in records
+                if r["group"] not in ("excluded", "fixture")
+            ),
+            6718,
+        )
+
     def test_selection_and_licenses(self):
         selection = rows("reuse.tsv")
         self.assertEqual(

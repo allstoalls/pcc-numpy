@@ -14,6 +14,10 @@ __all__ = [
 
 
 def __getattr__(name):
+    if name == "_index_tricks_impl":
+        from .. import _index_helpers
+
+        return _index_helpers
     if name == "scimath":
         from .. import emath
 
@@ -45,6 +49,8 @@ def add_docstring(obj, doc):
 def add_newdoc(place, obj, doc, warn_on_python=True):
     from importlib import import_module
 
+    if place == "numpy" or place.startswith("numpy."):
+        place = __package__.partition(".")[0] + place[5:]
     target = getattr(import_module(place), obj)
     for entry in doc if isinstance(doc, list) else [doc]:
         dest, text = (

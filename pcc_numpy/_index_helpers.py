@@ -52,6 +52,56 @@ class nd_grid:
 
 
 class MGridClass(nd_grid):
+    r"""An instance which returns a dense multi-dimensional "meshgrid".
+
+    An instance which returns a dense (or fleshed out) mesh-grid
+    when indexed, so that each returned argument has the same shape.
+    The dimensions and number of the output arrays are equal to the
+    number of indexing dimensions.  If the step length is not a complex
+    number, then the stop is not inclusive.
+
+    However, if the step length is a **complex number** (e.g. 5j), then
+    the integer part of its magnitude is interpreted as specifying the
+    number of points to create between the start and stop values, where
+    the stop value **is inclusive**.
+
+    Returns
+    -------
+    mesh-grid : ndarray
+        A single array, containing a set of `ndarray`\ s all of the same
+        dimensions. stacked along the first axis.
+
+    See Also
+    --------
+    ogrid : like `mgrid` but returns open (not fleshed out) mesh grids
+    meshgrid: return coordinate matrices from coordinate vectors
+    r_ : array concatenator
+    :ref:`how-to-partition`
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> np.mgrid[0:5, 0:5]
+    array([[[0, 0, 0, 0, 0],
+            [1, 1, 1, 1, 1],
+            [2, 2, 2, 2, 2],
+            [3, 3, 3, 3, 3],
+            [4, 4, 4, 4, 4]],
+           [[0, 1, 2, 3, 4],
+            [0, 1, 2, 3, 4],
+            [0, 1, 2, 3, 4],
+            [0, 1, 2, 3, 4],
+            [0, 1, 2, 3, 4]]])
+    >>> np.mgrid[-1:1:5j]
+    array([-1. , -0.5,  0. ,  0.5,  1. ])
+
+    >>> np.mgrid[0:4].shape
+    (4,)
+    >>> np.mgrid[0:4, 0:5].shape
+    (2, 4, 5)
+    >>> np.mgrid[0:4, 0:5, 0:6].shape
+    (3, 4, 5, 6)"""
+
     def __init__(self):
         super().__init__(False)
 
@@ -77,6 +127,13 @@ class AxisConcatenator:
     def __getitem__(self, key):
         if not isinstance(key, tuple):
             key = (key,)
+        matrix_mode = None
+        if len(key) == 1 and isinstance(key[0], str):
+            import sys
+            from ._classes import bmat
+
+            frame = sys._getframe(1)
+            return bmat(key[0], frame.f_locals, frame.f_globals)
         axis, ndmin, trans1d = self.axis, self.ndmin, self.trans1d
         objects, types = [], []
         for position, item in enumerate(key):
@@ -84,7 +141,8 @@ class AxisConcatenator:
                 if position != 0:
                     raise ValueError("directives must precede array entries")
                 if item in ("r", "c"):
-                    raise NotImplementedError("matrix-class output is unavailable")
+                    matrix_mode = item
+                    continue
                 parts = item.split(",")
                 if len(parts) > 3:
                     raise ValueError("unknown concatenation directive")
@@ -108,9 +166,18 @@ class AxisConcatenator:
             objects.append(obj)
         if not objects:
             raise ValueError("at least one entry is required")
-        return concatenate(
-            objects, axis=axis, dtype=result_type(*types), casting="unsafe"
-        )
+        dt = result_type(*types)
+        if dt.kind in "iu":
+            for item in types:
+                if type(item) is int:
+                    dt.convert(item)
+        result = concatenate(objects, axis=axis, dtype=dt, casting="unsafe")
+        if matrix_mode:
+            from ._classes import asmatrix
+
+            m = asmatrix(result)
+            return m.T if matrix_mode == "c" and result.ndim == 1 else m
+        return result
 
 
 class RClass(AxisConcatenator):
@@ -128,7 +195,13 @@ c_ = CClass()
 
 
 def apply_along_axis(func1d, axis, arr, *args, **kwargs):
-    arr = asarray(arr)
+    from ._construction import asanyarray
+    from .ma import MaskedArray
+    from ._classes import matrix, asmatrix
+
+    if isinstance(arr, matrix):
+        return asmatrix(apply_along_axis(func1d, axis, arr.A, *args, **kwargs))
+    arr = asanyarray(arr)
     axis = normalize_axis_index(axis, arr.ndim)
     view = moveaxis(arr, axis, -1)
     indices = ndindex(view.shape[:-1])
@@ -136,9 +209,14 @@ def apply_along_axis(func1d, axis, arr, *args, **kwargs):
         first = next(indices)
     except StopIteration:
         raise ValueError("iteration dimensions cannot be empty") from None
-    sample = asarray(func1d(view[first], *args, **kwargs))
+    initial = func1d(view[first], *args, **kwargs)
+    sample = asanyarray(initial)
     buffer = ndarray(view.shape[:-1] + sample.shape, sample.dtype)
-    buffer[first] = sample
+    if isinstance(sample, MaskedArray):
+        buffer = MaskedArray(buffer, copy=False)
+    elif type(sample) is not ndarray:
+        buffer = buffer.view(type(sample))
+    buffer[first] = initial
     for index in indices:
         buffer[index] = func1d(view[index], *args, **kwargs)
     axes = tuple(range(buffer.ndim))

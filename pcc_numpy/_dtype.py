@@ -47,6 +47,10 @@ _BUILTINS = {
     object: "O",
 }
 _NAMES = {
+    "n": "l",
+    "p": "l",
+    "N": "L",
+    "P": "L",
     "bool": "?",
     "bool_": "?",
     "int": "l",
@@ -105,6 +109,10 @@ def _product(shape):
 
 def _subarray_string(spec):
     """Expand compact subarray formats such as 2i4 or (2,3)f8."""
+    if isinstance(spec, str) and "," in spec:
+        fields = re.split(r",\s*(?![^()]*\))", spec.rstrip(","))
+        if len(fields) > 1:
+            return [("f" + str(i), v.strip()) for i, v in enumerate(fields)]
     if not isinstance(spec, str) or not spec or spec[0] not in "0123456789(<>|=":
         return spec
     match = re.fullmatch(
@@ -122,9 +130,25 @@ def _metadata_field(name):
         return self.__dict__[name]
 
     def set_field(self, value):
+        if name == "names" and self.__dict__.get("names") is not None:
+            value = tuple(value)
+            if (
+                len(set(value)) != len(self.names)
+                or len(value) != len(self.names)
+                or not all(isinstance(n, str) for n in value)
+            ):
+                raise ValueError("invalid field names")
+            self.fields = dict(zip(value, self.fields.values()))
         self.__dict__[name] = value
 
     return property(get, set_field)
+
+
+def _scalar_code(cls):
+    for parent in cls.__mro__:
+        if parent in _BUILTINS:
+            return _BUILTINS[parent]
+    return "O"
 
 
 class dtype:
@@ -180,7 +204,7 @@ class dtype:
             elif spec is None:
                 code = "d"
             elif isinstance(spec, type):
-                code = _BUILTINS.get(spec)
+                code = _scalar_code(spec)
             elif isinstance(spec, str):
                 key = spec.lstrip("|=<>").partition("[")[0]
                 if len(key) > 1 and key[0] in "aSUV" and key[1:].isdigit():
@@ -221,8 +245,11 @@ class dtype:
             return
         if isinstance(spec, (list, dict)):
             self._record(spec, align)
+            self.metadata = metadata
             return
         if isinstance(spec, tuple):
+            if len(spec) != 2:
+                raise TypeError("Tuple must have size 2")
             base, shape = spec
             base = dtype(base)
             if isinstance(shape, int) and base.kind in "SUV" and not base.itemsize:
@@ -235,6 +262,7 @@ class dtype:
             if base.hasobject:
                 raise TypeError("object subarrays are unsupported")
             self.__init__("V" + str(_product(shape) * base.itemsize))
+            self.metadata = metadata
             self.subdtype = (base, shape)
             self.shape = shape
             self.alignment = base.alignment
@@ -244,7 +272,7 @@ class dtype:
         if isinstance(spec, int) and getattr(self, "_code", None) in ("S", "U", "V"):
             spec = self._code + str(spec)
         if isinstance(spec, type):
-            spec = _BUILTINS.get(spec)
+            spec = _scalar_code(spec)
         if not isinstance(spec, str) or not spec:
             raise TypeError(f"Cannot interpret {spec!r} as a data type")
         order = "="
@@ -307,12 +335,12 @@ class dtype:
             starts = None
         for i, entry in enumerate(entries):
             name, format_ = entry[:2]
+            if isinstance(name, tuple):
+                _, name = name
             name = name or f"f{i}"
             if not isinstance(name, str) or name in fields:
                 raise ValueError("invalid or duplicate field name")
             dt = dtype((format_, entry[2]) if len(entry) == 3 else format_)
-            if dt.hasobject:
-                raise TypeError("object fields are unsupported")
             if align:
                 alignment = max(alignment, dt.alignment)
                 offset += -offset % dt.alignment
@@ -341,7 +369,10 @@ class dtype:
 
     @property
     def hasobject(self):
-        return self.kind in "OT"
+        return self.kind in "OT" or (
+            self.fields is not None
+            and any(t.hasobject for t, _ in self.fields.values())
+        )
 
     @property
     def isnative(self):
@@ -386,6 +417,15 @@ class dtype:
             raise KeyError(key)
         if isinstance(key, int):
             key = self.names[key]
+        if isinstance(key, list):
+            return dtype(
+                dict(
+                    names=key,
+                    formats=[self[k] for k in key],
+                    offsets=[self.fields[k][1] for k in key],
+                    itemsize=self.itemsize,
+                )
+            )
         return self.fields[key][0]
 
     def __repr__(self):
@@ -439,7 +479,7 @@ class dtype:
         code = {"L": "<", "B": ">", "N": "="}.get(code, code)
         if code not in ("<", ">", "="):
             raise ValueError("unknown byte order")
-        return dtype(code + self.str[1:])
+        return dtype(code + (self.char if self.kind in "iufc" else self.str[1:]))
 
     def allocate(self, size):
         return Buffer(self, size)
@@ -457,12 +497,35 @@ class dtype:
                 for (t, _), x in zip(self.fields.values(), value, strict=True)
             )
         if self.subdtype:
+            if isinstance(value, (str, bytes)) or not hasattr(value, "__len__"):
+                value = (value,) * _product(self.shape)
+            if (
+                len(self.shape) > 1
+                and len(value) == self.shape[0]
+                and len(value)
+                and isinstance(value[0], (list, tuple))
+            ):
+
+                def unpack_field(values, shape):
+                    if not shape:
+                        yield values
+                        return
+                    if len(values) != shape[0]:
+                        raise ValueError("incorrect field shape")
+                    for part in values:
+                        yield from unpack_field(part, shape[1:])
+
+                value = tuple(unpack_field(value, self.shape))
             if len(value) != _product(self.shape):
                 raise ValueError("incorrect field shape")
             return tuple(self.base.convert(v, casting) for v in value)
         if k == "O":
             return value
         if k == "T":
+            if hasattr(self, "na_object") and value is self.na_object:
+                return value
+            if not getattr(self, "coerce", True) and not isinstance(value, str):
+                raise ValueError("StringDType requires a string when coerce=False")
             return str(value)
         if k == "b":
             return bool(value)
@@ -500,7 +563,7 @@ class dtype:
         if not lo <= v < lo + limit:
             if (
                 not casting
-                and isinstance(value, int)
+                and isinstance(value, (int, str, bytes))
                 and not isinstance(value, s.generic)
             ):
                 raise OverflowError(f"Python integer {v} out of bounds for {self.name}")
@@ -511,7 +574,7 @@ class dtype:
         value = self.convert(value, casting)
         if self.kind in "mM":
             return self.type(value, self.unit)
-        if self.kind in "OV":
+        if self.kind in "OVT":
             return value
         return self.type(value)
 
@@ -523,12 +586,14 @@ def infer_scalar(value):
         return dtype("uint64" if 0 <= value < 1 << 64 else object)
     if isinstance(value, (str, bytes)):
         return dtype(("U" if isinstance(value, str) else "S") + str(max(1, len(value))))
-    return dtype(type(value) if type(value) in _BUILTINS else object)
+    return dtype(type(value))
 
 
 def _as_dtype(a):
     if not isinstance(a, type) and hasattr(a, "dtype"):
         return a.dtype
+    if isinstance(a, (float, complex, int)):
+        return dtype(type(a))
     return dtype(a)
 
 
@@ -588,14 +653,19 @@ promote = promote_types
 def result_type(*args):
     if not args:
         raise ValueError("at least one array or dtype is required")
+    # Resolve inexact types first. Combining int16 and uint16 first
+    # would spuriously widen the result when float16 is also present.
+    explicit = [
+        _as_dtype(x) for x in args if type(x) not in (bool, int, float, complex)
+    ]
+    if explicit and all(t.kind in "biufc" for t in explicit):
+        explicit.sort(key=lambda t: t.kind not in "fc")
     strong = None
-    weak = []
-    for x in args:
-        if type(x) in (bool, int, float, complex):
-            weak.append(infer_scalar(x))
-        else:
-            t = _as_dtype(x)
-            strong = t if strong is None else promote_types(strong, t)
+    for t in explicit:
+        strong = t if strong is None else promote_types(strong, t)
+    weak = [dtype(type(x)) for x in args if type(x) in (bool, int, float, complex)]
+    if not explicit and weak and all(t.kind in "bi" for t in weak):
+        weak = [infer_scalar(x) for x in args]
     for t in weak:
         if strong is None:
             strong = t
@@ -663,9 +733,22 @@ def isdtype(spec, kind):
     return dt.kind in groups[kind]
 
 
-class iinfo:
+class _Limits:
+    def __class_getitem__(cls, item):
+        from types import GenericAlias
+
+        return GenericAlias(cls, item)
+
+
+class iinfo(_Limits):
+    def __repr__(self):
+        return f"iinfo(min={self.min}, max={self.max}, dtype={self.dtype})"
+
     def __init__(self, spec):
-        self.dtype = _as_dtype(spec)
+        try:
+            self.dtype = _as_dtype(spec)
+        except TypeError as e:
+            raise ValueError("expected an integer dtype") from e
         self.kind = self.dtype.kind
         if self.kind not in "iu":
             raise ValueError("expected an integer dtype")
@@ -674,8 +757,39 @@ class iinfo:
         self.max = self.min + (1 << self.bits) - 1
 
 
-class finfo:
-    def __init__(self, spec):
+class finfo(_Limits):
+    _cache = {}
+
+    def __new__(cls, spec):
+        dt = _as_dtype(spec).component
+        if dt.kind != "f":
+            raise ValueError("expected a floating dtype")
+        if dt not in cls._cache:
+            result = object.__new__(cls)
+            result._initialize(dt)
+            cls._cache[dt] = result
+        return cls._cache[dt]
+
+    def __repr__(self):
+        from ._printing import format_float_scientific
+
+        digits = {16: 5, 32: 8, 64: 17, 128: self.precision + 2}[self.bits]
+        upper = (
+            format(self.max, f".{digits}g")
+            if self.bits != 128
+            else format_float_scientific(self.max)
+        )
+        return f"finfo(resolution={self.resolution:g}, min=-{upper}, max={upper}, dtype={self.dtype})"
+
+    def __eq__(self, other):
+        if not isinstance(other, finfo):
+            return NotImplemented
+        return self.nmant == other.nmant and self.iexp == other.iexp
+
+    def __hash__(self):
+        return hash((self.nmant, self.iexp))
+
+    def _initialize(self, spec):
         self.dtype = _as_dtype(spec).component
         if self.dtype.kind != "f":
             raise ValueError("expected a floating dtype")
@@ -686,11 +800,12 @@ class finfo:
             64: (52, 11, 15),
             128: (_extended.MANTISSA, 15, 18 if _extended.MANTISSA == 63 else 33),
         }[self.bits]
+        self.nexp = self.iexp
         self.maxexp = 1 << (self.iexp - 1)
         self.minexp = 2 - self.maxexp
         self.machep = -self.nmant
         self.negep = self.machep - 1
-        self.eps = 2.0**self.machep
+        self.eps = rounded(2.0**self.machep, self.dtype.itemsize)
         self.epsneg = self.eps / 2
         if self.bits == 128:
             self.tiny = _extended.decode(
@@ -705,7 +820,7 @@ class finfo:
         self.smallest_normal = self.tiny
         self.smallest_subnormal = self.tiny * self.eps
         self.min = -self.max
-        self.resolution = 10.0**-self.precision
+        self.resolution = self.dtype.scalar(10.0**-self.precision)
 
 
 def min_scalar_type(value):

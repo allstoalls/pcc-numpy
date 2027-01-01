@@ -119,7 +119,7 @@ def _apply(fn, values, dt, out):
     arrays = broadcast_arrays(*values)
     result = ndarray(arrays[0].shape, dt)
     for i, row in enumerate(zip(*(_values(a) for a in arrays), strict=True)):
-        result._data[i] = fn(*row)
+        result._storage[i] = fn(*row)
     return finish(result, out)
 
 
@@ -183,7 +183,7 @@ def datetime_as_string(arr, unit=None, timezone="naive", casting="same_kind"):
     result = ndarray(arr.shape, "U" + str(62 if unit == "auto" else widths[use]))
     for i, d in enumerate(_values(arr)):
         if d == NAT:
-            result._data[i] = "NaT"
+            result._storage[i] = "NaT"
             continue
         suffix = ""
         if timezone not in ("naive", "UTC", "local") and isinstance(timezone, str):
@@ -212,5 +212,5 @@ def datetime_as_string(arr, unit=None, timezone="naive", casting="same_kind"):
                 text = text[:-3]
             if text.endswith("T00:00"):
                 text = text[:-6]
-        result._data[i] = text + (suffix if "T" in text else "")
+        result._storage[i] = text + (suffix if "T" in text else "")
     return result[()]

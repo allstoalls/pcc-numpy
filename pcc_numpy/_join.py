@@ -2,11 +2,12 @@
 
 from ._array import asarray, ndarray
 from ._axes import normalize_axis_index
-from ._dtype import can_cast, promote
+from ._dtype import can_cast, result_type
 from ._dtype import dtype as _dtype
 
 
 def concatenate(arrays, axis=0, out=None, *, dtype=None, casting="same_kind"):
+    arrays = tuple(arrays)
     values = [asarray(a) for a in arrays]
     if not values:
         raise ValueError("need at least one array to concatenate")
@@ -23,14 +24,18 @@ def concatenate(arrays, axis=0, out=None, *, dtype=None, casting="same_kind"):
     axis = normalize_axis_index(axis, first.ndim)
     shape = list(first.shape)
     shape[axis] = 0
-    common = first.dtype
+    common = result_type(
+        *(
+            x if type(x) in (int, bool, float, complex) else a
+            for x, a in zip(arrays, values)
+        )
+    )
     for a in values:
         if a.ndim != first.ndim or any(
             n != first.shape[i] for i, n in enumerate(a.shape) if i != axis
         ):
             raise ValueError("array dimensions must match outside the join axis")
         shape[axis] += a.shape[axis]
-        common = promote(common, a.dtype)
     if out is None:
         out = ndarray(shape, common if dtype is None else _dtype(dtype))
     elif out.shape != tuple(shape):
@@ -39,7 +44,7 @@ def concatenate(arrays, axis=0, out=None, *, dtype=None, casting="same_kind"):
         if not can_cast(a.dtype, out.dtype, casting):
             raise TypeError("cannot cast input to the requested output dtype")
     # A later input can share memory with an earlier slice of the output.
-    values = [a.copy() if a._data.raw is out._data.raw else a for a in values]
+    values = [a.copy() if a._storage.raw is out._storage.raw else a for a in values]
     start = 0
     for a in values:
         stop = start + a.shape[axis]

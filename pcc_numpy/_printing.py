@@ -8,6 +8,7 @@ import operator
 import sys
 import warnings
 from ._core.printoptions import format_options
+from . import _core
 from ._array import asarray
 from ._storage import rounded
 from ._elementary import finite, signbit
@@ -261,11 +262,11 @@ def array2string(
                 if i is not None:
                     yield from positions(axis + 1, start + i * a._strides[axis])
 
-    render = _formatter(a, opts, [a._data[i] for i in positions(0, a._offset)])
+    render = _formatter(a, opts, [a._storage[i] for i in positions(0, a._offset)])
 
     def show(axis, start):
         if axis == a.ndim:
-            return render(a._data[start])
+            return render(a._storage[start])
         indent = " " * (len(prefix) + axis + 1)
         remaining = a.ndim - axis - 1
         items = [
@@ -485,3 +486,7 @@ def printoptions(*args, **kwargs):
         yield get_printoptions()
     finally:
         format_options.reset(token)
+
+
+# The public context manager shares the name of the internal state module.
+_core.printoptions = printoptions

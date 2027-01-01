@@ -20,4 +20,4 @@ Issues = "https://github.com/allstoalls/pcc-numpy/issues"
 packages = ["pcc_numpy"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/pcc_numpy", "/tests", "/tools/numpy_inventory.py", "/docs", "/example.py", "/README.md", "/LICENSE", "/licenses", "/pyproject.toml"]
+include = ["/pcc_numpy", "/tests", "/tools/numpy_inventory.py", "/tools/numpy_upstream.py", "/docs", "/example.py", "/README.md", "/LICENSE", "/licenses", "/pyproject.toml"]

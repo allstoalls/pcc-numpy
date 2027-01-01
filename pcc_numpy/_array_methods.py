@@ -9,6 +9,44 @@ from ._storage import Buffer
 
 
 class ArrayMethods:
+    def __buffer__(self, flags, /):
+        """Expose live storage to memoryview on Python 3.12 and later."""
+        # memoryview.cast cannot express complex and object formats.
+        # Reject those requests so consumers can use the array protocol.
+        if self.dtype.hasobject or (
+            self._storage.typed is None and self.dtype.kind not in "USV"
+        ):
+            raise BufferError("dtype cannot be represented by a Python memoryview")
+        view = self.data
+        if flags & 1 and view.readonly:
+            raise BufferError("array is read-only")
+        return view
+
+    def __array_namespace__(self, /, *, api_version=None):
+        if api_version not in (
+            None,
+            "2021.12",
+            "2022.12",
+            "2023.12",
+            "2024.12",
+            "2025.12",
+        ):
+            raise ValueError("unsupported array API version")
+        return sys.modules[__package__]
+
+    def __copy__(self, /):
+        return self.copy(order="K")
+
+    def __deepcopy__(self, memo, /):
+        from copy import deepcopy
+
+        result = self.copy(order="K")
+        memo[id(self)] = result
+        if result.dtype.hasobject:
+            for index in range(result.size):
+                result._storage[index] = deepcopy(result._storage[index], memo)
+        return result
+
     @property
     def device(self):
         return "cpu"
@@ -21,7 +59,7 @@ class ArrayMethods:
     @property
     def mT(self):
         if self.ndim < 2:
-            raise ValueError("matrix transpose requires at least two dimensions")
+            raise ValueError("matrix transpose with ndim < 2 is undefined")
         return self.swapaxes(-2, -1)
 
     @property
@@ -34,23 +72,23 @@ class ArrayMethods:
     def data(self):
         if self.dtype.hasobject:
             raise TypeError("object storage has no raw buffer")
-        start = self._offset * self._data.pitch + self._data.offset
-        raw = memoryview(self._data.raw).cast("B")
-        if self._data.readonly:
+        start = self._offset * self._storage.pitch + self._storage.offset
+        raw = memoryview(self._storage.raw).cast("B")
+        if self._storage.readonly:
             raw = raw.toreadonly()
-        if self._data.typed is not None and self.ndim == 1 and self._strides[0]:
-            v = self._data.typed[self._offset :: self._strides[0]][: self.size]
-            return v.toreadonly() if self._data.readonly else v
+        if self._storage.typed is not None and self.ndim == 1 and self._strides[0]:
+            v = self._storage.typed[self._offset :: self._strides[0]][: self.size]
+            return v.toreadonly() if self._storage.readonly else v
         if not self.flags.c_contiguous:
             raise BufferError(
                 "Python memoryviews require a contiguous multidimensional buffer"
             )
         v = raw[start : start + self.nbytes]
-        if self._data.typed is not None and self.size:
-            return v.cast(self._data.typed.format, shape=self.shape)
+        if self._storage.typed is not None and self.size:
+            return v.cast(self._storage.typed.format, shape=self.shape)
         return v
 
-    def getfield(self, dtype, offset=0):
+    def getfield(self, /, dtype, offset=0):
         dt = descriptor(dtype)
         offset = operator.index(offset)
         if offset < 0 or dt.itemsize + offset > self.itemsize:
@@ -59,10 +97,10 @@ class ArrayMethods:
             raise TypeError("cannot reinterpret object fields")
         return self._field(dt, offset)
 
-    def setfield(self, val, dtype, offset=0):
+    def setfield(self, /, val, dtype, offset=0):
         self.getfield(dtype, offset)[...] = val
 
-    def setflags(self, write=None, align=None, uic=None):
+    def setflags(self, /, write=None, align=None, uic=None):
         if uic:
             raise ValueError("cannot set writeback-if-copy")
         if align and not self.flags.aligned and getattr(self, "_aligned", True):
@@ -70,20 +108,20 @@ class ArrayMethods:
         if align is not None:
             self._aligned = bool(align)
         if write is not None:
-            data = self._data
+            data = self._storage
             if write and (
                 (hasattr(self.base, "flags") and not self.base.flags.writeable)
                 or not self.dtype.hasobject
                 and memoryview(data.raw).readonly
             ):
                 raise ValueError("cannot make storage writable")
-            self._data = Buffer(
+            self._storage = Buffer(
                 self.dtype, 0, data.raw, data.offset, data.pitch, not write
             )
 
-    def byteswap(self, inplace=False):
+    def byteswap(self, /, inplace=False):
         a = self if inplace else self.copy("K")
-        if a._data.readonly:
+        if a._storage.readonly:
             raise ValueError("array is read-only")
 
         def swap(start, t):
@@ -96,14 +134,14 @@ class ArrayMethods:
             elif t.kind not in "bSOVT":
                 width = 4 if t.kind == "U" else t.component.itemsize
                 for i in range(start, start + t.itemsize, width):
-                    buf = a._data.raw
+                    buf = a._storage.raw
                     buf[i : i + width] = bytes(buf[i : i + width])[::-1]
 
         for i in offsets(a.shape, a._strides, a._offset):
-            swap(a._data.offset + i * a._data.pitch, a.dtype)
+            swap(a._storage.offset + i * a._storage.pitch, a.dtype)
         return a
 
-    def resize(self, *new_shape, refcheck=True):
+    def resize(self, /, *new_shape, refcheck=True):
         from ._array import empty
 
         if not new_shape or (len(new_shape) == 1 and new_shape[0] is None):
@@ -123,8 +161,8 @@ class ArrayMethods:
         other = empty(shape, self.dtype, order)
         if other.size != self.size:
             for k in range(min(self.size, other.size)):
-                other._data[k] = self._data[k]
-            self._data = other._data
+                other._storage[k] = self._storage[k]
+            self._storage = other._storage
         self._shape, self._strides = other.shape, other._strides
 
     def __reduce__(self):
@@ -136,18 +174,18 @@ class ArrayMethods:
             {"_shape": self.shape, "_strides": self.copy()._strides},
         )
 
-    def dumps(self):
+    def dumps(self, /):
         import pickle
 
         return pickle.dumps(self, protocol=2)
 
-    def dump(self, file):
+    def dump(self, /, file):
         from ._io import _file
 
         with _file(file, "wb") as stream:
             stream.write(self.dumps())
 
-    def tofile(self, fid, sep="", format="%s"):
+    def tofile(self, /, fid, sep="", format="%s"):
         from ._io import _file
 
         if not sep and self.dtype.hasobject:

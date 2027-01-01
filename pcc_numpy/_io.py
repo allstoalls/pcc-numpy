@@ -24,7 +24,7 @@ def _external(a, raw, shape, dt, readonly, order="C", owner=None):
     a._offset = 0
     a._dtype = dt
     a._base = owner
-    a._data = Buffer(dt, 0, raw, readonly=readonly)
+    a._storage = Buffer(dt, 0, raw, readonly=readonly)
     return a
 
 

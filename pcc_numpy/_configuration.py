@@ -95,6 +95,16 @@ def info(object=None, maxwidth=76, output=None, toplevel="pcc_numpy"):
     doc = inspect.getdoc(obj)
     if doc:
         print(textwrap.fill(doc, width=maxwidth), file=output)
+    if isinstance(obj, type):
+        methods = [
+            name
+            for name, method in inspect.getmembers(obj, callable)
+            if not name.startswith("_")
+        ]
+        if methods:
+            print("Methods:", file=output)
+            for name in methods:
+                print("  " + name, file=output)
 
 
 def test(

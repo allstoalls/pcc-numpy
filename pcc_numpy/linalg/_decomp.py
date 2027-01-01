@@ -193,6 +193,17 @@ def qr(a, mode="reduced"):
     m, n = a.shape[-2:]
     dt = _dtype(a)
     r = min(m, n)
+    if mode in ("full", "f", "economic", "e"):
+        import warnings
+
+        warnings.warn(
+            f"QR mode {mode!r} is deprecated", DeprecationWarning, stacklevel=2
+        )
+        if mode.startswith("e"):
+            return _batched(a, lambda rows: (_qr(rows)[2],), ((n, m), dt))[0].swapaxes(
+                -1, -2
+            )
+        mode = "reduced"
     if mode not in ("reduced", "complete", "r", "raw"):
         raise ValueError("invalid QR mode")
     if mode == "raw":
@@ -390,6 +401,44 @@ def eigvalsh(a, UPLO="L"):
     return eigh(a, UPLO)[0]
 
 
+def _deflate_dominant(h):
+    """Separate a distant eigenvalue using a left invariant subspace.
+
+    Ordinary QR can lose the small roots of a badly scaled companion
+    matrix. Solve [1,z] H = lambda [1,z] by iteration when one diagonal
+    entry dominates, then form the smaller block D - column*z.
+    """
+    m = len(h)
+    i = max(range(m), key=lambda i: abs(h[i][i]))
+    order = [i] + [j for j in range(m) if j != i]
+    alpha = h[i][i]
+    if not alpha or any(abs(h[j][j]) * 1024 >= abs(alpha) for j in order[1:]):
+        return None
+    rows = [[h[j][k] for k in order] for j in order]
+    if sum(abs(x[0]) for x in rows[1:]) > sum(abs(x) for x in rows[0][1:]):
+        rows = list(zip(*rows))
+    if max(sum(abs(x) for x in r) for r in rows[1:]) * 64 >= abs(alpha):
+        return None
+    row = rows[0][1:]
+    col = [r[0] for r in rows[1:]]
+    block = [r[1:] for r in rows[1:]]
+    z = [x / alpha for x in row]
+    for _ in range(18):
+        root = alpha + sum(x * y for x, y in zip(z, col))
+        if abs(root) < abs(alpha) / 2:
+            return None
+        updated = [
+            (v + sum(x * y for x, y in zip(z, values))) / root
+            for v, values in zip(row, zip(*block))
+        ]
+        if all(abs(a - b) <= 1e-16 * max(1, abs(a)) for a, b in zip(z, updated)):
+            return root, [
+                [d - c * w for d, w in zip(r, updated)] for r, c in zip(block, col)
+            ]
+        z = updated
+    return None
+
+
 def _eigen(a):
     """Shifted complex QR with deflation followed by right null-space solves."""
     n = len(a)
@@ -399,6 +448,11 @@ def _eigen(a):
     values = []
     while len(h) > 1:
         m = len(h)
+        separated = _deflate_dominant(h)
+        if separated is not None:
+            root, h = separated
+            values.append(root)
+            continue
         for _ in range(120 * m):
             if sum(abs(x) for x in h[-1][:-1]) <= 1e-14 * max(1.0, abs(h[-1][-1])):
                 break

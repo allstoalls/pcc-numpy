@@ -219,16 +219,17 @@ def _arrange(a, axis, kind, order, *, indirect=False, inplace=False, kth=None):
     else:
         result = _empty_like_layout(a)
     for src, dst in zip(_rows(a, axis), _rows(result, axis), strict=True):
-        values = [a._data[pos] for pos in src]
+        values = [a._storage[pos] for pos in src]
         indices = _permutation([key(x) for x in values], kind, ranks)
         for pos, i in zip(dst, indices, strict=True):
-            result._data[pos] = i if indirect else values[i]
+            result._storage[pos] = i if indirect else values[i]
     if not inplace:
         return result
 
 
 def sort(a, axis=-1, kind=None, order=None, *, stable=None):
-    return _arrange(a, axis, _kind(kind, stable), order)
+    result = _arrange(a, axis, _kind(kind, stable), order)
+    return a.__array_wrap__(result) if isinstance(a, ndarray) else result
 
 
 def argsort(a, axis=-1, kind=None, order=None, *, stable=None):
@@ -244,7 +245,8 @@ def _partition(a, kth, axis, kind, order, *, indirect=False, inplace=False):
 
 
 def partition(a, kth, axis=-1, kind="introselect", order=None):
-    return _partition(a, kth, axis, kind, order)
+    result = _partition(a, kth, axis, kind, order)
+    return a.__array_wrap__(result) if isinstance(a, ndarray) else result
 
 
 def argpartition(a, kth, axis=-1, kind="introselect", order=None):
@@ -271,13 +273,13 @@ def lexsort(keys, axis=-1):
     for dest, *rows in zip(_rows(result, axis), *streams, strict=True):
         entries = [
             tuple(
-                key(a._data[row[i]])
+                key(a._storage[row[i]])
                 for key, a, row in zip(columns, arrays, rows, strict=True)
             )
             for i in range(shape[axis])
         ]
         for j, value in zip(dest, _merge(entries), strict=True):
-            result._data[j] = value
+            result._storage[j] = value
     return result
 
 
@@ -307,16 +309,16 @@ def searchsorted(a, v, side="left", sorter=None):
             j = (
                 mid
                 if sorter is None
-                else sorter._data[sorter._offset + mid * sorter._strides[0]]
+                else sorter._storage[sorter._offset + mid * sorter._strides[0]]
             )
             if not 0 <= j < a.size:
                 raise ValueError("sorter index out of range")
-            item = key(a._data[a._offset + j * a._strides[0]])
+            item = key(a._storage[a._offset + j * a._strides[0]])
             if item < needle if side == "left" else not needle < item:
                 lo = mid + 1
             else:
                 hi = mid
-        result._data[i] = lo
+        result._storage[i] = lo
     return finish(result)
 
 

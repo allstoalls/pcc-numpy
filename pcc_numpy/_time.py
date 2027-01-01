@@ -1,6 +1,6 @@
 """Integer ticks for datetime64 and timedelta64, with a Unix epoch."""
 
-from ._scalars import generic
+from ._scalars import generic, signedinteger
 
 NAT = -(1 << 63)
 UNITS = ("Y", "M", "W", "D", "h", "m", "s", "ms", "us", "ns", "ps", "fs", "as")
@@ -108,7 +108,7 @@ def parse_date(text):
     return ticks, unit
 
 
-class _Time(generic, int):
+class _Time(generic):
     def __new__(cls, value="NaT", unit=None):
         if isinstance(value, _Time):
             source = value.unit
@@ -116,9 +116,16 @@ class _Time(generic, int):
             value, source = parse_date(value)
         else:
             source = "generic"
+        if isinstance(unit, tuple):
+            unit = str(unit[1]) + unit[0]
         unit = unit or source
         unpack(unit)
-        obj = int.__new__(cls, rescale(int(value), source, unit, cls is datetime64))
+        ticks = rescale(int(value), source, unit, cls is datetime64)
+        if issubclass(cls, int):
+            obj = int.__new__(cls, ticks)
+        else:
+            obj = object.__new__(cls)
+            obj._ticks = ticks
         obj.unit = unit
         return obj
 
@@ -135,8 +142,38 @@ class _Time(generic, int):
 
 
 class datetime64(_Time):
+    def __int__(self):
+        return self._ticks
+
+    def __hash__(self):
+        return hash(self._ticks)
+
+    def __eq__(self, other):
+        if not isinstance(other, datetime64):
+            return NotImplemented
+        if self._ticks == NAT or other._ticks == NAT:
+            return False
+        unit = UNITS[
+            max(UNITS.index(u) if u in UNITS else 0 for u in (self.unit, other.unit))
+        ]
+        return rescale(self, self.unit, unit, True) == rescale(
+            other, other.unit, unit, True
+        )
+
+    def __add__(self, other):
+        from ._ops import add
+
+        return add(self, other)
+
+    __radd__ = __add__
+
+    def __sub__(self, other):
+        from ._ops import subtract
+
+        return subtract(self, other)
+
     def __str__(self):
-        if self == NAT:
+        if self._ticks == NAT:
             return "NaT"
         unit, _ = unpack(self.unit)
         days = rescale(self, self.unit, "D", True)
@@ -151,7 +188,7 @@ class datetime64(_Time):
         return text + "T" + clock[:length]
 
 
-class timedelta64(_Time):
+class timedelta64(_Time, signedinteger, int):
     def __str__(self):
         if self == NAT:
             return "NaT"
@@ -161,7 +198,7 @@ class timedelta64(_Time):
 def datetime_data(spec):
     from ._dtype import dtype
 
-    dt = dtype(spec)
+    dt = spec.dtype if isinstance(spec, _Time) else dtype(spec)
     if dt.kind not in "mM":
         raise TypeError("expected a datetime or timedelta dtype")
     return unpack(dt.unit)

@@ -11,11 +11,36 @@ from .._selection import broadcast_arrays, _values
 
 
 def _check(actual, desired, predicate, err_msg, strict=False):
-    a, b = asarray(actual), asarray(desired)
+    def operand(x):
+        # Do not lose low bits by promoting mixed signed/unsigned Python
+        # integers to double before comparing reference vectors.
+        if (
+            not strict
+            and isinstance(x, (list, tuple))
+            and (asarray(desired if x is actual else actual).dtype.kind in "iu")
+            and any(type(v) is int and abs(v) >= 2**53 for v in x)
+            and all(type(v) is int for v in x)
+        ):
+            return asarray(x, dtype=object)
+        return asarray(x)
+
+    a, b = operand(actual), operand(desired)
+    if hasattr(actual, "_mask") and hasattr(desired, "_mask"):
+        assert_array_equal(actual.mask, desired.mask, err_msg=err_msg)
+        a, b = asarray(actual.filled(0)), asarray(desired.filled(0))
     if strict and a.dtype != b.dtype:
         raise AssertionError(f"dtype mismatch {a.dtype} != {b.dtype}")
     if a.shape != b.shape and (strict or a.ndim and b.ndim):
-        raise AssertionError(f"shape mismatch {a.shape} != {b.shape}")
+        raise AssertionError(
+            f"\nArrays are not equal{': ' + err_msg if err_msg else ''}\n\n(shapes {a.shape}, {b.shape} mismatch)\n ACTUAL: {actual!r}\n DESIRED: {desired!r}"
+        )
+    # Mixed floating and integer comparisons use the same common dtype
+    # as equal. Two integral arrays always retain their exact values.
+    if {a.dtype.kind, b.dtype.kind} in ({"f", "i"}, {"f", "u"}):
+        from .._dtype import promote_types
+
+        dt = promote_types(a.dtype, b.dtype)
+        a, b = a.astype(dt, copy=False), b.astype(dt, copy=False)
     a, b = broadcast_arrays(a, b)
     for i, (x, y) in enumerate(zip(_values(a), _values(b), strict=True)):
         if not predicate(x, y):
@@ -306,3 +331,31 @@ def assert_array_almost_equal_nulp(x, y, nulp=1):
     if t.kind == "c":
         return assert_allclose(x, y, rtol=np.finfo(t).eps * nulp)
     assert_array_max_ulp(x, y, nulp, dtype=t if t.kind == "f" else float)
+
+
+def _assert_valid_refcount(op):
+    """
+    Check that ufuncs don't mishandle refcount of object `1`.
+    Used in a few regression tests.
+    """
+    if not HAS_REFCOUNT:
+        return True
+
+    import gc
+
+    import sys
+
+    np = sys.modules[__package__.rpartition(".")[0]]
+
+    b = np.arange(100 * 100).reshape(100, 100)
+    c = b
+    i = 1
+
+    gc.disable()
+    try:
+        rc = sys.getrefcount(i)
+        for j in range(15):
+            d = op(b, c)
+        assert_(sys.getrefcount(i) >= rc)
+    finally:
+        gc.enable()

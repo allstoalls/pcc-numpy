@@ -3,6 +3,6 @@
 from . import __version__
 
 version = full_version = __version__
-short_version = version.split("a")[0]
-release = version == short_version
+short_version = version.split("+")[0]
+release = "dev" not in version and "+" not in version
 git_revision = "Unknown"

@@ -18,7 +18,7 @@ def _string_op(fn, *args, dtype=None, parts=False):
     if dtype is object:
         out = ndarray(arrays_shape, object)
         for i, x in enumerate(results):
-            out._data[i] = x
+            out._storage[i] = x
         return finish(out)
     if not results and dtype is None:
         dtype = arrays[0].dtype

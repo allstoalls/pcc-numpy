@@ -81,7 +81,11 @@ def tensordot(a, b, axes=2):
 # numpy/lib/_shape_base_impl.py
 def kron(a, b):
     """Interleave the dimensions of two arrays to form a Kronecker product."""
-    a, b = asarray(a), asarray(b)
+    from ._construction import asanyarray
+    from ._classes import matrix
+
+    matrix_result = isinstance(a, matrix) or isinstance(b, matrix)
+    a, b = (asarray(x) if isinstance(x, matrix) else asanyarray(x) for x in (a, b))
     if a.ndim == 0 or b.ndim == 0:
         return multiply(a, b)
     nd = max(a.ndim, b.ndim)
@@ -89,4 +93,5 @@ def kron(a, b):
     right = (1,) * (nd - b.ndim) + b.shape
     a = expand_dims(a.reshape(left), axis=tuple(range(1, nd * 2, 2)))
     b = expand_dims(b.reshape(right), axis=tuple(range(0, nd * 2, 2)))
-    return multiply(a, b).reshape(tuple(m * n for m, n in zip(left, right)))
+    result = multiply(a, b).reshape(tuple(m * n for m, n in zip(left, right)))
+    return result.view(matrix) if matrix_result else result

@@ -4,6 +4,7 @@
 
 
 import builtins
+import warnings
 
 
 # numpy/ma/core.py
@@ -300,9 +301,21 @@ class MaskedArray(np.ndarray):
         self.fill_value = default_fill_value(a) if fill_value is None else fill_value
         self.hardmask = bool(hard_mask)
 
+    def __array_finalize__(self, other):
+        m = getattr(other, "_mask", nomask)
+        if getattr(m, "shape", None) != self.shape:
+            m = nomask
+        self._mask = _mask_for(self, m)
+        self._shrink = m is nomask
+        self.fill_value = getattr(other, "fill_value", default_fill_value(self.dtype))
+        self.hardmask = getattr(other, "hardmask", False)
+
     @property
     def data(self):
         return np.ndarray._view(self, self.shape, self._strides, self._offset)
+
+    # NumPy exposes the unmasked array view through both names.
+    _data = data
 
     @property
     def mask(self):
@@ -493,7 +506,7 @@ class _MaskedPrintOption:
 masked_print_option = _MaskedPrintOption()
 masked_array = MaskedArray
 masked = masked_singleton = MaskedArray(0.0, mask=True)
-masked._data = masked._data.toreadonly()
+masked._storage = masked._storage.toreadonly()
 masked._mask.setflags(write=False)
 
 
@@ -671,7 +684,17 @@ class _Operation:
     def __call__(self, *args, **kw):
         return _apply(self.f, "__call__", *args, **kw)
 
-    def reduce(self, a, axis=0, **kw):
+    def reduce(self, a, axis=np._globals._NoValue, **kw):
+        if axis is np._globals._NoValue:
+            axis = 0
+            if self.f.__name__ in ("minimum", "maximum"):
+                axis = None
+                if np.ndim(a) > 1:
+                    warnings.warn(
+                        "The default axis of masked extrema will change to 0",
+                        MaskedArrayFutureWarning,
+                        stacklevel=2,
+                    )
         return _apply(self.f, "reduce", a, axis=axis, **kw)
 
     def accumulate(self, a, axis=0, **kw):
@@ -758,7 +781,10 @@ def _reduce(name, a, axis=None, dtype=None, out=None, keepdims=False, **kw):
             y = getattr(np, name)(
                 x.data, axis=axis, keepdims=keepdims, where=valid, **kw
             )
-    return _result(y, n <= kw.get("ddof", 0), out)
+    invalid = n <= kw.get("ddof", 0)
+    if name in ("var", "std") and out is not None and np.ndim(y) == 0 and invalid:
+        y = 0
+    return _result(y, invalid, out)
 
 
 def _reducer(name):
@@ -1064,8 +1090,23 @@ def putmask(a, mask, values):
 
 
 def argsort(
-    a, axis=-1, kind=None, order=None, endwith=True, fill_value=None, *, stable=None
+    a,
+    axis=np._globals._NoValue,
+    kind=None,
+    order=None,
+    endwith=True,
+    fill_value=None,
+    *,
+    stable=None,
 ):
+    if axis is np._globals._NoValue:
+        axis = None
+        if np.ndim(a) > 1:
+            warnings.warn(
+                "The default axis of masked argsort will change to -1",
+                MaskedArrayFutureWarning,
+                stacklevel=2,
+            )
     if fill_value is None:
         fill_value = (minimum_fill_value if endwith else maximum_fill_value)(a)
     return np.argsort(

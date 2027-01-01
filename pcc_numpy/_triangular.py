@@ -43,7 +43,7 @@ def diagflat(v, k=0):
     result = ndarray((n, n), v.dtype)
     start = k if k >= 0 else -k * n
     for i in range(len(v)):
-        result._data[start + i * (n + 1)] = v._data[v._offset + i * v._strides[0]]
+        result._storage[start + i * (n + 1)] = v._storage[v._offset + i * v._strides[0]]
     return result
 
 
@@ -57,7 +57,7 @@ def tri(N, M=None, k=0, dtype=float, *, like=None):
     one = result.dtype.convert(1)
     for i in range(n):
         for j in range(min(m, i + k + 1)):
-            result._data[i * m + j] = one
+            result._storage[i * m + j] = one
     return result
 
 

@@ -8,7 +8,7 @@ from .exceptions import TooHardError
 
 
 def _bounds(a):
-    low = high = a._offset * a._data.pitch + a._data.offset
+    low = high = a._offset * a._storage.pitch + a._storage.offset
     for n, step in zip(a.shape, a.strides, strict=True):
         extent = step * (n - 1)
         low += min(0, extent)
@@ -20,12 +20,12 @@ def _locations(a):
     # Repeated broadcast entries have exactly one address.
     shape = tuple(n if s else 1 for n, s in zip(a.shape, a._strides, strict=True))
     for index in offsets(shape, a._strides, a._offset):
-        yield a._data.offset + index * a._data.pitch
+        yield a._storage.offset + index * a._storage.pitch
 
 
 def _overlap(a, b, max_work, conservative):
     a, b = asarray(a), asarray(b)
-    if a._data.raw is not b._data.raw or not a.nbytes or not b.nbytes:
+    if a._storage.raw is not b._storage.raw or not a.nbytes or not b.nbytes:
         return False
     low_a, high_a = _bounds(a)
     low_b, high_b = _bounds(b)
@@ -40,7 +40,7 @@ def _overlap(a, b, max_work, conservative):
         raise TooHardError("overlap requires an exact check")
     if low_a == low_b:
         return True
-    if a._data is b._data:
+    if a._storage is b._storage:
         # Native views address the same element grid. In that grid a
         # contiguous interval overlaps any view starting inside it.
         if (

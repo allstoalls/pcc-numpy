@@ -29,7 +29,7 @@ _MISSING = object()
 def _writable(a):
     if not isinstance(a, ndarray):
         raise TypeError("expected an array destination")
-    if a._data.readonly:
+    if a._storage.readonly:
         raise ValueError("assignment destination is read-only")
 
 
@@ -39,7 +39,7 @@ def _positions(a, shape):
 
 
 def _values(a):
-    return (a._data[i] for i in offsets(a.shape, a._strides, a._offset))
+    return (a._storage[i] for i in offsets(a.shape, a._strides, a._offset))
 
 
 def _convert(x, source, destination):
@@ -60,7 +60,7 @@ def broadcast_to(array, shape, subok=False):
     a = asarray(array)
     shape = normalize_shape(shape)
     view = a._view(shape, broadcast_strides(a.shape, a._strides, shape), a._offset)
-    view._data = a._data.toreadonly()
+    view._storage = a._storage.toreadonly()
     return view
 
 
@@ -137,7 +137,7 @@ def _pick(index, choices, dt, shape, mask=None):
     ):
         k = next(index)
         a = choices[k]
-        result._data[i] = _convert(a._data[positions[k]], a.dtype, dt)
+        result._storage[i] = _convert(a._storage[positions[k]], a.dtype, dt)
     return result
 
 
@@ -151,7 +151,7 @@ def where(condition, x=_MISSING, y=_MISSING, /):
     dt = _common([y, x], choices)
     shape = broadcast_shapes(mask.shape, *(a.shape for a in choices))
     return _pick(
-        (int(bool(mask._data[j])) for j in _positions(mask, shape)),
+        (int(bool(mask._storage[j])) for j in _positions(mask, shape)),
         choices,
         dt,
         shape,
@@ -196,9 +196,9 @@ def copyto(dst, src, casting="same_kind", where=True):
         raise TypeError("cannot copy with the requested casting rule")
     while source.ndim > dst.ndim and source.shape[0] == 1:
         source = source.squeeze(0)
-    if dst._data.raw is source._data.raw:
+    if dst._storage.raw is source._storage.raw:
         source = source.copy()
-    if dst._data.raw is mask._data.raw:
+    if dst._storage.raw is mask._storage.raw:
         mask = mask.copy()
     for j, i, k in zip(
         _positions(dst, dst.shape),
@@ -206,8 +206,8 @@ def copyto(dst, src, casting="same_kind", where=True):
         _positions(mask, dst.shape),
         strict=True,
     ):
-        if mask._data[k]:
-            dst._data[j] = _convert(source._data[i], source.dtype, dst.dtype)
+        if mask._storage[k]:
+            dst._storage[j] = _convert(source._storage[i], source.dtype, dst.dtype)
 
 
 def _mode(mode):
@@ -243,7 +243,7 @@ def take(a, indices, axis=None, out=None, mode="raise"):
     if mode != "raise":
         keys = keys.copy()
         for i in range(keys.size):
-            keys._data[i] = _bound(keys._data[i], a.shape[axis], mode)
+            keys._storage[i] = _bound(keys._storage[i], a.shape[axis], mode)
     if out is not None:
         _writable(out)
         if not can_cast(out, a.dtype):
@@ -270,7 +270,7 @@ def put(a, ind, v, mode="raise"):
     indices = list(_values(_indices(ind)))
     for i, k in enumerate(indices):
         j = _bound(k, a.size, mode)
-        a._data[_flat_position(a, j)] = values[i % len(values)]
+        a._storage[_flat_position(a, j)] = values[i % len(values)]
 
 
 def _masked_write(a, mask, values, sequential):
@@ -281,7 +281,7 @@ def _masked_write(a, mask, values, sequential):
     if isinstance(values, ndarray) and not can_cast(values, a.dtype):
         raise TypeError("cannot cast values safely to the destination dtype")
     source = list(_values(asarray(values, a.dtype)))
-    if mask._data.raw is a._data.raw:
+    if mask._storage.raw is a._storage.raw:
         mask = mask.copy()
     count = 0
     for i, (dest, use) in enumerate(
@@ -292,7 +292,7 @@ def _masked_write(a, mask, values, sequential):
                 if sequential:
                     raise ValueError("cannot insert from an empty array")
                 return
-            a._data[dest] = source[(count if sequential else i) % len(source)]
+            a._storage[dest] = source[(count if sequential else i) % len(source)]
             count += 1
 
 
@@ -332,7 +332,7 @@ def choose(a, choices, out=None, mode="raise"):
     def selected():
         for i in _positions(keys, shape):
             try:
-                yield _bound(keys._data[i], len(arrays), mode, False)
+                yield _bound(keys._storage[i], len(arrays), mode, False)
             except IndexError:
                 raise ValueError("invalid entry in choice array") from None
 
@@ -361,7 +361,7 @@ def take_along_axis(arr, indices, axis=-1):
     arr = asarray(arr)
     if axis is None:
         if indices.ndim != 1:
-            raise ValueError("indices must be one-dimensional when axis is None")
+            raise ValueError("indices must be a single dimension when axis is None")
         arr = arr.ravel()
         axis = 0
     else:
@@ -373,10 +373,10 @@ def put_along_axis(arr, indices, values, axis):
     _writable(arr)
     if axis is None:
         if indices.ndim != 1:
-            raise ValueError("indices must be one-dimensional when axis is None")
+            raise ValueError("indices must be a single dimension when axis is None")
         flat = arr.reshape(-1)
         flat[_make_along_axis_idx(flat.shape, indices, 0)] = values
-        if flat._data.raw is not arr._data.raw:
+        if flat._storage.raw is not arr._storage.raw:
             arr[...] = flat.reshape(arr.shape)
         return
     axis = normalize_axis_index(axis, arr.ndim)
@@ -408,7 +408,7 @@ def ravel_multi_index(multi_index, dims, mode="raise", order="C"):
         _mode(rule)
         for i, p in enumerate(_positions(a, result.shape)):
             try:
-                result._data[i] += _bound(a._data[p], n, rule, False) * step
+                result._storage[i] += _bound(a._storage[p], n, rule, False) * step
             except IndexError:
                 raise ValueError("invalid entry in coordinates array") from None
     return finish(result)
@@ -431,5 +431,5 @@ def unravel_index(indices, shape, order="C"):
         if not 0 <= index < total:
             raise ValueError("index out of bounds")
         for out, step, n in zip(result, steps, shape, strict=True):
-            out._data[i + out._offset] = index // step % n
+            out._storage[i + out._offset] = index // step % n
     return tuple(finish(a) for a in result)

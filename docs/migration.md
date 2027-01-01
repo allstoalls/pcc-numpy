@@ -23,6 +23,9 @@ All shipped implementations run as Python source.
   dependencies or namespace work. Reexports and assignments can require
   work even when there are no remaining definitions. Import edges do not
   capture dynamic dispatch, dtype protocols or every method call.
+- [tests.tsv](numpy-2.4.4/tests.tsv) records every upstream test module,
+  transferred fixture and both checksums. The [test guide](upstream-tests.md)
+  explains how to reproduce each group and identify pending modules.
 - [api.tsv](numpy-2.4.4/api.tsv) compares NumPy's top-level `__all__`,
   exported namespaces and selected submodules and classes. The exact scopes
   are in `public_rows`. For objects without `__all__` we use public names
@@ -110,8 +113,8 @@ affect the input. Regenerate the reports after changing source positions.
 The checked-in API inventory uses CPython 3.14.7 and the NumPy 2.4.4 wheel
 on macOS arm64. Exported types and platform-specific names can vary with the
 reference environment. The source inventory uses the same archive on all hosts.
-The tool verifies its SHA-256 before reading any entries and never extracts
-or executes code from the archive.
+The tool verifies the SHA-256 of the entire archive before reading entries.
+It reads the source as data. It never executes code from the archive.
 
 ```sh
 mkdir -p build/sources
@@ -119,5 +122,7 @@ curl -fL https://files.pythonhosted.org/packages/d7/9f/b8cef5bffa569759033adda94
 uv run --no-project --python 3.14 --with numpy==2.4.4 python tools/numpy_inventory.py build/sources/numpy-2.4.4.tar.gz --check
 ```
 
-Omit `--check` to refresh the reports. The tool writes only the inventory.
+Omit `--check` to refresh the reports. Both modes verify all mirrored tests
+and data. Use `--copy-tests` to regenerate the mirror and reports from the
+verified archive. This replaces the files listed in the test inventory.
 It leaves local implementations and the NumPy sources untouched.

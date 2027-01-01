@@ -23,3 +23,6 @@ def safe_eval(source):
     import ast
 
     return ast.literal_eval(source)
+
+
+from .format import drop_metadata as drop_metadata

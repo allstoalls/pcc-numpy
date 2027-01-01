@@ -15,6 +15,11 @@ import warnings
 from collections import Counter
 from pathlib import Path
 
+if __package__:
+    from . import numpy_upstream
+else:
+    import numpy_upstream
+
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "2.4.4"
 ARCHIVE_SHA256 = "2d390634c5182175533585cc89f3608a4682ccb173cc9bb940b2881c8d6f8fa0"
@@ -71,8 +76,16 @@ RELOCATIONS["testing/overrides.py"] = {
     "from numpy._core.overrides import": "from ..core.overrides import",
     "from numpy.lib import recfunctions": "from ..lib import recfunctions",
 }
+RELOCATIONS["ma/testutils.py"] = {
+    "import numpy as np": "import sys\nnp = sys.modules[__package__.rpartition('.')[0]]",
+    "import numpy._core.umath as umath": "from .. import _ops as umath",
+    "import numpy.testing": "from .. import testing",
+    "from numpy import ndarray": "from .. import ndarray",
+    "from numpy.testing import": "from ..testing import",
+}
 # Map individual definitions even when several upstream modules feed one local file.
 SELECTION = [
+    ("_typing/_array_like", "_typing/__init__", "_SupportsArray _SupportsArrayFunc"),
     ("_core/numeric", "_comparison", "allclose isclose array_equal"),
     (
         "_core/einsumfunc",
@@ -165,7 +178,7 @@ SELECTION = [
     (
         "lib/_iotools",
         "lib/_iotools",
-        "_decode_line _is_string_like _is_bytes_like has_nested_fields LineSplitter NameValidator str2bool ConverterError ConverterLockError ConversionWarning",
+        "_decode_line _is_string_like _is_bytes_like has_nested_fields LineSplitter NameValidator str2bool ConverterError ConverterLockError ConversionWarning flatten_dtype StringConverter easy_dtype",
     ),
     ("lib/_utils_impl", "lib/_utils_impl", "safe_eval"),
     ("fft/_helper", "fft/__init__", "fftfreq rfftfreq"),
@@ -202,7 +215,7 @@ SELECTION = [
     ("lib/_function_base_impl", "_iteration", "vectorize"),
     ("lib/_function_base_impl", "_statistics", "cov corrcoef quantile percentile"),
     ("lib/_nanfunctions_impl", "_statistics", "nanquantile nanpercentile"),
-    ("lib/_twodim_base_impl", "_statistics", "histogram2d"),
+    ("lib/_twodim_base_impl", "_statistics", "_histogram2d_dispatcher histogram2d"),
     (
         "lib/_histograms_impl",
         "_statistics",
@@ -216,7 +229,7 @@ SELECTION = [
     (
         "lib/_polynomial_impl",
         "_polynomials",
-        "polyder polyint polyadd polysub polymul polyval polydiv poly roots polyfit poly1d",
+        "polyder polyint polyadd polysub polymul polyval polydiv poly roots polyfit _raise_power poly1d",
     ),
     ("matrixlib/defmatrix", "_classes", "matrix asmatrix bmat"),
     ("_core/records", "_classes", "record recarray"),
@@ -313,7 +326,7 @@ SELECTION = [
     (
         "testing/_private/utils",
         "testing/__init__",
-        "assert_ assert_equal assert_almost_equal assert_array_compare assert_array_equal assert_array_almost_equal assert_array_less check_support_sve assert_raises assert_raises_regex measure assert_allclose assert_array_almost_equal_nulp assert_array_max_ulp assert_warns assert_no_warnings assert_no_gc_cycles",
+        "_assert_valid_refcount assert_ assert_equal assert_almost_equal assert_array_compare assert_array_equal assert_array_almost_equal assert_array_less check_support_sve assert_raises assert_raises_regex measure assert_allclose assert_array_almost_equal_nulp assert_array_max_ulp assert_warns assert_no_warnings assert_no_gc_cycles",
     ),
     (
         "linalg/_linalg",
@@ -876,6 +889,8 @@ def inventory(files, outside):
         "",
         f"[api.tsv](api.tsv) lists {len(api):,} names across {len(set(r[0] for r in api))} scopes. {sum(r[3] != 'missing' for r in top)} of {len(top)} top-level names resolve locally. {sum(r[2] == r[3] for r in api if r[0] != 'numpy'):,} of {len(api) - len(top):,} submodule and class entries match by category. Presence alone says nothing about signature, dtype, numerical accuracy or speed.",
         "",
+        "[tests.tsv](tests.tsv) pairs the upstream Python tests and data with import-relocated copies, checksums and [test groups](../upstream-tests.md).",
+        "",
         "## Pure Python rewrite checklist",
         "",
         f"Review the behavior of the {counts['rewrite']} implementation files below. A file can contain many kernels and a single Python implementation can cover several files. Existing partial implementations still need validation.",
@@ -936,8 +951,18 @@ def main():
         action="store_true",
         help="fail for stale reports without writing them",
     )
+    parser.add_argument(
+        "--copy-tests",
+        action="store_true",
+        help="Regenerate import-relocated Python tests and byte-identical data",
+    )
     args = parser.parse_args()
-    reports = inventory(*verified_files(args.sdist))
+    if args.check and args.copy_tests:
+        parser.error("cannot update tests in check mode")
+    files, outside = verified_files(args.sdist)
+    test_records = numpy_upstream.inventory(files, write=args.copy_tests)
+    reports = inventory(files, outside)
+    reports["tests.tsv"] = test_records
     if args.check:
         stale = [
             name

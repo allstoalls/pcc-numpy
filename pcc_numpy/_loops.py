@@ -32,6 +32,8 @@ def loop_types(name, inputs, common, requested=None):
     """Return the input calculation type and output types for one loop."""
     dt = common if requested is None else dtype(requested)
     if name in COMPARISONS + LOGICAL + PREDICATES:
+        if requested is not None and dt.kind == "O" and name in COMPARISONS:
+            return dt, (dt,)
         if requested is not None and dt.kind != "b":
             raise TypeError("predicate output must be boolean")
         if name == "isnat" and common.kind not in "mM":
@@ -178,10 +180,11 @@ def compute(name, x, y, dt, flags):
         if name in ("fmax", "fmin"):
             return y if x == NAT else x
         return NAT
-    if name == "add":
-        return x + y
-    if name == "subtract":
-        return x - y
+    if name in ("add", "subtract"):
+        result = x + y if name == "add" else x - y
+        if dt.kind in "fc" and result != result and x == x and y == y:
+            flags.add("invalid")
+        return result
     if name == "multiply":
         return x * y
     if name == "square":
@@ -323,6 +326,17 @@ def compute(name, x, y, dt, flags):
     if name == "frexp":
         return el.frexp(x)
     if name == "ldexp":
+        if dt.itemsize == 16:
+            from . import _extended
+
+            if isinstance(x, _extended.WideFloat):
+                n, d = x.as_integer_ratio()
+                power = max(-33000, min(33000, int(y)))
+                return _extended.decode(
+                    _extended._pack(
+                        n << max(0, power), d << max(0, -power), _extended.MANTISSA
+                    )
+                )
         return el.ldexp(x, int(y))
     if name == "copysign":
         return el.copysign(x, y)

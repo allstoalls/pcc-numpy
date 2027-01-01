@@ -8,13 +8,14 @@ from ._dtype import dtype as _dtype
 from ._layout import (
     broadcast_strides,
     c_strides,
+    check_size,
     index_layout,
     normalize_shape,
     offsets,
     reshape_strides,
     size_of,
 )
-from ._scalars import generic
+from ._scalars import generic, bind_array_methods
 from ._time import datetime64, parse_date, rescale
 from .lib.mixins import NDArrayOperatorsMixin
 
@@ -22,14 +23,22 @@ from .lib.mixins import NDArrayOperatorsMixin
 class flatiter:
     """Iterate in logical C order, including views with negative strides."""
 
-    __slots__ = ("base", "index", "_indices")
+    __slots__ = ("base", "_index", "_indices")
 
-    def copy(self):
+    @property
+    def index(self):
+        """Current flat index into the array."""
+        return self._index
+
+    def copy(self, /):
         return self.base.flatten()
+
+    def __array__(self, dtype=None, copy=None):
+        return asarray(self.base.ravel(), dtype=dtype, copy=copy)
 
     def __init__(self, array):
         self.base = array
-        self.index = 0
+        self._index = 0
         self._indices = offsets(array.shape, array._strides, array._offset)
 
     def __iter__(self):
@@ -37,7 +46,7 @@ class flatiter:
 
     def __next__(self):
         value = self.base._scalar(next(self._indices))
-        self.index += 1
+        self._index += 1
         return value
 
     def __len__(self):
@@ -75,25 +84,106 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
 
         return GenericAlias(cls, key)
 
-    def __init__(self, shape, dtype=float):
+    def __init__(
+        self,
+        shape,
+        dtype=float,
+        buffer=None,
+        offset=0,
+        strides=None,
+        order="C",
+        **kwargs,
+    ):
+        if type(self) is not ndarray and "_storage" in self.__dict__:
+            return
+        if kwargs:
+            raise TypeError("unsupported ndarray constructor arguments")
+        if order not in ("C", "F", None):
+            raise ValueError("order must be C or F")
         self._shape = normalize_shape(shape)
         self._dtype = _dtype(dtype)
         if self._dtype.subdtype:
             self._shape += self._dtype.shape
             self._dtype = self._dtype.base
-        self._data = self._dtype.allocate(self.size)
+        check_size(self.shape, self.itemsize)
         self._strides = c_strides(self.shape) if self.size else (0,) * self.ndim
+        if order == "F" and self.size:
+            self._strides = c_strides(self.shape[::-1])[::-1]
+        if strides is not None:
+            if len(strides) != self.ndim or any(s % self.itemsize for s in strides):
+                raise ValueError(
+                    "strides must be integral element offsets matching ndim"
+                )
+            self._strides = tuple(s // self.itemsize for s in strides)
+        self._base = buffer
         self._offset = 0
-        self._base = None
+        if buffer is None:
+            self._storage = self._dtype.allocate(self.size)
+            length = self.nbytes
+        else:
+            from ._storage import Buffer
 
-    def _view(self, shape, strides, offset):
-        view = object.__new__(ndarray)
+            if self.dtype.hasobject:
+                raise TypeError("cannot interpret raw memory as Python objects")
+            raw = memoryview(
+                buffer.data if isinstance(buffer, ndarray) else buffer
+            ).cast("B")
+            length = len(raw)
+            if offset < 0 or offset > length:
+                raise ValueError("invalid buffer offset")
+            self._storage = Buffer(self.dtype, 0, raw, offset, readonly=raw.readonly)
+        if (strides is not None or buffer is not None) and self.size:
+            spans = [
+                (d - 1) * s * self.itemsize for d, s in zip(self.shape, self._strides)
+            ]
+            if (
+                offset + sum(min(0, s) for s in spans) < 0
+                or offset + self.itemsize + sum(max(0, s) for s in spans) > length
+            ):
+                raise ValueError("strides are incompatible with shape and buffer")
+
+    def __array__(self, dtype=None, copy=None):
+        return asarray(self, dtype, copy=copy)
+
+    def __array_function__(self, func, types, args, kwargs):
+        from ._dispatch import ARRAY_FUNCTIONS
+
+        if func not in ARRAY_FUNCTIONS or not all(
+            issubclass(t, ndarray) for t in types
+        ):
+            return NotImplemented
+        return func.__wrapped__(*args, **kwargs)
+
+    def __bytes__(self):
+        return self.tobytes()
+
+    def __array_wrap__(self, obj, context=None, return_scalar=False, /):
+        if type(self) is ndarray and return_scalar and not obj.ndim:
+            return obj[()]
+        if type(obj) is type(self):
+            return obj
+        result = obj.view(type(self))
+        if hasattr(result, "__array_finalize__"):
+            result.__array_finalize__(self)
+        return result
+
+    def _view(self, shape, strides, offset, *, subok=True):
+        # Classes implementing their own indexing (matrix, recarray and
+        # masked arrays) wrap the base view after handling their metadata.
+        cls = (
+            type(self)
+            if subok and type(self).__getitem__ is ndarray.__getitem__
+            else ndarray
+        )
+        view = object.__new__(cls)
         view._shape = shape
         view._dtype = self._dtype
-        view._data = self._data
+        view._storage = self._storage
         view._strides = strides
         view._offset = offset
         view._base = self if self._base is None else self._base
+        if hasattr(view, "__array_finalize__"):
+            view.__array_finalize__(self)
         return view
 
     @property
@@ -114,6 +204,11 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     def shape(self):
         return self._shape
 
+    @shape.setter
+    def shape(self, shape):
+        view = self.reshape(shape, copy=False)
+        self._shape, self._strides = view.shape, view._strides
+
     @property
     def ndim(self):
         return len(self._shape)
@@ -128,16 +223,16 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
 
     @property
     def strides(self):
-        return tuple(step * self._data.pitch for step in self._strides)
+        return tuple(step * self._storage.pitch for step in self._strides)
 
     @property
     def nbytes(self):
         return self.itemsize * self.size
 
     def _scalar(self, i):
-        return self.dtype.scalar(self._data[i])
+        return self.dtype.scalar(self._storage[i])
 
-    def view(self, dtype=None, type=None):
+    def view(self, /, dtype=None, type=None):
         import builtins
 
         if isinstance(dtype, builtins.type) and issubclass(dtype, ndarray):
@@ -160,54 +255,58 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         if (
             not self.ndim
             or self.strides[-1] != self.itemsize
-            or self._data.pitch != self.itemsize
+            or self._storage.pitch != self.itemsize
         ):
             raise ValueError("changing itemsize requires a contiguous last axis")
         if not dt.itemsize or self.shape[-1] * self.itemsize % dt.itemsize:
             raise ValueError("incompatible new dtype size")
         from ._storage import Buffer
 
-        start = self._offset * self.itemsize + self._data.offset
+        start = self._offset * self.itemsize + self._storage.offset
         if start % dt.itemsize or any(x % dt.itemsize for x in self.strides[:-1]):
             raise ValueError("misaligned reinterpretation")
         shape = self.shape[:-1] + (self.shape[-1] * self.itemsize // dt.itemsize,)
         steps = tuple(x // dt.itemsize for x in self.strides[:-1]) + (1,)
         result = self._view(shape, steps, start // dt.itemsize)
         result._dtype = dt
-        result._data = Buffer(dt, 0, self._data.raw, readonly=self._data.readonly)
+        result._storage = Buffer(
+            dt, 0, self._storage.raw, readonly=self._storage.readonly
+        )
         return result
 
     def _field(self, dt, offset):
         if dt.subdtype:
             result = self._view(
                 self.shape + dt.shape,
-                tuple(s * self._data.pitch // dt.base.itemsize for s in self._strides)
+                tuple(
+                    s * self._storage.pitch // dt.base.itemsize for s in self._strides
+                )
                 + c_strides(dt.shape),
-                self._offset * self._data.pitch // dt.base.itemsize,
+                self._offset * self._storage.pitch // dt.base.itemsize,
             )
             result._dtype = dt.base
             from ._storage import Buffer
 
-            result._data = Buffer(
+            result._storage = Buffer(
                 dt.base,
                 0,
-                self._data.raw,
-                self._data.offset + offset,
-                readonly=self._data.readonly,
+                self._storage.raw,
+                self._storage.offset + offset,
+                readonly=self._storage.readonly,
             )
             return result
         result = self._view(self.shape, self._strides, self._offset)
         result._dtype = dt
-        result._data = self._data.field(dt, offset)
+        result._storage = self._storage.field(dt, offset)
         return result
 
-    def item(self, *args):
+    def item(self, /, *args):
         if not args:
             if self.size != 1:
                 raise ValueError(
                     "can only convert an array of size 1 to a Python scalar"
                 )
-            return self._data[self._offset]
+            return self._storage[self._offset]
         if len(args) == 1 and isinstance(args[0], int):
             return self.reshape(-1)._data_item(args[0])
         return self._data_item(args[0] if len(args) == 1 else args)
@@ -216,9 +315,9 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         _, _, start, scalar = index_layout(self.shape, self._strides, self._offset, key)
         if not scalar:
             raise ValueError("incorrect number of indices")
-        return self._data[start]
+        return self._storage[start]
 
-    def astype(self, dtype, order="K", casting="unsafe", subok=True, copy=True):
+    def astype(self, /, dtype, order="K", casting="unsafe", subok=True, copy=True):
         target = _dtype(dtype)
         if not can_cast(self.dtype, target, casting):
             raise TypeError("cannot cast according to the requested rule")
@@ -229,10 +328,13 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             and target == self.dtype
             and (order in ("A", "K") or order in ("C", "F") and self.flags[order])
         ):
-            return self
-        return arranged(self, order, target)
+            return self if subok else asarray(self)
+        result = arranged(self, order, target)
+        if subok and type(self) is not ndarray:
+            result = self.__array_wrap__(result)
+        return result
 
-    def tobytes(self, order="C"):
+    def tobytes(self, /, order="C"):
         if order == "F" or (order == "A" and self.flags.f_contiguous):
             return self.T.tobytes("C")
         if order == "A":
@@ -241,13 +343,13 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             raise NotImplementedError(
                 "tobytes requires a C-order traversal of non-object values"
             )
-        data = self._data
+        data = self._storage
         if data.pitch == self.itemsize and self._strides == c_strides(self.shape):
             start = self._offset * self.itemsize + data.offset
             return bytes(data.raw[start : start + self.nbytes])
-        return bytes(self.copy()._data.raw)
+        return bytes(self.copy()._storage.raw)
 
-    def fill(self, value):
+    def fill(self, /, value):
         self[...] = value
 
     @property
@@ -270,7 +372,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             return self._field(self.dtype.component, self.itemsize // 2)
         # Real inputs have a read-only imaginary part.
         result = ndarray(self.shape, self.dtype)
-        result._data = result._data.toreadonly()
+        result._storage = result._storage.toreadonly()
         return result
 
     def __iter__(self):
@@ -286,7 +388,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     def __index__(self):
         if self.ndim or self.dtype.kind not in "iu":
             raise TypeError("only integer scalar arrays can be used as indices")
-        return self._data[self._offset]
+        return self._storage[self._offset]
 
     def _number(self, cast):
         if self.ndim:
@@ -307,7 +409,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     def __bool__(self):
         if self.size != 1:
             raise ValueError("the truth value of this array is ambiguous")
-        return bool(self._data[self._offset])
+        return bool(self._storage[self._offset])
 
     def _fields_view(self, keys):
         if len(set(keys)) != len(keys):
@@ -322,7 +424,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
                 "itemsize": self.itemsize,
             }
         )
-        view._data = self._data.field(view.dtype, 0)
+        view._storage = self._storage.field(view.dtype, 0)
         return view
 
     def __getitem__(self, key):
@@ -354,7 +456,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         ):
             self[key][...] = value
             return
-        if self._data.readonly:
+        if self._storage.readonly:
             raise ValueError("assignment destination is read-only")
         full_mask = False
         if is_advanced(key):
@@ -373,8 +475,22 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             or (scalar and self.dtype.hasobject)
         ):
             number = self.dtype.convert(value)
+            if (
+                key is Ellipsis
+                and self.size > 1
+                and self._storage.pitch == self.itemsize
+                and not isinstance(self._storage.raw, list)
+                and (self.flags.c_contiguous or self.flags.f_contiguous)
+            ):
+                self._storage[self._offset] = number
+                pos = self._offset * self.itemsize + self._storage.offset
+                raw = self._storage.raw
+                raw[pos : pos + self.nbytes] = (
+                    bytes(raw[pos : pos + self.itemsize]) * self.size
+                )
+                return
             for target in targets:
-                self._data[target] = number
+                self._storage[target] = number
             return
         if self.dtype.fields is not None and not isinstance(value, ndarray):
             source = asarray(value, self.dtype)
@@ -388,21 +504,21 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             raise ValueError("cannot assign a sequence to a scalar")
         # All views retain the owner's exact memoryview. Snapshot before writing
         # through a second view of the same allocation, e.g. a[1:] = a[:-1].
-        if source._data.raw is self._data.raw:
+        if source._storage.raw is self._storage.raw:
             source = source.copy()
         while source.ndim > len(shape) and source.shape[0] == 1:
             source = source.squeeze(0)
         steps = broadcast_strides(source.shape, source._strides, shape)
         reads = offsets(shape, steps, source._offset)
         for dest, src in zip(targets, reads, strict=True):
-            value = source._data[src]
+            value = source._storage[src]
             if source.dtype.kind in "mM" and self.dtype.kind in "mM":
                 value = rescale(
                     value, source.dtype.unit, self.dtype.unit, source.dtype.kind == "M"
                 )
-            self._data[dest] = self.dtype.convert(value, casting=True)
+            self._storage[dest] = self.dtype.convert(value, casting=True)
 
-    def transpose(self, *axes):
+    def transpose(self, /, *axes):
         if not axes or (len(axes) == 1 and axes[0] is None):
             return self.T
         if len(axes) == 1 and isinstance(axes[0], (list, tuple, ndarray)):
@@ -416,14 +532,14 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             self._offset,
         )
 
-    def swapaxes(self, axis1, axis2):
+    def swapaxes(self, /, axis1, axis2):
         i = normalize_axis_index(axis1, self.ndim, "axis1")
         j = normalize_axis_index(axis2, self.ndim, "axis2")
         order = list(range(self.ndim))
         order[i], order[j] = order[j], order[i]
         return self.transpose(order)
 
-    def squeeze(self, axis=None):
+    def squeeze(self, /, axis=None):
         if axis is None:
             drop = [i for i, n in enumerate(self.shape) if n == 1]
         elif self.ndim == 0 and axis in (0, -1):
@@ -441,7 +557,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             self._offset,
         )
 
-    def reshape(self, *shape, order="C", copy=None):
+    def reshape(self, /, *shape, order="C", copy=None):
         if len(shape) == 1 and isinstance(shape[0], (list, tuple)):
             shape = shape[0]
         target = normalize_shape(shape, self.size)
@@ -456,25 +572,25 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             return self.copy().reshape(target)
         return self._view(target, steps, self._offset)
 
-    def copy(self, order="C"):
+    def copy(self, /, order="C"):
         from ._construction import arranged
 
         return arranged(self, order)
 
-    def flatten(self, order="C"):
+    def flatten(self, /, order="C"):
         return self.ravel(order).copy()
 
-    def repeat(self, repeats, axis=None):
+    def repeat(self, /, repeats, axis=None):
         from ._construction import repeat
 
         return repeat(self, repeats, axis)
 
-    def clip(self, min=None, max=None, out=None, **kwargs):
+    def clip(self, /, min=None, max=None, out=None, **kwargs):
         from ._math_extra import clip
 
         return clip(self, min, max, out=out, **kwargs)
 
-    def round(self, decimals=0, out=None):
+    def round(self, /, decimals=0, out=None):
         from ._math_extra import round
 
         return round(self, decimals, out=out)
@@ -482,7 +598,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     def __round__(self, ndigits=0):
         return self.round(ndigits)
 
-    def ravel(self, order="C"):
+    def ravel(self, /, order="C"):
         if order == "K":
             from ._sorting import _merge
 
@@ -496,12 +612,13 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             return result.copy()
         return result
 
-    def tolist(self):
+    def tolist(self, /):
         if self.ndim == 0:
-            return self._data[self._offset]
+            return self._storage[self._offset]
         if self.ndim == 1:
             return [
-                self._data[i] for i in offsets(self.shape, self._strides, self._offset)
+                self._storage[i]
+                for i in offsets(self.shape, self._strides, self._offset)
             ]
         return [self[i].tolist() for i in range(len(self))]
 
@@ -515,22 +632,22 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
 
         return array_str(self)
 
-    def conj(self):
+    def conj(self, /):
         from ._ops import conjugate
 
         return conjugate(self)
 
-    def conjugate(self):
+    def conjugate(self, /):
         from ._ops import conjugate
 
         return conjugate(self)
 
-    def sort(self, axis=-1, kind=None, order=None, *, stable=None):
+    def sort(self, /, axis=-1, kind=None, order=None, *, stable=None):
         from ._sorting import _arrange, _kind
 
         return _arrange(self, axis, _kind(kind, stable), order, inplace=True)
 
-    def argsort(self, axis=-1, kind=None, order=None, *, stable=None):
+    def argsort(self, /, axis=-1, kind=None, order=None, *, stable=None):
         from ._sorting import argsort
 
         return argsort(self, axis, kind, order, stable=stable)
@@ -545,32 +662,32 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
 
         return argpartition(self, kth, axis, kind, order)
 
-    def searchsorted(self, v, side="left", sorter=None):
+    def searchsorted(self, /, v, side="left", sorter=None):
         from ._sorting import searchsorted
 
         return searchsorted(self, v, side, sorter)
 
-    def nonzero(self):
+    def nonzero(self, /):
         from ._selection import nonzero
 
         return nonzero(self)
 
-    def take(self, indices, axis=None, out=None, mode="raise"):
+    def take(self, /, indices, axis=None, out=None, mode="raise"):
         from ._selection import take
 
         return take(self, indices, axis, out, mode)
 
-    def put(self, indices, values, mode="raise"):
+    def put(self, /, indices, values, mode="raise"):
         from ._selection import put
 
         return put(self, indices, values, mode)
 
-    def choose(self, choices, out=None, mode="raise"):
+    def choose(self, /, choices, out=None, mode="raise"):
         from ._selection import choose
 
         return choose(self, choices, out, mode)
 
-    def compress(self, condition, axis=None, out=None):
+    def compress(self, /, condition, axis=None, out=None):
         from ._selection import compress
 
         return compress(condition, self, axis, out)
@@ -580,77 +697,77 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
 
         return dot(self, b, out=out)
 
-    def diagonal(self, offset=0, axis1=0, axis2=1):
+    def diagonal(self, /, offset=0, axis1=0, axis2=1):
         from ._products import diagonal
 
         return diagonal(self, offset, axis1, axis2)
 
-    def trace(self, offset=0, axis1=0, axis2=1, dtype=None, out=None):
+    def trace(self, /, offset=0, axis1=0, axis2=1, dtype=None, out=None):
         from ._products import trace
 
         return trace(self, offset, axis1, axis2, dtype, out)
 
-    def sum(self, *args, **kwargs):
+    def sum(self, /, *args, **kwargs):
         from ._reductions import sum
 
         return sum(self, *args, **kwargs)
 
-    def prod(self, *args, **kwargs):
+    def prod(self, /, *args, **kwargs):
         from ._reductions import prod
 
         return prod(self, *args, **kwargs)
 
-    def all(self, *args, **kwargs):
+    def all(self, /, *args, **kwargs):
         from ._reductions import all
 
         return all(self, *args, **kwargs)
 
-    def any(self, *args, **kwargs):
+    def any(self, /, *args, **kwargs):
         from ._reductions import any
 
         return any(self, *args, **kwargs)
 
-    def min(self, *args, **kwargs):
+    def min(self, /, *args, **kwargs):
         from ._reductions import min
 
         return min(self, *args, **kwargs)
 
-    def max(self, *args, **kwargs):
+    def max(self, /, *args, **kwargs):
         from ._reductions import max
 
         return max(self, *args, **kwargs)
 
-    def mean(self, *args, **kwargs):
+    def mean(self, /, *args, **kwargs):
         from ._reductions import mean
 
         return mean(self, *args, **kwargs)
 
-    def var(self, *args, **kwargs):
+    def var(self, /, *args, **kwargs):
         from ._reductions import var
 
         return var(self, *args, **kwargs)
 
-    def std(self, *args, **kwargs):
+    def std(self, /, *args, **kwargs):
         from ._reductions import std
 
         return std(self, *args, **kwargs)
 
-    def argmin(self, *args, **kwargs):
+    def argmin(self, /, *args, **kwargs):
         from ._reductions import argmin
 
         return argmin(self, *args, **kwargs)
 
-    def argmax(self, *args, **kwargs):
+    def argmax(self, /, *args, **kwargs):
         from ._reductions import argmax
 
         return argmax(self, *args, **kwargs)
 
-    def cumsum(self, *args, **kwargs):
+    def cumsum(self, /, *args, **kwargs):
         from ._reductions import cumsum
 
         return cumsum(self, *args, **kwargs)
 
-    def cumprod(self, *args, **kwargs):
+    def cumprod(self, /, *args, **kwargs):
         from ._reductions import cumprod
 
         return cumprod(self, *args, **kwargs)
@@ -679,6 +796,23 @@ def _flatten(value, flat, record):
     return (len(value),) + (inner or ())
 
 
+def _object_shape(value):
+    # Walk one axis at a time. At the first disagreement the remaining
+    # sequences become object references, preserving their identity.
+    items = [value]
+    shape = ()
+    while items and all(
+        isinstance(item, (list, tuple, range, ndarray)) and getattr(item, "ndim", 1) > 0
+        for item in items
+    ):
+        size = len(items[0])
+        if any(len(item) != size for item in items):
+            break
+        shape += (size,)
+        items = [part for item in items for part in item]
+    return shape, items
+
+
 def _inferred(flat):
     if not flat:
         return _dtype(float)
@@ -692,11 +826,36 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
     if order not in ("K", "C", "A", "F"):
         raise ValueError("invalid order")
     dt = _dtype(dtype) if dtype is not None else None
+    if (
+        not isinstance(obj, ndarray)
+        and not hasattr(obj, "__array__")
+        and hasattr(obj, "__array_interface__")
+    ):
+        interface = obj.__array_interface__
+        if (
+            isinstance(interface, dict)
+            and "data" in interface
+            and not isinstance(interface["data"], tuple)
+        ):
+            obj = ndarray(
+                interface["shape"],
+                interface["typestr"],
+                buffer=interface["data"],
+                offset=interface.get("offset", 0),
+                strides=interface.get("strides"),
+            )
     if not isinstance(obj, ndarray) and hasattr(obj, "__array__"):
-        obj = obj.__array__(dtype=dt, copy=copy)
+        obj = obj.__array__(dt, copy=copy)
         if not isinstance(obj, ndarray):
             raise TypeError("__array__ must return a pcc_numpy array")
     if isinstance(obj, ndarray):
+        if (
+            dt is not None
+            and not dt.itemsize
+            and dt.kind in "SU"
+            and obj.dtype.kind == dt.kind
+        ):
+            dt = obj.dtype
         dt = dt or obj.dtype
         if (
             copy is not True
@@ -706,7 +865,9 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
             if subok or type(obj) is ndarray:
                 result = obj
             else:
-                result = ndarray._view(obj, obj.shape, obj._strides, obj._offset)
+                result = ndarray._view(
+                    obj, obj.shape, obj._strides, obj._offset, subok=False
+                )
                 result._base = obj
         else:
             if copy is False:
@@ -718,7 +879,10 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
         if copy is False:
             raise ValueError("a copy is required")
         flat = []
-        shape = _flatten(obj, flat, dt is not None and dt.fields is not None)
+        if dt is not None and dt.kind == "O":
+            shape, flat = _object_shape(obj)
+        else:
+            shape = _flatten(obj, flat, dt is not None and dt.fields is not None)
         dt = dt or _inferred(flat)
         if dt.kind in "SU" and not dt.itemsize:
             dt = _dtype(
@@ -743,7 +907,7 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
                 dt = promote_types(dt, _dtype("M8[" + unit + "]"))
         result = ndarray(shape, dt)
         for index, value in enumerate(flat):
-            result._data[index] = dt.convert(value)
+            result._storage[index] = dt.convert(value)
     if order == "F" and not result.flags.f_contiguous:
         result = result.copy("F")
     if result.ndim < ndmin:
@@ -835,11 +999,11 @@ def arange(start, stop=None, step=1, dtype=None):
         raise TypeError("arange with boolean dtype is limited to length two")
     if count:
         first = result.dtype.convert(start)
-        result._data[0] = first
+        result._storage[0] = first
     if count > 1:
         delta = result.dtype.convert(start + step) - first
         for i in range(1, count):
-            result._data[i] = result.dtype.convert(first + i * delta, casting=True)
+            result._storage[i] = result.dtype.convert(first + i * delta, casting=True)
     return result
 
 
@@ -856,8 +1020,16 @@ def isscalar(value):
 
 
 def iscomplexobj(x):
-    return asarray(x).dtype.kind == "c"
+    from ._scalars import complexfloating
+
+    try:
+        return issubclass(x.dtype.type, complexfloating)
+    except (AttributeError, TypeError):
+        return asarray(x).dtype.kind == "c"
 
 
 def isrealobj(x):
     return not iscomplexobj(x)
+
+
+bind_array_methods(ndarray)

@@ -18,18 +18,18 @@ def as_strided(x, shape=None, strides=None, subok=False, writeable=True):
     strides = (
         a.strides if strides is None else tuple(operator.index(s) for s in strides)
     )
-    pitch = a._data.pitch
+    pitch = a._storage.pitch
     if len(shape) != len(strides):
         raise ValueError("stride vector and shape must have equal rank")
     if any(s % pitch for s in strides):
         raise ValueError("strides must align to the element grid")
     view = a._view(shape, tuple(s // pitch for s in strides), a._offset)
     lo, hi = _bounds(view)
-    limit = len(a._data.raw) * (pitch if a.dtype.hasobject else 1)
+    limit = len(a._storage.raw) * (pitch if a.dtype.hasobject else 1)
     if view.size and (lo < 0 or hi > limit):
         raise ValueError("view would exceed the array buffer")
     if not writeable:
-        view._data = view._data.toreadonly()
+        view._storage = view._storage.toreadonly()
     return view
 
 
