@@ -151,7 +151,12 @@ SELECTION = [
     ("_core/einsumfunc", "_products", "bmm_einsum einsum"),
     ("_core/numeric", "_tensor", "tensordot"),
     ("lib/_shape_base_impl", "_tensor", "kron"),
-    ("_core/numerictypes", "_core/numerictypes", "issubclass_"),
+    ("_core/_dtype", "_core/numerictypes", "_kind_name"),
+    (
+        "_core/numerictypes",
+        "_core/numerictypes",
+        "issubclass_ maximum_sctype issctype obj2sctype sctype2char",
+    ),
     (
         "_core/_internal",
         "_core/_internal",
@@ -275,7 +280,11 @@ SELECTION = [
         "linalg/__init__",
         "_assert_stacked_square cross matrix_power tensorinv tensorsolve matrix_norm vector_norm",
     ),
-    ("lib/_stride_tricks_impl", "lib/stride_tricks", "DummyArray sliding_window_view"),
+    (
+        "lib/_stride_tricks_impl",
+        "lib/stride_tricks",
+        "DummyArray sliding_window_view _broadcast_shape",
+    ),
     (
         "lib/recfunctions",
         "lib/recfunctions",
@@ -294,7 +303,7 @@ SELECTION = [
     (
         "testing/_private/utils",
         "testing/_support",
-        "KnownFailureException IgnoreException assert_string_equal print_assert_equal runstring rundocs decorate_methods tempdir temppath clear_and_catch_warnings suppress_warnings break_cycles run_threaded build_err_msg assert_approx_equal requires_memory check_free_memory _parse_size _get_mem_available",
+        "KnownFailureException IgnoreException assert_string_equal print_assert_equal runstring rundocs decorate_methods tempdir temppath clear_and_catch_warnings suppress_warnings break_cycles run_threaded build_err_msg assert_approx_equal requires_memory check_free_memory _parse_size _get_mem_available _get_glibc_version",
     ),
     (
         "lib/_format_impl",

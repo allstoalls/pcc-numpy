@@ -43,6 +43,10 @@ GROUPS = {
         lib/_datasource matrixlib/defmatrix matrixlib/masked_matrix ma/subclassing
         _core/casting_floatingpoint_errors lib/nanfunctions lib/index_tricks lib/format lib/loadtxt
     """.split(),
+    "precision": """
+        _core/umath_accuracy _core/umath_complex _core/indexing _core/hashtable
+        _core/numerictypes lib/stride_tricks package/warnings
+    """.split(),
     "scalars": """
         _core/nep50_promotions _core/protocols _core/scalar_ctors ma/regression
         package/_all__ lib/regression typing/runtime

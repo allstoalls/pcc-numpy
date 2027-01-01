@@ -637,7 +637,7 @@ def nanstd(
     )
 
 
-def _median(a, axis, out, keepdims, skip_nan):
+def _median(a, axis, out, keepdims, skip_nan, *, warn_empty=True):
     from ._sorting import _permutation, order_key
     from ._time import NAT
 
@@ -648,7 +648,7 @@ def _median(a, axis, out, keepdims, skip_nan):
     result = ndarray(
         _shape(a, axes, keepdims), float if a.dtype.kind in "biu" else a.dtype
     )
-    if not a.size and result.size:
+    if warn_empty and not a.size and result.size:
         warnings.warn("Mean of empty slice", RuntimeWarning, stacklevel=3)
     for j, group in enumerate(_groups(a, axes, True)):
         numbers = []
@@ -660,7 +660,7 @@ def _median(a, axis, out, keepdims, skip_nan):
                 break
             numbers.append(x)
         n = len(numbers)
-        if not n and a.size and skip_nan:
+        if warn_empty and not n and a.size and skip_nan:
             warnings.warn("All-NaN slice encountered", RuntimeWarning, stacklevel=3)
         if n:
             lo, hi = (n - 1) // 2, n // 2

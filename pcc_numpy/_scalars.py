@@ -529,6 +529,8 @@ class int32(_IntValue, signedinteger):
 
 
 class int64(_IntValue, signedinteger):
+    """Signed int64 scalar in the interval [-2**63, 2**63)."""
+
     pass
 
 
@@ -598,6 +600,16 @@ class float64(floating, float):
 
 
 class complex128(complexfloating, complex):
+    def __pow__(self, other):
+        from ._ops import power
+
+        return power(self, other)
+
+    def __rpow__(self, other):
+        from ._ops import power
+
+        return power(other, self)
+
     def __new__(cls, value=0, imag=_UNSET):
         value = _complex_parts(value, imag)
         if isinstance(value, (tuple, list)):

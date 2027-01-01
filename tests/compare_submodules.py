@@ -25,6 +25,31 @@ class ModuleComparison(unittest.TestCase):
             self.assertEqual(a.dtype.descr, b.dtype.descr)
             self.assertEqual(a.tolist(), b.tolist())
 
+    def test_complex_special_values_and_unary_loops(self):
+        def unary(m):
+            return sorted(
+                k
+                for k, f in vars(m._core.umath).items()
+                if isinstance(f, m.ufunc) and "O->O" in f.types
+            )
+
+        self.assertEqual(unary(np), unary(ref))
+
+        def components(m):
+            from itertools import product
+
+            vals = [0.0, -0.0, 1.0, -1.0, m.inf, -m.inf, m.nan]
+            a = m.array([complex(x, y) for x, y in product(vals, repeat=2)])
+            with m.errstate(all="ignore"):
+                for v in (m.exp(a), m.log(a), m.sqrt(a), a**2):
+                    yield v.real.tolist()
+                    yield v.imag.tolist()
+
+        for actual, expected in zip(components(np), components(ref), strict=True):
+            ref.testing.assert_allclose(
+                actual, expected, atol=1e-15, rtol=1e-15, equal_nan=True
+            )
+
     def test_time_units_and_calendar(self):
         def observations(m):
             dates = m.array(["1969-12-31", "1900-03-01", "2000-02-29", "NaT"], "M8")

@@ -44,7 +44,7 @@ class flatiter:
     def copy(self, /):
         return self.base.flatten()
 
-    def __array__(self, dtype=None, copy=None):
+    def __array__(self, /, dtype=None, copy=None):
         return asarray(self.base.ravel(), dtype=dtype, copy=copy)
 
     def __init__(self, array):
@@ -63,19 +63,85 @@ class flatiter:
     def __len__(self):
         return self.base.size
 
+    def _normalize(self, key, assign):
+        from ._scalars import bool_
+        import warnings
+
+        invalid = "only integers, slices (`:`), ellipsis (`...`) and integer or boolean arrays are valid indices"
+        if isinstance(key, tuple):
+            if not key:
+                if assign:
+                    raise IndexError(
+                        "Assigning to a flat iterator with a 0-D index is not supported"
+                    )
+                return slice(None)
+            if len(key) > 1:
+                raise IndexError(
+                    f"too many indices for flat iterator: flat iterator is 1-dimensional, but {len(key)} were indexed"
+                )
+            key = key[0]
+        if key is Ellipsis:
+            return slice(None)
+        if isinstance(key, slice):
+            return key
+        if (
+            isinstance(key, (bool, bool_))
+            or isinstance(key, ndarray)
+            and not key.ndim
+            and key.dtype.kind == "b"
+        ):
+            warnings.warn(
+                "Using a 0-dimensional boolean index on a flat iterator is deprecated",
+                DeprecationWarning,
+                stacklevel=3,
+            )
+            return 0 if key else slice(0)
+        if not isinstance(key, ndarray) and hasattr(key, "__index__"):
+            return key.__index__()
+        if key is None:
+            raise IndexError(invalid)
+        if isinstance(key, flatiter):
+            key = key.copy() if len(key) else []
+        indices = asarray(key)
+        if not isinstance(key, ndarray):
+            if not indices.size:
+                return indices.astype(int)
+            if indices.dtype.kind == "b":
+                raise IndexError("boolean indices for iterators are not supported")
+            if indices.dtype.kind == "f":
+                warnings.warn(
+                    "Invalid non-array indices for iterator objects are deprecated",
+                    DeprecationWarning,
+                    stacklevel=3,
+                )
+                return indices.astype(int)
+        if indices.dtype.kind == "b":
+            if indices.shape != (len(self),):
+                raise IndexError("boolean index did not match indexed flat iterator")
+        elif indices.dtype.kind not in "iu":
+            raise IndexError(invalid)
+        return indices
+
     def __getitem__(self, key):
+        key = self._normalize(key, False)
         value = self.base.reshape(-1)[key]
-        return value.copy() if isinstance(value, ndarray) else value
+        return (
+            value.copy()
+            if isinstance(value, ndarray) and isinstance(key, slice)
+            else value
+        )
 
     def __setitem__(self, key, value):
         from ._selection import put
 
+        key = self._normalize(key, True)
         if isinstance(key, slice):
-            put(self.base, range(self.base.size)[key], value)
-        elif is_advanced(key):
-            put(self.base, arange(self.base.size)[key], value)
-        else:
-            put(self.base, key, value)
+            key = range(self.base.size)[key]
+        elif isinstance(key, ndarray) and key.dtype.kind == "b":
+            from ._advanced import coordinates
+
+            key = coordinates(key)[0]
+        put(self.base, key, value)
 
     @property
     def coords(self):
@@ -246,7 +312,9 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         view._storage = self._storage
         view._strides = strides
         view._offset = offset
-        view._base = self if self._base is None else self._base
+        view._base = (
+            self if self._base is None or type(self) is not ndarray else self._base
+        )
         if hasattr(view, "__array_finalize__"):
             view.__array_finalize__(self)
         return view
@@ -264,6 +332,17 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     @property
     def dtype(self):
         return self._dtype
+
+    @dtype.setter
+    def dtype(self, value):
+        if self.dtype == value:
+            return
+        view = self.view(value)
+        self._dtype = view.dtype
+        self._shape = view.shape
+        self._strides = view._strides
+        self._offset = view._offset
+        self._storage = view._storage
 
     @property
     def shape(self):
@@ -595,6 +674,15 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             return
         if self._storage.readonly:
             raise ValueError("assignment destination is read-only")
+        if getattr(self, "_warn_on_write", False):
+            import warnings
+
+            warnings.warn(
+                "Writing to overlapping broadcast arrays is deprecated. Make a copy before writing.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            self._warn_on_write = False
         full_mask = False
         if is_advanced(key):
             selection = Selection(self, key)
@@ -606,6 +694,10 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
                 self._shape, self._strides, self._offset, key
             )
             targets = offsets(shape, strides, start)
+        if isinstance(value, memoryview) and self.dtype.kind != "O":
+            value = value.tolist()
+        if self.dtype.char == "c" and isinstance(value, (str, bytes)) and shape:
+            value = [value[i : i + 1] for i in range(len(value))]
         if (
             not isinstance(value, (ndarray, list, tuple, range))
             or (isinstance(value, tuple) and self.dtype.fields is not None)
@@ -632,7 +724,9 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             for target in targets:
                 self._storage[target] = number
             return
-        if self.dtype.fields is not None and not isinstance(value, ndarray):
+        if (self.dtype.fields is not None or self.dtype.kind == "O") and not isinstance(
+            value, ndarray
+        ):
             source = asarray(value, self.dtype)
         else:
             source = asarray(value)
@@ -648,7 +742,22 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             source = source.copy()
         while source.ndim > len(shape) and source.shape[0] == 1:
             source = source.squeeze(0)
-        steps = broadcast_strides(source.shape, source._strides, shape)
+        if source.dtype.kind == "c" and self.dtype.kind in "iuf":
+            import warnings
+            from .exceptions import ComplexWarning
+
+            warnings.warn(
+                "Casting complex values to real discards the imaginary part",
+                ComplexWarning,
+                stacklevel=2,
+            )
+        try:
+            steps = broadcast_strides(source.shape, source._strides, shape)
+        except ValueError:
+            target_shape = str(shape).replace(" ", "")
+            raise ValueError(
+                f"could not broadcast input array from shape {source.shape} into shape {target_shape}"
+            ) from None
         reads = offsets(shape, steps, source._offset)
         flags = set()
         for dest, src in zip(targets, reads, strict=True):
@@ -1038,7 +1147,6 @@ def _inferred(flat):
 
 def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
     if isinstance(dtype, str) and dtype == "c":
-        dtype = "S1"
         if isinstance(obj, (bytes, str)):
             obj = [obj[i : i + 1] for i in range(len(obj))]
     if order not in ("K", "C", "A", "F"):
@@ -1143,7 +1251,11 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
             shape, flat = _object_shape(obj)
         else:
             shape = _flatten(obj, flat, dt is not None and dt.fields is not None)
-        dt = dt or _inferred(flat)
+        if dt is None:
+            dt = _inferred(flat)
+            if dt.kind == "O":
+                # Preserve zero-dimensional arrays as objects during discovery.
+                shape, flat = _object_shape(obj)
         if dt.kind in "SU" and not dt.itemsize:
             dt = _dtype(
                 dt.kind
@@ -1177,11 +1289,24 @@ def asarray(obj, dtype=None, order=None, *, copy=None):
     return array(obj, dtype, order=order or "K", copy=copy)
 
 
-def zeros(shape, dtype=float, order="C"):
-    return empty(shape, dtype, order)
-
-
 def empty(shape, dtype=float, order="C"):
+    a = zeros(shape, dtype, order)
+    if a.dtype.hasobject and a.dtype.kind != "T":
+
+        def initial(t):
+            if t.fields is not None:
+                return tuple(initial(field) for field, offset in t.fields.values())
+            if t.subdtype:
+                return (initial(t.base),) * size_of(t.shape)
+            if t.kind == "O":
+                return None
+            return t.convert(0)
+
+        a._storage.raw[:] = [initial(a.dtype)] * a.size
+    return a
+
+
+def zeros(shape, dtype=float, order="C"):
     if order not in ("C", "F"):
         raise ValueError("order must be C or F")
     a = ndarray(shape, dtype)

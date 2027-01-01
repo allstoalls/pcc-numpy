@@ -1,4 +1,4 @@
-"""Python text reader for the loadtxt array interface."""
+"""Low-level array, numeric and text input interfaces."""
 
 import codecs
 from itertools import islice
@@ -9,6 +9,18 @@ from .._array import asarray, empty
 from .._dispatch import _ArrayFunctionDispatcher as _ArrayFunctionDispatcher
 from .._dtype import dtype as descriptor
 from .._layout import size_of
+
+
+# The Python loops have no architecture-specific SIMD dispatch.
+__cpu_features__ = {}
+PZERO = 0.0
+NZERO = -0.0
+
+
+def _arg(z):
+    from .._functions import angle
+
+    return angle(z)
 
 
 def _text(value, encoding):

@@ -162,6 +162,7 @@ def assert_no_warnings(*args, **kwargs):
 
 
 from ._support import (
+    _glibc_older_than as _glibc_older_than,
     requires_memory as requires_memory,
     KnownFailureException,
     IgnoreException,

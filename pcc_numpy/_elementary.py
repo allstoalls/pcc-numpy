@@ -224,6 +224,12 @@ def _complex_log(z):
 
 def _complex_sqrt(z):
     r, i = z.real, z.imag
+    if abs(i) == inf:
+        return complex(inf, i)
+    if r == inf:
+        return complex(inf, i if i != i else copysign(0.0, i))
+    if r == -inf:
+        return complex(nan if i != i else 0.0, copysign(inf, i))
     v = sqrt(0.5 * hypot(r, i) + 0.5 * abs(r))
     w = abs(i) / (2 * v) if v else 0.0
     return complex(v if r >= 0 else w, copysign(w if r >= 0 else v, i))
@@ -236,11 +242,29 @@ def complex_unary(name, x):
     if name in ("log", "log1p", "log2", "log10"):
         if name == "log1p":
             return _complex_log(1 + x)
-        return _complex_log(x) / {"log": 1, "log2": _ln2, "log10": _ln10}[name]
+        result = _complex_log(x)
+        if name == "log":
+            return result
+        scale = _ln2 if name == "log2" else _ln10
+        return complex(result.real / scale, result.imag / scale)
     if name in ("exp", "exp2", "expm1"):
         factor = _ln2 if name == "exp2" else 1
+        offset = 1 if name == "expm1" else 0
+        if b == 0:
+            return complex(expm1(a) if offset else exp(a * factor), b)
+        if not finite(b):
+            if a == -inf:
+                return complex(-offset, copysign(0.0, b))
+            # Darwin cexp differs from glibc for a negative infinite phase.
+            if a == inf and b == -inf:
+                import sys
+
+                if sys.platform == "darwin":
+                    return complex(nan, nan)
+            return complex(inf if a == inf else nan, nan)
         s, c = sincos(b * factor)
-        return complex(c, s) * exp(a * factor) - (1 if name == "expm1" else 0)
+        magnitude = exp(a * factor)
+        return complex(c * magnitude - offset, s * magnitude)
     if name in ("sin", "cos", "tan"):
         s, c = sincos(a)
         sh, ch = unary("sinh", b), unary("cosh", b)

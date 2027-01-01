@@ -153,7 +153,28 @@ def _scalar_code(cls):
     return "O"
 
 
-class dtype:
+class _DTypeMeta(type):
+    """Share builtin numeric descriptors across scalar types and dtype aliases."""
+
+    _native = {}
+
+    def __call__(cls, *args, **kwargs):
+        if cls is dtype and len(args) == 1 and not kwargs:
+            value = args[0]
+            if type(value) is str:
+                code = _NAMES.get(value, value)
+            elif isinstance(value, type):
+                code = _BUILTINS.get(value)
+            else:
+                code = None
+            if code in _TYPES and _TYPES[code][0] in "biufc":
+                if code not in cls._native:
+                    cls._native[code] = super().__call__(code)
+                return cls._native[code]
+        return super().__call__(*args, **kwargs)
+
+
+class dtype(metaclass=_DTypeMeta):
     """Describe one array element, including byte order and optional fields."""
 
     alignment = _metadata_field("alignment")
@@ -197,6 +218,10 @@ class dtype:
 
     def __new__(cls, spec=None, align=False, copy=False, metadata=None):
         if cls is dtype:
+            if type(spec) is int:
+                raise TypeError("an integer is not a dtype")
+            if isinstance(spec, s.generic):
+                spec = spec.dtype
             from .dtypes import _CLASSES
 
             spec = _subarray_string(spec)
@@ -211,7 +236,7 @@ class dtype:
                 key = spec.lstrip("|=<>").partition("[")[0]
                 if len(key) > 1 and key[0] in "aSUV" and key[1:].isdigit():
                     key = key[0]
-                code = _NAMES.get(key, key)
+                code = "S" if key == "c" else _NAMES.get(key, key)
             elif isinstance(spec, tuple) and len(spec) == 2:
                 base = dtype(spec[0])
                 code = (
@@ -242,6 +267,8 @@ class dtype:
                 stacklevel=2,
             )
         spec = _subarray_string(spec)
+        if isinstance(spec, s.generic):
+            spec = spec.dtype
         self.fields = None
         self.names = None
         self.subdtype = None
@@ -298,6 +325,11 @@ class dtype:
         if isinstance(spec, int) and getattr(self, "_code", None) in ("S", "U", "V"):
             spec = self._code + str(spec)
         if isinstance(spec, type):
+            if issubclass(spec, s.generic) and getattr(spec, "_object_scalar", False):
+                self.__init__("O", metadata=metadata)
+                self.type = spec
+                self.name = spec.__name__
+                return
             spec = _scalar_code(spec)
         if not isinstance(spec, str) or not spec:
             raise TypeError(f"Cannot interpret {spec!r} as a data type")
@@ -311,10 +343,14 @@ class dtype:
         if len(spec) > 1 and spec[0] in "aSUV" and spec[1:].isdigit():
             length = int(spec[1:])
             spec = spec[0]
-        self.char = _NAMES.get(spec, spec)
+        if spec == "c":
+            length = 1
+        self.char = "S" if spec == "c" else _NAMES.get(spec, spec)
         if self.char not in _TYPES:
             raise TypeError(f"unknown dtype {spec!r}")
         self.kind, self.itemsize, self.num, self.type = _TYPES[self.char]
+        if spec == "c":
+            self.char = "c"
         kind = self.kind
         if self.unit != "generic" and kind not in "Mm":
             raise TypeError("only time dtypes have units")
@@ -527,6 +563,8 @@ class dtype:
                 other = dtype(other)
             except (TypeError, ValueError):
                 return False
+        if self.kind == other.kind == "O":
+            return self.type is other.type
         if self.kind == other.kind == "T":
             return self.coerce == other.coerce and self.same_na(other)
         return (
@@ -609,6 +647,8 @@ class dtype:
                 raise ValueError("incorrect field shape")
             return tuple(self.base.convert(v, casting) for v in value)
         if k == "O":
+            if self.type is not s.object_ and not isinstance(value, self.type):
+                return self.type(value)
             return value
         if k == "T":
             if hasattr(self, "na_object") and value is self.na_object:
@@ -681,7 +721,7 @@ class dtype:
         value = self.convert(value, casting)
         if self.kind in "mM":
             return self.type(value, self.unit)
-        if self.fields is not None:
+        if self.kind == "V":
             return s.void(value, self)
         if self.kind in "OVT":
             return value
@@ -883,10 +923,17 @@ def issubdtype(a, b):
 
 
 def isdtype(spec, kind):
+    def valid(t):
+        return isinstance(t, dtype) or isinstance(t, type) and issubclass(t, s.generic)
+
+    if not valid(spec):
+        raise TypeError("the first argument must be a NumPy dtype")
     dt = dtype(spec)
     if isinstance(kind, tuple):
         return any(isdtype(dt, k) for k in kind)
     if not isinstance(kind, str):
+        if not valid(kind):
+            raise TypeError("kind argument must be a dtype, a kind name, or a tuple")
         return dt == dtype(kind)
     groups = {
         "bool": "b",
@@ -898,7 +945,7 @@ def isdtype(spec, kind):
         "numeric": "iufc",
     }
     if kind not in groups:
-        raise ValueError("unknown dtype kind")
+        raise ValueError(f"{kind!r} is not a known kind name")
     return dt.kind in groups[kind]
 
 

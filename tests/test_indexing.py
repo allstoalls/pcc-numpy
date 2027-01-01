@@ -6,6 +6,38 @@ import pcc_numpy as np
 
 
 class AdvancedIndices(unittest.TestCase):
+    def test_flat_mask_write_and_object_aliases(self):
+        a = np.arange(6).reshape(2, 3)
+        view = a.T[:, ::-1]
+        mask = np.array([True, False, True, True, False, True])
+        self.assertEqual(view.flat[mask].tolist(), [3, 4, 1, 2])
+        view.flat[mask] = [8, 9]
+        self.assertEqual(a.tolist(), [[0, 8, 9], [8, 9, 5]])
+        item = np.array(0)
+        values = np.array([item, None])
+        self.assertIs(values[[0]][0], item)
+        with self.assertRaises(IndexError):
+            view.flat[None]
+
+    def test_identity_lookup_does_not_compare_keys(self):
+        from pcc_numpy._core._multiarray_tests import identityhash_tester
+
+        a, b = [], []
+        pairs = [((a,), 1), ((b,), 2), ((a,), None)]
+        self.assertEqual(identityhash_tester(1, pairs), 1)
+
+    def test_broadcast_metadata_and_writes(self):
+        out, _ = np.broadcast_arrays(0, np.ones(3))
+        with self.assertWarns(FutureWarning):
+            self.assertTrue(out.flags.writeable)
+        with self.assertWarns(DeprecationWarning):
+            out[1] = 5
+        self.assertEqual(out.tolist(), [5, 5, 5])
+        a = np.arange(4, dtype="i4")
+        a.dtype = [("empty", "0i4"), ("pair", "2i4")]
+        self.assertEqual(a["empty"].shape, (2, 0))
+        self.assertEqual(a["pair"].tolist(), [[0, 1], [2, 3]])
+
     def test_separated_and_adjacent_blocks(self):
         x = np.arange(60).reshape(3, 4, 5)
         rows, cols = [[0], [2]], [0, -1]

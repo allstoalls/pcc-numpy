@@ -16,11 +16,23 @@ def __getattr__(name):
             "others": [np.void, np.str_, np.bytes_, np.bool_, np.object_],
         }
     if name == "umath":
-        return np._ops
+        from importlib import import_module
+
+        return import_module(".umath", __name__)
     if name == "numeric":
         return np._array
-    if name == "numerictypes":
-        return sys.modules[__name__]
+    if name in (
+        "numerictypes",
+        "issctype",
+        "maximum_sctype",
+        "obj2sctype",
+        "sctype2char",
+        "issubclass_",
+    ):
+        from importlib import import_module
+
+        types = import_module(".numerictypes", __name__)
+        return types if name == "numerictypes" else getattr(types, name)
     if name in getattr(np, "__all__", ()):
         return getattr(np, name)
     raise AttributeError(name)

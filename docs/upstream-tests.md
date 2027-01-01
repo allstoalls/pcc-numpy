@@ -8,7 +8,7 @@ files. Parametrization changes the number of cases that pytest runs.
 ## What runs
 
 Each group runs whole files. The [group list](../tools/numpy_upstream.py)
-and the `group` column in the inventory identify the 84 files enabled in CI.
+and the `group` column in the inventory identify the 91 files enabled in CI.
 Run one group at a time in a fresh interpreter. The runner requires an
 environment without NumPy and disables automatic pytest plugin loading.
 Python 3.14 provides the Python-level buffer protocol used by the Unicode tests.
@@ -18,7 +18,7 @@ tests read historical NumPy object arrays from the verified archive. Object
 loading requires explicit pickle permission. Only enable it for trusted data.
 
 ```sh
-for group in transforms arrays numeric scalars storage strings
+for group in transforms arrays numeric scalars storage strings precision
 do
     uv run --no-project --isolated --python 3.14 --with pytest==9.2.0 --with hypothesis==6.179.0 python tools/numpy_upstream.py "$group" || exit 1
 done
@@ -29,10 +29,11 @@ python -S -m unittest tests.test_reference_vectors tests.test_inventory
 | --- | ---: | --- |
 | transforms | 19 | Polynomial families, legacy polynomials, FFT, seed sequences and array helpers |
 | arrays | 18 | Indexing, padding, bit packing, scalar methods, matrix views and error handling |
-| numeric | 14 | Limits, binary16 conversions and rounding, scalar inheritance, Unicode, set operations, histograms and matrix interactions |
+| numeric | 15 | Dates, intervals, calendars, limits, binary16 conversions and rounding, scalar inheritance, Unicode, set operations, histograms and matrix interactions |
 | strings | 3 | Fixed-width strings, chararray and variable-length UTF-8 storage |
 | storage | 14 | DLPack, loadtxt, NPY and NPZ, memory maps, formatting, masked subclasses, casts, NaN statistics and index grids |
 | scalars | 15 | NEP 50 promotions, constructors, array protocols, typing, records, masks, shared memory and einsum |
+| precision | 7 | Unary half-precision loops, complex special values, indexing, identity tables, numeric types, strides and warnings |
 
 Each test retains its assertions, tolerance, parameters and pytest marks.
 The generator redirects imports and qualified package names in checks of
@@ -46,10 +47,23 @@ budget in each row, including exceptional values. The 10 generator datasets
 compare each raw word exactly. These checks run on CPython 3.11 and 3.14.
 Comparisons with an installed NumPy wheel run in a separate step.
 
+The precision group tests all 65,536 binary16 encodings for each unary
+loop selected by the upstream test. The CPU feature map is empty because
+the implementation has no SIMD dispatch. The upstream AVX and SVML cases
+retain their platform skips. The independent vector checks above run on
+all platforms.
+
+Six enabled files originally import native modules. Their Python equivalents
+exercise indexing, object identity, rational scalars backed by Python objects
+and complex arithmetic. These checks do not exercise the NumPy C ABI.
+A zero-stride broadcast exports a read-only snapshot via Python’s buffer
+protocol. Later writes to the source are visible through the array view,
+but the exported snapshot cannot reflect those updates.
+
 ## Scope of the mirror
 
-- `pending` marks the other 60 mirrored test modules. Their behavior remains
-  unverified. The `native_imports` column flags 31 of these files with
+- `pending` marks the other 53 mirrored test modules. Their behavior remains
+  unverified. The `native_imports` column flags 25 of these files with
   explicit imports of native NumPy modules such as `_multiarray_tests`.
   This includes function-local imports. Dynamic imports and indirect
   dependencies can impose additional requirements.

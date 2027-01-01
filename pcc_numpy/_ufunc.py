@@ -257,7 +257,7 @@ class ufunc:
         if self._function is not None:
             return ["O" * self.nin + "->" + "O" * self.nout]
         result = []
-        for code in "?bBhHiIlLqQefdFD":
+        for code in "?bBhHiIlLqQefdgFDG":
             dt = descriptor(code)
             try:
                 inputs = (dt,) * self.nin
@@ -274,6 +274,13 @@ class ufunc:
                 continue
         if self.__name__ == "isnat":
             return ["M->?", "m->?"]
+        if (
+            self.nin == 1
+            and self.nout == 1
+            and self.__name__
+            not in ("signbit", "isfinite", "isnan", "isinf", "spacing")
+        ):
+            result.append("O->O")
         return result
 
     @property

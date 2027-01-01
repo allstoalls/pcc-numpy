@@ -126,11 +126,12 @@ def median(a, axis=None, out=None, overwrite_input=False, keepdims=False):
     if not ma.is_masked(x):
         y = np.median(x.data, axis=axis, keepdims=keepdims)
         return ma._result(y, False, out)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        y = np.nanmedian(
-            np.where(x._mask, np.nan, x.data), axis=axis, keepdims=keepdims
-        )
+    from .._reductions import _median
+
+    # The mask describes empty slices. Leave other warnings visible.
+    y = _median(
+        np.where(x._mask, np.nan, x.data), axis, None, keepdims, True, warn_empty=False
+    )
     if x.dtype.kind in "fc":
         has_nan = (np.isnan(x.data) & ~x._mask).any(axis=axis, keepdims=keepdims)
         y = np.where(has_nan, np.nan, y)

@@ -24,6 +24,23 @@ class IndexComparison(unittest.TestCase):
         if strides and isinstance(y, ref.ndarray):
             self.assertEqual(x.strides, y.strides)
 
+    def test_flat_views_and_broadcast_strides(self):
+        def observe(lib):
+            a = lib.arange(12).reshape(3, 4)
+            indices = lib.arange(12).reshape(4, 3).T
+            layout = a.ravel()[indices].strides
+            view = a[::-1].T
+            view.flat[[0, 2, 7, -1]] = [8, 32]
+            mask = lib.arange(12) % 2 == 0
+            return (
+                layout,
+                view.flat[mask].tolist(),
+                a.tolist(),
+                lib.broadcast_to(a, (4, 3, 4)).strides,
+            )
+
+        self.assertEqual(observe(np), observe(ref))
+
     def test_mixed_axes(self):
         # Scalar positions can change where the index block appears, even
         # when they do not contribute dimensions to the result.

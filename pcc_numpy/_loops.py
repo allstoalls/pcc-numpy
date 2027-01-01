@@ -31,6 +31,12 @@ MATRIX = ("matmul", "matvec", "vecmat", "vecdot")
 def loop_types(name, inputs, common, requested=None):
     """Return the input calculation type and output types for one loop."""
     dt = common if requested is None else dtype(requested)
+    if (
+        dt.kind == "O"
+        and len(inputs) == 1
+        and name not in PREDICATES + ("spacing", "frexp", "modf")
+    ):
+        return dt, (dt,)
     if common.kind in "mM" and name in COMPARISONS and inputs[0].kind != inputs[1].kind:
         raise TypeError("cannot compare datetime with another kind")
     if name in COMPARISONS + LOGICAL + PREDICATES:
@@ -157,6 +163,20 @@ def _ordered(value):
     return value
 
 
+def _multiply(x, y):
+    # CPython recovers infinities in some indeterminate complex products.
+    # NumPy evaluates each component separately using IEEE arithmetic.
+    if (
+        type(x) is complex
+        and type(y) is complex
+        and (not el.finite(x) or not el.finite(y))
+    ):
+        return complex(
+            x.real * y.real - x.imag * y.imag, x.real * y.imag + x.imag * y.real
+        )
+    return x * y
+
+
 def _divide(x, y, flags):
     if y:
         return x / y
@@ -193,6 +213,22 @@ def _round(x, name):
 
 
 def compute(name, x, y, dt, flags):
+    if name == "_ones_like":
+        return 1
+    if dt.kind == "O" and name in TRANSCENDENTAL + (
+        "cbrt",
+        "deg2rad",
+        "degrees",
+        "fabs",
+        "rad2deg",
+        "radians",
+    ):
+        method = getattr(x, name, None)
+        if not callable(method):
+            raise TypeError(
+                f"object of type {type(x).__name__} has no callable {name} method"
+            )
+        return method()
     if dt.kind == "T":
         missing = dt.matches_na(x) or (name not in PREDICATES and dt.matches_na(y))
         if name == "isnan":
@@ -220,9 +256,9 @@ def compute(name, x, y, dt, flags):
             flags.add("invalid")
         return result
     if name == "multiply":
-        return x * y
+        return _multiply(x, y)
     if name == "square":
-        return x * x
+        return _multiply(x, x)
     if name == "positive":
         return +x
     if name == "negative":
@@ -251,6 +287,19 @@ def compute(name, x, y, dt, flags):
             if y < 0:
                 raise ValueError("integers to negative integer powers are not allowed")
             return pow(x, y, 1 << (8 * dt.itemsize))
+        if dt.kind == "c" and not y.imag and 0 <= y.real <= 100 and y.real.is_integer():
+            # Avoid Python complex power raising OverflowError on infinity.
+            n = int(y.real)
+            if not n:
+                return 1 + 0j
+            result = x
+            for digit in bin(n)[3:]:
+                result = _multiply(result, result)
+                if digit == "1":
+                    result = _multiply(result, x)
+            if x == x and result != result:
+                flags.add("invalid")
+            return result
         if not x and y.real < 0:
             return _divide(1.0, 0.0, flags)
         if isinstance(x, float) and x < 0 and not y.is_integer():
@@ -402,6 +451,8 @@ def compute(name, x, y, dt, flags):
     value = el.unary(name, x)
     if x == x and value != value:
         flags.add("invalid")
+    elif isinstance(x, complex) and not x and name in ("log", "log2", "log10"):
+        flags.add("divide")
     elif value in (el.inf, -el.inf) and el.finite(x):
         flags.add("divide" if name.startswith("log") or name == "arctanh" else "over")
     return value

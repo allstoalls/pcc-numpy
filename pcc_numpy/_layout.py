@@ -112,6 +112,13 @@ def index_layout(shape, strides, offset, key):
     missing = len(shape)
     ellipsis = False
     for part in key:
+        if (
+            part is not None
+            and part is not Ellipsis
+            and not isinstance(part, slice)
+            and not hasattr(part, "__index__")
+        ):
+            raise IndexError("expected an integer, slice, ellipsis or new axis")
         if part is Ellipsis:
             if ellipsis:
                 raise IndexError("only one ellipsis is allowed")
@@ -139,7 +146,9 @@ def index_layout(shape, strides, offset, key):
         if hasattr(part, "__index__") and not isinstance(part, bool):
             part = part.__index__()
             if part < -n or part >= n:
-                raise IndexError("array index out of bounds")
+                raise IndexError(
+                    f"index {part} is out of bounds for axis {axis} with size {n}"
+                )
             offset += (part % n) * step
         elif isinstance(part, slice):
             start, stop, stride = part.indices(n)

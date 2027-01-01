@@ -10,7 +10,7 @@ from ._layout import (
     index_layout,
     offsets,
 )
-from ._scalars import bool_
+from ._scalars import bool_, generic
 
 
 def _parts(key):
@@ -22,6 +22,9 @@ def is_advanced(key):
 
     return any(
         isinstance(k, (bool, bool_, ndarray, list, tuple, range, memoryview))
+        or not isinstance(k, generic)
+        and not hasattr(k, "__index__")
+        and hasattr(k, "__array__")
         for k in _parts(key)
     )
 
@@ -29,7 +32,12 @@ def is_advanced(key):
 def _index(k):
     from ._array import asarray, ndarray
 
-    if isinstance(k, (bool, bool_, ndarray, list, tuple, range, memoryview)):
+    if (
+        isinstance(k, (bool, bool_, ndarray, list, tuple, range, memoryview))
+        or not isinstance(k, generic)
+        and not hasattr(k, "__index__")
+        and hasattr(k, "__array__")
+    ):
         x = asarray(k.tolist() if isinstance(k, memoryview) else k)
         if not x.size and not isinstance(k, ndarray):
             x = x.astype(int)
@@ -88,6 +96,7 @@ class Selection:
         from ._array import asarray, ndarray
 
         parts = [_index(k) for k in _parts(key)]
+        self.fortran = False
         self.full_mask = False
         self.scalar = False
         if len(parts) == 1 and isinstance(parts[0], ndarray):
@@ -161,7 +170,9 @@ class Selection:
                     continue
                 for i, n in enumerate(k.shape):
                     if n and n != a.shape[axis + i]:
-                        raise IndexError("boolean index did not match indexed array")
+                        raise IndexError(
+                            f"boolean index did not match indexed array along axis {axis + i}; size of axis is {a.shape[axis + i]} but size of corresponding boolean axis is {n}"
+                        )
                 columns = coordinates(k)
             else:
                 columns = (k,)
@@ -176,6 +187,11 @@ class Selection:
         )
         self.basic_shape = tuple(n for i, n in enumerate(shape) if i not in removed)
         self.basic_steps = tuple(n for i, n in enumerate(steps) if i not in removed)
+        if len(indices) >= 64:
+            raise IndexError("too many advanced indices")
+        if len(indices) == 1:
+            block = indices[0][0]
+            self.fortran = block.flags.f_contiguous and not block.flags.c_contiguous
         self.index_shape = ()
         for x, _, _ in indices:
             try:
@@ -206,7 +222,11 @@ class Selection:
             return a._scalar(self.start + self.deltas[0])
         # Materialize the selected subarrays together. Move only the axes
         # of this independent allocation when the index block is internal.
-        result = ndarray(self.index_shape + self.basic_shape, a.dtype)
+        result = ndarray(
+            self.index_shape + self.basic_shape,
+            a.dtype,
+            order="F" if self.fortran and not self.basic_shape else "C",
+        )
         if result.size and self.basic_shape:
             result._strides = result._strides[
                 : len(self.index_shape)

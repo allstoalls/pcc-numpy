@@ -41,6 +41,14 @@ class Flags:
 
     @property
     def writeable(self):
+        if getattr(self._a, "_warn_on_write", False):
+            import warnings
+
+            warnings.warn(
+                "Broadcast arrays will be read-only in a future release",
+                FutureWarning,
+                stacklevel=2,
+            )
         return not self._a._storage.readonly
 
     @writeable.setter

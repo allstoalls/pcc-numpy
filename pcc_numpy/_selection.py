@@ -6,7 +6,7 @@ SPDX-License-Identifier: BSD-3-Clause
 """
 
 from ._advanced import coordinates
-from ._array import arange, asarray, ndarray
+from ._array import arange, asarray, ndarray, array
 from ._axes import normalize_axis_index
 from ._dtype import can_cast, result_type, cast_for_write
 from ._errors import report
@@ -58,7 +58,7 @@ def broadcast_shapes(*args):
 
 def broadcast_to(array, shape, subok=False):
     """Return a read-only view with zero strides on repeated dimensions."""
-    a = asarray(array)
+    a = array if subok and isinstance(array, ndarray) else asarray(array)
     shape = normalize_shape(shape)
     view = a._view(shape, broadcast_strides(a.shape, a._strides, shape), a._offset)
     view._storage = a._storage.toreadonly()
@@ -66,14 +66,15 @@ def broadcast_to(array, shape, subok=False):
 
 
 def broadcast_arrays(*args, subok=False):
-    arrays = [asarray(x) for x in args]
+    arrays = [array(x, copy=None, subok=True) if subok else asarray(x) for x in args]
     shape = broadcast_shapes(*(a.shape for a in arrays))
-    return tuple(
-        a
-        if a.shape == shape
-        else a._view(shape, broadcast_strides(a.shape, a._strides, shape), a._offset)
-        for a in arrays
-    )
+    result = []
+    for a in arrays:
+        if a.shape != shape:
+            a = a._view(shape, broadcast_strides(a.shape, a._strides, shape), a._offset)
+            a._warn_on_write = not a._storage.readonly
+        result.append(a)
+    return tuple(result)
 
 
 def nonzero(a):

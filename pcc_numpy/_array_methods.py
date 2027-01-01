@@ -35,6 +35,9 @@ class ArrayMethods:
             self._storage.typed is None and self.dtype.kind not in "USV"
         ):
             raise BufferError("dtype cannot be represented by a Python memoryview")
+        if getattr(self, "_warn_on_write", False) and not flags & 1:
+            # Python memoryview cannot construct a zero-stride export.
+            return self.copy().data.toreadonly()
         view = self.data
         if flags & 1 and view.readonly:
             raise BufferError("array is read-only")
@@ -140,6 +143,7 @@ class ArrayMethods:
         if align is not None:
             self._aligned = bool(align)
         if write is not None:
+            self._warn_on_write = False
             data = self._storage
             if write and (
                 (hasattr(self.base, "flags") and not self.base.flags.writeable)
