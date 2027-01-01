@@ -12,6 +12,19 @@ from pcc_numpy.lib import recfunctions as rf
 
 
 class Modules(unittest.TestCase):
+    def test_string_overflow_slot_survives_failed_conversion(self):
+        value = "界" * 40
+        a = np.array(["a"], dtype="T")
+        readonly = a._storage.toreadonly()
+        a[0] = value
+        self.assertEqual(readonly[0], value)
+        with self.assertRaises(UnicodeEncodeError):
+            a[0] = "\udcff"
+        self.assertEqual(readonly[0], value)
+        a[0] = "short"
+        self.assertEqual(readonly[0], "short")
+        self.assertEqual(a._storage.overflow, {})
+
     def test_memory_overlap_and_strided_outputs(self):
         from pcc_numpy._core._multiarray_tests import (
             internal_overlap,

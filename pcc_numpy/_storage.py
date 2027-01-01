@@ -326,6 +326,11 @@ class StringBuffer(Buffer):
 
     def __init__(self, dt, count):
         super().__init__(dt, count, bytearray(dt.itemsize * count))
+        from threading import RLock
+
+        # A read-only view shares the header, arena and overflow table. It
+        # must use the same lock to read a complete entry during a resize.
+        self._lock = RLock()
         self.arena = bytearray()
         self.overflow = {}
         self.capacity = {}
@@ -345,6 +350,10 @@ class StringBuffer(Buffer):
         return data
 
     def __getitem__(self, i):
+        with self._lock:
+            return self._read(i)
+
+    def _read(self, i):
         data = self._header(i)
         flags = data[-1]
         if flags & self.MISSING:
@@ -361,22 +370,28 @@ class StringBuffer(Buffer):
     def __setitem__(self, i, value):
         if self.readonly:
             raise ValueError("assignment destination is read-only")
+        # Conversion can fail or call user code. Do it before touching a
+        # live slot so that a failed write leaves the previous value intact.
+        missing = self.dtype.matches_na(value)
+        encoded = b"" if missing or not value else value.encode("utf8")
+        with self._lock:
+            self._write(i, encoded, missing)
+
+    def _write(self, i, encoded, missing):
         old = self._header(i)
         n = self.pitch // 2
         start = int.from_bytes(old[:n], "little")
         data = bytearray(self.pitch)
-        self.overflow.pop(i, None)
-        if self.dtype.matches_na(value) or not value:
+        if not encoded:
             # An empty value keeps any existing reservation. It cannot be
             # read as a string again until a subsequent nonempty write.
             if old[-1] & self.INITIALIZED:
                 data[-1] = old[-1] & (self.INITIALIZED | self.EXTERNAL)
                 if not data[-1] & self.EXTERNAL:
                     data[:n] = old[:n]
-            if self.dtype.matches_na(value):
+            if missing:
                 data[-1] |= self.MISSING
         else:
-            encoded = value.encode("utf8")
             size = len(encoded)
             flags = self.INITIALIZED
             if size < self.pitch:
@@ -400,6 +415,8 @@ class StringBuffer(Buffer):
                 data[:n] = start.to_bytes(n, "little")
                 data[n:-1] = size.to_bytes(n - 1, "little")
             data[-1] = flags
+        if not data[-1] & self.LONG:
+            self.overflow.pop(i, None)
         if sys.byteorder == "big":
             data.reverse()
         pos = i * self.pitch

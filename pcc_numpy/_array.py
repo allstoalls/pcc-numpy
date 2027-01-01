@@ -1727,8 +1727,11 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
             if fields == [("", interface["typestr"])]:
                 fields = None
             view_dt = _dtype(fields or interface["typestr"])
+            # StringDType headers hold offsets into Python-owned storage.
+            # Only their read-only byte layout can be exposed as a view.
             if (
-                (view_dt.hasobject or base.dtype.hasobject) and view_dt != base.dtype
+                (view_dt.hasobject or (base.dtype.hasobject and base.dtype.kind != "T"))
+                and view_dt != base.dtype
             ) or view_dt.itemsize > base.itemsize:
                 raise TypeError("incompatible record layout")
             strides = interface.get("strides")
