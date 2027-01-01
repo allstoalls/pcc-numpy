@@ -21,6 +21,7 @@ GROUPS = {
     "scalarmath": ["_core/scalarmath"],
     "statistics": ["lib/function_base"],
     "operations": ["_core/numeric"],
+    "descriptors": ["_core/dtype"],
     "assertions": ["testing/utils"],
     "transforms": """
         polynomial/chebyshev polynomial/classes polynomial/hermite
@@ -362,7 +363,13 @@ def main():
     # hypothesis.extra.numpy imports the package by its canonical name.
     # Limit the alias to isolated groups using those strategies.
     aliases = {}
-    if args.group in ("display", "scalarmath", "statistics", "operations"):
+    if args.group in (
+        "display",
+        "scalarmath",
+        "statistics",
+        "operations",
+        "descriptors",
+    ):
         import pcc_numpy as candidate
         import pcc_numpy._typing._nested_sequence
         import pcc_numpy.random

@@ -71,7 +71,7 @@ def rounded(value, width):
 def _decode(raw, pos, dt):
     n, kind = dt.itemsize, dt.kind
     if dt.fields is not None:
-        return tuple(_decode(raw, pos + offset, t) for t, offset in dt.fields.values())
+        return tuple(_decode(raw, pos + offset, t) for t, offset in dt._field_layout())
     if dt.subdtype is not None:
         t, shape = dt.subdtype
         return tuple(
@@ -101,7 +101,7 @@ def _decode(raw, pos, dt):
 def _encode(raw, pos, dt, value):
     n, kind = dt.itemsize, dt.kind
     if dt.fields is not None:
-        for (t, off), v in zip(dt.fields.values(), value, strict=True):
+        for (t, off), v in zip(dt._field_layout(), value, strict=True):
             _encode(raw, pos + off, t, v)
         return
     if dt.subdtype is not None:
@@ -273,7 +273,7 @@ class Buffer:
             index = next(
                 (
                     i
-                    for i, field in enumerate(self.dtype.fields.values())
+                    for i, field in enumerate(self.dtype._field_layout())
                     if field == (dt, offset)
                 ),
                 None,

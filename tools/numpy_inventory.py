@@ -37,6 +37,12 @@ COPIES = set(
 )
 LIB_MODULE = {'__module__ = "numpy.lib"': '__module__ = "pcc_numpy.lib"'}
 RELOCATIONS = {
+    "_core/_dtype.py": {
+        "import numpy as np": 'import sys\nnp = sys.modules[__package__.rpartition(".")[0]]'
+    },
+    "_core/_dtype_ctypes.py": {
+        "import numpy as np": 'import sys\nnp = sys.modules[__package__.rpartition(".")[0]]'
+    },
     "lib/mixins.py": {
         "from numpy._core import umath as um": "from .. import _ops as um"
     },

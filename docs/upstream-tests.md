@@ -8,10 +8,10 @@ files. Parametrization changes the number of cases that pytest runs.
 ## What runs
 
 Each group runs whole files. The [group list](../tools/numpy_upstream.py)
-and the `group` column in the inventory identify the 109 files enabled in CI.
+and the `group` column in the inventory identify the 110 files enabled in CI.
 Run one group at a time in a fresh interpreter. The runner requires an
 environment without NumPy and disables automatic pytest plugin loading.
-For `display`, `scalarmath`, `statistics` and `operations`, Hypothesis imports
+For `display`, `scalarmath`, `statistics`, `operations` and `descriptors`, Hypothesis imports
 `numpy` by name. The isolated runner binds
 that name and the typing and random modules to their `pcc_numpy` equivalents
 during the test and verifies each binding on exit.
@@ -23,7 +23,7 @@ tests read historical NumPy object arrays from the verified archive. Object
 loading requires explicit pickle permission. Only enable it for trusted data.
 
 ```sh
-for group in transforms arrays numeric scalars storage strings precision sampling casting display scalarmath statistics assertions operations
+for group in transforms arrays numeric scalars storage strings precision sampling casting display scalarmath statistics assertions operations descriptors
 do
     uv run --no-project --isolated --python 3.14 --with pytest==9.2.0 --with hypothesis==6.179.0 python tools/numpy_upstream.py "$group" || exit 1
 done
@@ -40,6 +40,7 @@ python -S -m unittest tests.test_reference_vectors tests.test_inventory
 | scalars | 15 | NEP 50 promotions, constructors, array protocols, typing, records, masks, shared memory and einsum |
 | precision | 7 | Unary half-precision loops, complex special values, indexing, identity tables, numeric types, strides and warnings |
 | sampling | 5 | Seeded distributions, output buffers, broadcast bounds, state restoration and legacy random streams |
+| descriptors | 1 | Structured fields, nested shapes, dtype classes, metadata, promotion, pickling and ctypes layouts |
 | operations | 1 | Type promotion and metadata, clipping, broadcasting, masked statistics, array construction and floating point exceptions |
 | assertions | 1 | Numerical comparisons, precision diagnostics, warning filters and cycle detection |
 | statistics | 1 | Quantiles, weighted averages, interpolation, array editing, filter windows, vectorize and gradients |
@@ -81,8 +82,8 @@ but the exported snapshot cannot reflect those updates.
 
 ## Scope of the mirror
 
-- `pending` marks the other 35 mirrored test modules. These files have not
-  passed as a group. The `native_imports` column flags 15 of these files with
+- `pending` marks the other 34 mirrored test modules. These files have not
+  passed as a group. The `native_imports` column flags 14 of these files with
   explicit imports of native NumPy modules such as `_multiarray_tests`.
   This includes function-local imports. Dynamic imports and indirect
   dependencies can impose additional requirements.

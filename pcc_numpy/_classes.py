@@ -262,7 +262,7 @@ class record(generic):
     def __getitem__(self, name):
         if not isinstance(name, str):
             name = self.dtype.names[name]
-        dt, offset = self.dtype.fields[name]
+        dt, offset = self.dtype.fields[name][:2]
         if dt.fields is not None:
             return record(self._owner._field(dt, offset).view(recarray), self._index)
         if dt.subdtype:
@@ -272,7 +272,7 @@ class record(generic):
     def __setitem__(self, name, value):
         if not isinstance(name, str):
             name = self.dtype.names[name]
-        dt, offset = self.dtype.fields[name]
+        dt, offset = self.dtype.fields[name][:2]
         self._owner._storage.field(dt, offset)[self._index] = dt.convert(value)
 
     def __getattr__(self, name):

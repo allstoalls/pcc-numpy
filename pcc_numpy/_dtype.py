@@ -1,6 +1,7 @@
 """Data descriptors, scalar conversion, promotion and cast safety."""
 
 import re
+import operator
 import sys
 
 from . import _scalars as s
@@ -111,8 +112,21 @@ def _subarray_string(spec):
     """Expand compact subarray formats such as 2i4 or (2,3)f8."""
     if isinstance(spec, str) and "," in spec:
         fields = re.split(r",\s*(?![^()]*\))", spec.rstrip(","))
-        if len(fields) > 1:
-            return [("f" + str(i), v.strip()) for i, v in enumerate(fields)]
+        if len(fields) > 1 or spec.endswith(","):
+            result = []
+            for i, v in enumerate(fields):
+                v = v.strip()
+                if re.match(r"^\(\d+\)[A-Za-z]", v):
+                    import warnings
+
+                    warnings.warn(
+                        "Using a parenthesized single number as a dtype shape is deprecated",
+                        DeprecationWarning,
+                        stacklevel=3,
+                    )
+                    v = v.replace(")", ",)", 1)
+                result.append(("f" + str(i), v))
+            return result
     if not isinstance(spec, str) or not spec or spec[0] not in "0123456789(<>|=":
         return spec
     match = re.fullmatch(
@@ -121,8 +135,20 @@ def _subarray_string(spec):
     if match is None:
         return spec
     prefix, count, dimensions, base = match.groups()
+    if dimensions is not None and "," not in dimensions:
+        raise TypeError(f"data type {spec!r} not understood")
     shape = tuple(int(n) for n in (count or dimensions).rstrip(", ").split(","))
     return (prefix + base, shape)
+
+
+def _named_fields(names, entries):
+    fields = dict(zip(names, entries, strict=True))
+    for name, entry in zip(names, entries, strict=True):
+        if len(entry) == 3 and isinstance(entry[2], str):
+            if entry[2] in fields:
+                raise ValueError("title already used as a field name or title")
+            fields[entry[2]] = entry
+    return fields
 
 
 def _metadata_field(name):
@@ -132,13 +158,13 @@ def _metadata_field(name):
     def set_field(self, value):
         if name == "names" and self.__dict__.get("names") is not None:
             value = tuple(value)
-            if (
-                len(set(value)) != len(self.names)
-                or len(value) != len(self.names)
-                or not all(isinstance(n, str) for n in value)
-            ):
-                raise ValueError("invalid field names")
-            self.fields = dict(zip(value, self.fields.values()))
+            if len(value) != len(self.names):
+                raise ValueError("must replace all names at once")
+            if not all(isinstance(n, str) for n in value):
+                raise ValueError("field name is an object and not string")
+            if len(set(value)) != len(value):
+                raise ValueError("duplicate field names")
+            self.fields = _named_fields(value, [self.fields[k] for k in self.names])
         self.__dict__[name] = value
 
     return property(get, set_field)
@@ -156,17 +182,52 @@ def _scalar_code(cls):
 class _DTypeMeta(type):
     """Share builtin numeric descriptors across scalar types and dtype aliases."""
 
+    __module__ = __package__
     _native = {}
+    _custom = {}
+
+    @property
+    def _is_numeric(cls):
+        return getattr(cls, "_code", None) in _TYPES and _TYPES[cls._code][0] in "biufc"
+
+    @property
+    def _abstract(cls):
+        return cls is dtype
+
+    @property
+    def _legacy(cls):
+        return getattr(cls, "_code", None) != "T"
+
+    @property
+    def _parametric(cls):
+        return getattr(cls, "_code", None) in ("S", "U", "V", "m", "M", "T")
+
+    @property
+    def __signature__(cls):
+        import inspect
+
+        P = inspect.Parameter
+        params = []
+        if cls is dtype:
+            params = [
+                P("dtype", P.POSITIONAL_OR_KEYWORD),
+                P("align", P.POSITIONAL_OR_KEYWORD, default=False),
+                P("copy", P.POSITIONAL_OR_KEYWORD, default=False),
+                P("kwargs", P.VAR_KEYWORD),
+            ]
+        elif cls._code == "T":
+            params = [
+                P("coerce", P.KEYWORD_ONLY, default=True),
+                P("kwargs", P.VAR_KEYWORD),
+            ]
+        elif cls._parametric:
+            param = {"U": "size", "S": "size", "V": "length", "M": "unit", "m": "unit"}[
+                cls._code
+            ]
+            params = [P(param, P.POSITIONAL_ONLY)]
+        return inspect.Signature(params)
 
     def __call__(cls, *args, **kwargs):
-        if (
-            cls is not dtype
-            and not args
-            and not kwargs
-            and getattr(cls, "_code", None) in _TYPES
-            and _TYPES[cls._code][0] in "biufcO"
-        ):
-            return dtype(cls._code)
         if cls is dtype and len(args) == 1 and not kwargs:
             value = args[0]
             if isinstance(value, dtype):
@@ -181,6 +242,98 @@ class _DTypeMeta(type):
                 if code not in cls._native:
                     cls._native[code] = super().__call__(code)
                 return cls._native[code]
+        if cls is dtype:
+            if "dtype" in kwargs:
+                if args:
+                    raise TypeError("dtype specified twice")
+                args = (kwargs.pop("dtype"),)
+            if not args:
+                raise TypeError("dtype() missing required argument 'dtype' (pos 1)")
+            value = args[0]
+            if isinstance(value, bytes) and not isinstance(value, s.generic):
+                if len(value) == 1 and value[0] < 24:
+                    value = next(
+                        (ch for ch, entry in _TYPES.items() if entry[2] == value[0]),
+                        value,
+                    )
+                if isinstance(value, bytes):
+                    try:
+                        value = value.decode("ascii")
+                    except UnicodeDecodeError:
+                        raise TypeError("invalid byte string in dtype") from None
+            cls_spec = value if isinstance(value, type) else type(value)
+            if type(cls_spec).__module__ in ("_ctypes", "ctypes._endian"):
+                from ._core._dtype_ctypes import dtype_from_ctypes_type
+
+                value = dtype_from_ctypes_type(cls_spec)
+            elif getattr(cls_spec, "_record_type", False) and isinstance(value, type):
+                value = (value, 0)
+            if isinstance(value, type) and getattr(value, "_object_scalar", False):
+                if value not in cls._custom:
+                    subclass = _DTypeMeta(
+                        f"dtype[{value.__name__}]",
+                        (dtype,),
+                        dict(_code="O", type=value, __module__=__package__),
+                    )
+                    desc = object.__new__(subclass)
+                    desc.__init__(value)
+                    cls._custom[value] = desc
+                    setattr(sys.modules[__package__], subclass.__name__, subclass)
+                value = cls._custom[value]
+            if isinstance(value, type) and value is dtype:
+                raise TypeError("Cannot convert np.dtype into a dtype")
+            if (
+                not isinstance(value, (str, list, dict, tuple, dtype))
+                and value is not None
+            ):
+                absent = object()
+                candidate = (
+                    absent
+                    if isinstance(value, type)
+                    else getattr(value, "__numpy_dtype__", absent)
+                )
+                if candidate is not absent:
+                    if not isinstance(candidate, dtype):
+                        raise ValueError("__numpy_dtype__ must be a dtype")
+                    value = candidate
+                else:
+                    attr = getattr(value, "dtype", None)
+                    if isinstance(attr, dtype):
+                        if not (isinstance(value, type) and issubclass(value, s.void)):
+                            value = attr
+                    elif (
+                        attr is value
+                        or isinstance(attr, type)
+                        and getattr(attr, "dtype", None) is attr
+                    ):
+                        raise ValueError("recursive dtype attribute")
+            if "metadata" in kwargs and not isinstance(kwargs["metadata"], dict):
+                raise TypeError("metadata must be a dictionary")
+            args = (value,) + args[1:]
+        elif cls._code in ("S", "U", "V", "m", "M"):
+            if not args:
+                raise TypeError("parametric dtype needs an argument")
+            if cls._code in ("m", "M") and isinstance(args[0], str):
+                return dtype(cls._code + "8[" + args[0] + "]")
+            if isinstance(args[0], int) and args[0] < 0:
+                raise ValueError("negative size")
+        if cls is not dtype and cls.type in cls._custom and not args and not kwargs:
+            return cls._custom[cls.type]
+        if (
+            cls is not dtype
+            and not args
+            and not kwargs
+            and getattr(cls, "_code", None) in _TYPES
+            and _TYPES[cls._code][0] in "biufcO"
+        ):
+            return dtype(cls._code)
+        if (
+            cls is dtype
+            and len(args) == 1
+            and not kwargs
+            and isinstance(args[0], dtype)
+        ):
+            return args[0]
         return super().__call__(*args, **kwargs)
 
 
@@ -206,13 +359,20 @@ class dtype(metaclass=_DTypeMeta):
     @property
     def flags(self):
         if self.fields is not None:
-            return 16 | sum({int(t.hasobject) * 63 for t, _ in self.fields.values()})
+            flags = 16
+            for field, _ in self._field_layout():
+                flags |= field.flags & 27
+            return flags | (63 if self.hasobject else 0)
+        if self.subdtype:
+            return self.base.flags & 27
         if self.kind == "U":
             return 8
         return 63 if self.kind == "O" else 0
 
     @property
     def isbuiltin(self):
+        if getattr(self.type, "_object_scalar", False):
+            return 2
         return int(
             self.isnative
             and not self.fields
@@ -224,6 +384,8 @@ class dtype(metaclass=_DTypeMeta):
     def __class_getitem__(cls, key):
         from types import GenericAlias
 
+        if isinstance(key, tuple) and len(key) != 1:
+            raise TypeError("dtype expects a single type argument")
         return GenericAlias(cls, key)
 
     def __new__(cls, spec=None, align=False, copy=False, metadata=None):
@@ -248,11 +410,16 @@ class dtype(metaclass=_DTypeMeta):
                     key = key[0]
                 code = "S" if key == "c" else _NAMES.get(key, key)
             elif isinstance(spec, tuple) and len(spec) == 2:
-                base = dtype(spec[0])
+                base = (
+                    dtype("V")
+                    if getattr(spec[0], "_record_type", False)
+                    else dtype(spec[0])
+                )
                 code = (
                     base.char
                     if (
-                        spec[1] == ()
+                        isinstance(spec[1], tuple)
+                        and not spec[1]
                         or (
                             isinstance(spec[1], int)
                             and base.kind in "SUV"
@@ -300,27 +467,60 @@ class dtype(metaclass=_DTypeMeta):
                 raise TypeError("Tuple must have size 2")
             base, shape = spec
             if isinstance(base, type) and getattr(base, "_record_type", False):
-                self.__init__(dtype(shape))
-                if self.fields is None:
-                    raise TypeError("record requires a structured dtype")
+                rec = (
+                    dtype("V" + str(shape)) if isinstance(shape, int) else dtype(shape)
+                )
+                if rec.kind != "V":
+                    raise TypeError("record requires a void dtype")
+                self.__init__(rec)
                 self.type = base
+                self.name = "record" + (str(self.itemsize * 8) if self.itemsize else "")
                 return
             base = dtype(base)
             if isinstance(shape, (str, dtype, dict)) or (
                 isinstance(shape, list) and shape and isinstance(shape[0], tuple)
             ):
                 union = dtype(shape)
-                if union.names is not None and union.itemsize == base.itemsize:
-                    self.__init__(base)
-                    self.fields = union.fields
-                    self.names = union.names
+                if base.kind == "V" and not base.itemsize and base.fields is None:
+                    self.__init__(union)
                     return
-            if isinstance(shape, int) and base.kind in "SUV" and not base.itemsize:
+                if base.itemsize != union.itemsize:
+                    raise ValueError("mismatch in size of old and new data-descriptor")
+                if base.hasobject or union.hasobject:
+                    if (
+                        base.kind == "O"
+                        and union.names
+                        and len(union.names) == 1
+                        and union[0].kind == "O"
+                        and union.fields[union.names[0]][1] == 0
+                    ):
+                        self.__init__(union)
+                        return
+                    raise ValueError("cannot reinterpret references as another dtype")
+                self.__init__(base)
+                self.fields = union.fields
+                self.names = union.names
+                return
+            if (
+                isinstance(shape, int)
+                and base.kind in "SUV"
+                and not base.itemsize
+                and base.fields is None
+            ):
                 if shape < 0 or shape * (4 if base.kind == "U" else 1) > 2147483647:
                     raise ValueError("invalid itemsize in generic type tuple")
                 self.__init__(base.kind + str(shape))
                 return
-            shape = (shape,) if isinstance(shape, int) else tuple(shape)
+            if hasattr(shape, "__index__") and not getattr(shape, "ndim", 0):
+                shape = (operator.index(shape),)
+            else:
+                shape = tuple(operator.index(n) for n in shape)
+            if (
+                len(shape) > 64
+                or any(n > 2147483647 for n in shape)
+                or _product(shape) * base.itemsize > 2147483647
+            ):
+                raise ValueError("invalid shape in fixed-type tuple")
             if not shape:
                 self.__init__(base)
                 return
@@ -337,6 +537,12 @@ class dtype(metaclass=_DTypeMeta):
         if isinstance(spec, type):
             if issubclass(spec, s.generic) and getattr(spec, "_object_scalar", False):
                 self.__init__("O", metadata=metadata)
+                self.type = spec
+                self.name = spec.__name__
+                return
+            if issubclass(spec, s.void) and spec is not s.void:
+                inherited = getattr(spec, "dtype", None)
+                self.__init__(inherited if isinstance(inherited, dtype) else "V")
                 self.type = spec
                 self.name = spec.__name__
                 return
@@ -357,6 +563,8 @@ class dtype(metaclass=_DTypeMeta):
             length = 1
         self.char = "S" if spec == "c" else _NAMES.get(spec, spec)
         if self.char not in _TYPES:
+            if spec in ("int0", "uint0", "bool8", "str0", "bytes0", "void0", "object0"):
+                raise TypeError(f"{spec} was removed in NumPy 2.0")
             raise TypeError(f"unknown dtype {spec!r}")
         self.kind, self.itemsize, self.num, self.type = _TYPES[self.char]
         if spec == "c":
@@ -420,48 +628,87 @@ class dtype(metaclass=_DTypeMeta):
         if order not in ("=", "<", ">"):
             raise ValueError("invalid byte order")
         unit = normalize_unit(info[:2])
-        restored = dtype(f"{order}{self.kind}8[{unit}]", metadata=meta)
+        restored = dtype(
+            f"{order}{self.kind}8[{unit}]",
+            **({"metadata": meta} if meta is not None else {}),
+        )
         self.__dict__.update(restored.__dict__)
 
     def _record(self, spec, align):
-        offset = 0
-        alignment = 1
-        fields = {}
+        offset, alignment = 0, 1
+        starts, titles, size = None, None, None
         if isinstance(spec, dict):
-            if "names" in spec and "formats" in spec:
+            if ("names" in spec) != ("formats" in spec):
+                raise ValueError("names and formats are both required")
+            if "names" in spec:
+                if any(isinstance(spec[k], set) for k in ("names", "formats")):
+                    raise TypeError("field names and formats must be sequences")
                 entries = list(zip(spec["names"], spec["formats"], strict=True))
-                starts = spec.get("offsets")
+                starts, titles = spec.get("offsets"), spec.get("titles")
+                size = spec.get("itemsize")
+                align = align or spec.get("aligned", False)
+                if any(
+                    v is not None and len(v) != len(entries) for v in (starts, titles)
+                ):
+                    raise ValueError("field arrays must have equal lengths")
             else:
-                entries = [(key, field[0]) for key, field in spec.items()]
-                starts = [field[1] for field in spec.values()]
+                rows = [
+                    (name, entry)
+                    for name, entry in spec.items()
+                    if not (len(entry) == 3 and entry[2] == name)
+                ]
+                rows.sort(key=lambda item: item[1][1])
+                entries = [(name, v[0]) for name, v in rows]
+                starts = [v[1] for _, v in rows]
+                titles = [v[2] if len(v) == 3 else None for _, v in rows]
         else:
             entries = spec
-            starts = None
+        fields = {}
         for i, entry in enumerate(entries):
-            name, format_ = entry[:2]
+            name, fmt = entry[:2]
+            title = titles[i] if titles is not None else None
             if isinstance(name, tuple):
-                _, name = name
+                title, name = name
             name = name or f"f{i}"
             if not isinstance(name, str) or name in fields:
                 raise ValueError("invalid or duplicate field name")
-            dt = dtype((format_, entry[2]) if len(entry) == 3 else format_)
+            if isinstance(fmt, (list, dict)) and align:
+                fmt = dtype(fmt, align=True)
+            dt = dtype((fmt, entry[2]) if len(entry) == 3 else fmt)
             if align:
                 alignment = max(alignment, dt.alignment)
                 offset += -offset % dt.alignment
-            start = starts[i] if starts is not None else offset
+            start = operator.index(starts[i]) if starts is not None else offset
+            if start > sys.maxsize:
+                raise OverflowError("offset is too large")
             if start < 0 or (align and start % dt.alignment):
                 raise ValueError("invalid field offset")
-            fields[name] = (dt, start)
-            offset = max(offset, start + dt.itemsize)
+            stop = start + dt.itemsize
+            if start < offset:
+                for other, begin, *_ in fields.values():
+                    if (other.hasobject or dt.hasobject) and max(begin, start) < min(
+                        stop, begin + other.itemsize
+                    ):
+                        raise TypeError("overlapping object fields are not allowed")
+            fields[name] = (dt, start) if title is None else (dt, start, title)
+            offset = max(offset, stop)
         offset += -offset % alignment
-        size = spec.get("itemsize", offset) if isinstance(spec, dict) else offset
+        size = offset if size is None else operator.index(size)
         if size < offset or size % alignment:
             raise ValueError("invalid record size")
         self.__init__("V" + str(size))
         self.alignment = alignment
-        self.fields = fields
         self.names = tuple(fields)
+        self.fields = _named_fields(self.names, list(fields.values()))
         self.isalignedstruct = align
+
+    def _field_name(self, key):
+        info = self.fields[key]
+        return (info[2], key) if len(info) == 3 else key
+
+    def _field_layout(self):
+        """Physical fields in logical order, without duplicate title aliases."""
+        return (self.fields[name][:2] for name in self.names)
 
     @property
     def base(self):
@@ -474,19 +721,20 @@ class dtype(metaclass=_DTypeMeta):
     @property
     def hasobject(self):
         return (
-            self.kind in "OT"
+            getattr(self, "_object_view", False)
+            or self.kind in "OT"
             or (self.subdtype is not None and self.base.hasobject)
             or (
                 self.fields is not None
-                and any(t.hasobject for t, _ in self.fields.values())
+                and any(t.hasobject for t, _ in self._field_layout())
             )
         )
 
     @property
     def isnative(self):
         if self.fields is not None:
-            return all(t.isnative for t, _ in self.fields.values())
-        return self.byteorder in ("=", "|")
+            return all(t.isnative for t, _ in self._field_layout())
+        return self.byteorder in ("=", "|", _NATIVE)
 
     @property
     def order(self):
@@ -519,7 +767,10 @@ class dtype(metaclass=_DTypeMeta):
             return [("", self.str)]
         fields = []
         end = 0
-        for key, (field, offset) in self.fields.items():
+        for key in self.names:
+            field, offset, *title = self.fields[key]
+            if title:
+                key = (title[0], key)
             if offset < end:
                 raise ValueError(
                     "dtype.descr is not defined for overlapping or out-of-order fields"
@@ -542,44 +793,53 @@ class dtype(metaclass=_DTypeMeta):
     def __getitem__(self, key):
         if self.fields is None:
             raise KeyError(key)
-        if isinstance(key, int):
-            key = self.names[key]
         if isinstance(key, list):
-            return dtype(
+            if not all(isinstance(n, str) for n in key):
+                raise TypeError("field names must be strings")
+            if len(set(key)) != len(key):
+                raise ValueError("duplicate field names")
+            for n in key:
+                if n not in self.names:
+                    raise KeyError(n)
+            selected = dtype(
                 dict(
                     names=key,
                     formats=[self[k] for k in key],
                     offsets=[self.fields[k][1] for k in key],
+                    titles=[
+                        self.fields[k][2] if len(self.fields[k]) > 2 else None
+                        for k in key
+                    ],
                     itemsize=self.itemsize,
-                )
+                ),
+                align=self.isalignedstruct,
             )
+            selected._object_view = self.hasobject
+            return selected
+        if not isinstance(key, str):
+            key = self.names[operator.index(key)]
         return self.fields[key][0]
 
     def __repr__(self):
-        if self.names is not None:
+        from ._core._dtype import __repr__ as dtype_repr
+
+        if getattr(self.type, "_record_type", False):
+            if self.fields is None:
+                return f"dtype('V{self.itemsize or ''}')"
             return f"dtype({self!s})"
-        return f"dtype({str(self)!r})"
+        return dtype_repr(self)
 
     def __str__(self):
-        if self.fields is not None:
+        from ._core._dtype import __str__ as dtype_str
 
-            def display(fields):
-                result = []
-                for name, fmt, *shape in fields:
-                    if isinstance(fmt, list):
-                        fmt = display(fmt)
-                    elif isinstance(fmt, str) and fmt.startswith("|"):
-                        fmt = "?" if fmt == "|b1" else fmt[1:]
-                    result.append((name, fmt, *shape))
-                return result
-
-            fields = display(self.descr)
-            if getattr(self.type, "_record_type", False):
-                return f"(numpy.record, {fields!r})"
-            return str(fields)
-        if self.subdtype:
-            return str(self.subdtype)
-        return self.name if self.isnative and self.kind not in "SUVT" else self.str
+        if getattr(self.type, "_record_type", False):
+            if self.fields is None:
+                return self.str
+            # The record constructor in the public repr is numpy.record.
+            plain = dtype(self, copy=True)
+            plain.type = s.void
+            return f"(numpy.record, {dtype_str(plain)})"
+        return dtype_str(self)
 
     def __eq__(self, other):
         if not isinstance(other, dtype):
@@ -601,26 +861,38 @@ class dtype(metaclass=_DTypeMeta):
         )
 
     def __hash__(self):
-        return hash(self.str)
+        fields = (
+            None
+            if self.fields is None
+            else tuple((name, self.fields[name]) for name in self.names)
+        )
+        return hash(
+            (self.str, self.subdtype, fields, self.type if self.kind == "O" else None)
+        )
 
-    def newbyteorder(self, new_order="S"):
+    def newbyteorder(self, new_order="S", /):
         code = new_order[0].upper()
         if self.fields is not None:
             return dtype(
                 dict(
                     names=self.names,
                     formats=[
-                        t.newbyteorder(new_order) for t, _ in self.fields.values()
+                        t.newbyteorder(new_order) for t, _ in self._field_layout()
                     ],
-                    offsets=[i for _, i in self.fields.values()],
+                    offsets=[i for _, i in self._field_layout()],
+                    titles=[
+                        self.fields[k][2] if len(self.fields[k]) > 2 else None
+                        for k in self.names
+                    ],
                     itemsize=self.itemsize,
                 ),
                 align=self.isalignedstruct,
-                metadata=self.metadata,
+                **({"metadata": self.metadata} if self.metadata is not None else {}),
             )
         if self.subdtype:
             return dtype(
-                (self.base.newbyteorder(new_order), self.shape), metadata=self.metadata
+                (self.base.newbyteorder(new_order), self.shape),
+                **({"metadata": self.metadata} if self.metadata is not None else {}),
             )
         if code in ("I", "|") or self.byteorder == "|":
             return self
@@ -629,10 +901,9 @@ class dtype(metaclass=_DTypeMeta):
         code = {"L": "<", "B": ">", "N": "="}.get(code, code)
         if code not in ("<", ">", "="):
             raise ValueError("unknown byte order")
-        return dtype(
-            code + (self.char if self.kind in "iufc" else self.str[1:]),
-            metadata=self.metadata,
-        )
+        result = dtype(self, copy=True)
+        result.byteorder = code
+        return result
 
     def allocate(self, size):
         if self.kind == "T":
@@ -653,7 +924,7 @@ class dtype(metaclass=_DTypeMeta):
                 value = (value,) * len(self.names)
             return tuple(
                 cast_for_write(t, x, set(), casting=casting)
-                for (t, _), x in zip(self.fields.values(), value, strict=True)
+                for (t, _), x in zip(self._field_layout(), value, strict=True)
             )
         if self.subdtype:
             if isinstance(value, (str, bytes)) or not hasattr(value, "__len__"):
@@ -884,10 +1155,19 @@ def _chars(dt):
 
 def promote_types(left, right):
     a, b = dtype(left), dtype(right)
-    if a is b and a.isnative:
+    if a is b and a.isnative and a.fields is None and not a.subdtype:
         return a
     result = _common_dtype(a, b)
-    if result.kind in "SU" or (result.kind == "V" and result.names is None):
+    if (
+        a is b
+        and a.isnative
+        and a.metadata is not None
+        and (a.fields is not None or a.subdtype)
+    ):
+        return dtype(result, metadata=a.metadata)
+    if result.kind in "SU" or (
+        result.kind == "V" and result.names is None and result.subdtype is None
+    ):
         # A sufficiently wide original string can be reused, including its
         # metadata. Equal widths prefer the left input after its conversion.
         if result.kind == a.kind and result.itemsize == a.itemsize:
@@ -908,7 +1188,7 @@ def promote_types(left, right):
 
 
 def _common_dtype(a, b):
-    if a == b and a.fields is None:
+    if a == b and a.fields is None and a.subdtype is None:
         return a.newbyteorder("=") if not a.isnative else a
     for custom, other in ((a, b), (b, a)):
         if getattr(custom.type, "_object_scalar", False):
@@ -918,12 +1198,17 @@ def _common_dtype(a, b):
                 return custom
             if other.char in custom.type._safe_to:
                 return other
-            raise TypeError("no common dtype for custom scalar")
+            raise TypeError(
+                "Cannot promote these types because no common DType exists for the given inputs"
+            )
     if a.fields is not None and b.fields is not None:
         if a.names != b.names:
             raise TypeError("field names must agree")
         return dtype(
-            [(name, promote_types(a[name], b[name])) for name in a.names],
+            [
+                (a._field_name(name), promote_types(a[name], b[name]))
+                for name in a.names
+            ],
             align=a.isalignedstruct or b.isalignedstruct,
         )
     if a.subdtype and b.subdtype and a.shape == b.shape:
@@ -987,8 +1272,6 @@ def result_type(*args):
     for t in explicit:
         strong = t if strong is None else promote_types(strong, t)
     weak = [dtype(type(x)) for x in args if type(x) in (bool, int, float, complex)]
-    if not explicit and weak and all(t.kind in "bi" for t in weak):
-        weak = [infer_scalar(x) for x in args]
     for t in weak:
         if strong is None:
             strong = t
@@ -1000,6 +1283,16 @@ def result_type(*args):
             strong = dtype({"e": "F", "f": "F", "g": "G"}.get(strong.char, "D"))
         elif t.kind == "f" and strong.kind in "iu":
             strong = t
+    if strong.fields is not None:
+        return dtype(
+            [
+                (strong._field_name(key), result_type(strong[key]))
+                for key in strong.names
+            ],
+            align=strong.isalignedstruct,
+        )
+    if strong.subdtype:
+        return dtype((result_type(strong.base), strong.shape))
     if strong.kind in "biufc" and strong.metadata is None:
         return dtype(strong.char)
     return strong if strong.isnative else strong.newbyteorder("=")
@@ -1016,6 +1309,17 @@ def can_cast(from_, to, casting="safe"):
         raise ValueError("invalid casting mode")
     if a == b:
         return True
+    if a.subdtype and b.subdtype:
+        return a.shape == b.shape and can_cast(a.base, b.base, casting)
+    if a.fields is not None and b.fields is not None:
+        if len(a.names) != len(b.names) or (
+            casting in ("no", "equiv") and a.names != b.names
+        ):
+            return False
+        return all(
+            can_cast(a[na], b[nb], casting)
+            for na, nb in zip(a.names, b.names, strict=True)
+        )
     if casting == "unsafe":
         if a.fields is not None and b.kind not in "OV":
             return len(a.names) == 1 and can_cast(a[a.names[0]], b, casting)

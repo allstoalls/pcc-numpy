@@ -291,10 +291,15 @@ class _CastingMethod:
                 b = self.target()
         numeric = a.kind in "biufc" and b.kind in "biufc"
         level = next(
-            i
-            for i, mode in enumerate(("no", "equiv", "safe", "same_kind", "unsafe"))
-            if can_cast(a, b, mode)
+            (
+                i
+                for i, mode in enumerate(("no", "equiv", "safe", "same_kind", "unsafe"))
+                if can_cast(a, b, mode)
+            ),
+            -1,
         )
+        if level < 0:
+            return -1, None, None
         view = 0 if level == 0 else None
         if (
             a.kind == b.kind
@@ -321,7 +326,7 @@ class _CastingMethod:
                 if len(offsets) == 1 and next(iter(offsets)) >= 0:
                     view = offsets.pop()
         elif a.fields and len(a.names) == 1 and not b.fields:
-            field, start = a.fields[a.names[0]]
+            field, start = a.fields[a.names[0]][:2]
             if field == b:
                 view = start
         elif (

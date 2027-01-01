@@ -25,6 +25,17 @@ from .lib.mixins import NDArrayOperatorsMixin
 
 def _cast_element(value, source, target, flags):
     """Convert a stored element for assignment or masked copy."""
+    if source.fields is not None and target.kind == "O" and target.fields is None:
+        # A cast to object owns copies of subarrays. Scalar item() instead
+        # exposes live field views for as long as the parent array exists.
+        return tuple(
+            array(x, dtype=field.base).reshape(field.shape).copy()
+            if field.subdtype
+            else x
+            for (field, _), x in zip(source._field_layout(), value, strict=True)
+        )
+    if getattr(source.type, "_object_scalar", False) and target.kind in "iu":
+        return target.convert(int(value))
     if source.kind == "T":
         missing = source.matches_na(value)
         if target.kind in "mM" and (
@@ -442,6 +453,8 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             if self.dtype.type is record:
                 return record(self, i)
             return void._from_view(self._view((), (), i, subok=False))
+        if self.dtype.kind in "mM":
+            return self.dtype.type._from_ticks(self._storage[i], self.dtype.unit)
         return self.dtype.scalar(self._storage[i])
 
     def view(self, /, dtype=None, type=None):
@@ -550,6 +563,14 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
 
     def _item_value(self, offset):
         value = self._storage[offset]
+        if self.dtype.fields and any(
+            self.dtype[name].subdtype for name in self.dtype.names
+        ):
+            view = self._view((), (), offset, subok=False)
+            return tuple(
+                view[key] if self.dtype[key].subdtype else part
+                for key, part in zip(self.dtype.names, value, strict=True)
+            )
         if self.dtype.kind in "mM":
             return as_python(value, self.dtype.unit, self.dtype.kind == "M")
         return value
@@ -560,7 +581,11 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         if isinstance(copy, _CopyMode):
             raise ValueError("copy must be a boolean")
         if isinstance(dtype, type) and issubclass(dtype, _dtype):
-            dtype = dtype()
+            if dtype is _dtype:
+                raise TypeError("Cannot convert np.dtype into a dtype")
+            dtype = (
+                _dtype(dtype.type) if dtype._parametric and dtype._legacy else dtype()
+            )
         target = dtype if isinstance(dtype, _dtype) else _dtype(dtype)
         if target.subdtype:
             return _expand_subarray(self, target, order)
@@ -744,16 +769,8 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     def _fields_view(self, keys):
         if len(set(keys)) != len(keys):
             raise ValueError("duplicate field")
-        fields = [self.dtype.fields[name] for name in keys]
         view = self._view(self.shape, self._strides, self._offset)
-        view._dtype = _dtype(
-            {
-                "names": keys,
-                "formats": [dt for dt, _ in fields],
-                "offsets": [offset for _, offset in fields],
-                "itemsize": self.itemsize,
-            }
-        )
+        view._dtype = self.dtype[keys]
         view._storage = self._storage.field(view.dtype, 0)
         return view
 
@@ -766,7 +783,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         ):
             return self._fields_view(key)
         if isinstance(key, str) and self.dtype.fields is not None:
-            dt, offset = self.dtype.fields[key]
+            dt, offset = self.dtype.fields[key][:2]
             return self._field(dt, offset)
         if is_advanced(key):
             result = Selection(self, key).gather(self)
@@ -1330,7 +1347,9 @@ def _expand_subarray(obj, dt, order):
 
 def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
     if isinstance(dtype, type) and issubclass(dtype, _dtype):
-        dtype = dtype()
+        if dtype is _dtype:
+            raise TypeError("Cannot convert np.dtype into a dtype")
+        dtype = _dtype(dtype.type) if dtype._parametric and dtype._legacy else dtype()
     if isinstance(dtype, str) and dtype == "c":
 
         def split_chars(item, depth):
@@ -1548,7 +1567,7 @@ def asarray(obj, dtype=None, order=None, *, copy=None):
 
 def _creation_dtype(spec):
     if isinstance(spec, type) and issubclass(spec, _dtype) and spec is not _dtype:
-        spec = spec()
+        spec = _dtype(spec.type) if spec._parametric and spec._legacy else spec()
     dt = _dtype(spec)
     if dt.kind in "SU" and not dt.itemsize:
         dt = _dtype(dt.kind + "1")
@@ -1561,7 +1580,7 @@ def empty(shape, dtype=None, order="C", *, device=None, like=None):
 
         def initial(t):
             if t.fields is not None:
-                return tuple(initial(field) for field, offset in t.fields.values())
+                return tuple(initial(field) for field, offset in t._field_layout())
             if t.subdtype:
                 return (initial(t.base),) * size_of(t.shape)
             if t.kind == "O":

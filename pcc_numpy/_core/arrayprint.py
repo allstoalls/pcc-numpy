@@ -12,3 +12,9 @@ class BoolFormat:
 
     def __call__(self, x):
         return self.truestr if x else "False"
+
+
+def _get_legacy_print_mode():
+    from .printoptions import format_options
+
+    return format_options.get()["legacy"]

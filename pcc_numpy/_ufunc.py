@@ -109,6 +109,10 @@ def _operands(args):
     from ._array import asarray
 
     arrays = tuple(asarray(x) for x in args)
+    if all(type(x) in (int, bool) for x in args):
+        # Scalar-only ufuncs must account for values beyond intp. The
+        # public result_type API resolves untyped integers independently.
+        return arrays, result_type(*arrays)
     sources = [
         x if type(x) in (bool, int, float, complex) else a
         for x, a in zip(args, arrays, strict=True)

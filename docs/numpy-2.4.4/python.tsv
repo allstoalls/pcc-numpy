@@ -3,8 +3,8 @@ __init__.py	python-port	package	._array_api_info,._core,._distributor_init,._exp
 _array_api_info.py	selected	package	numpy._core,numpy._utils	-
 _core/__init__.py	python-port	array	._add_newdocs,._add_newdocs_scalars,._dtype,._dtype_ctypes,._internal,._methods,.einsumfunc,.fromnumeric,.function_base,.getlimits,.memmap,.multiarray,.numeric,.numerictypes,.records,.shape_base,.umath,numpy._pytesttester,numpy.version	_DType_reconstruct,_DType_reduce,_ufunc_reduce
 _core/_asarray.py	selected	array	.multiarray,.overrides	-
-_core/_dtype.py	selected	dtype	numpy	__repr__,__str__,_aligned_offset,_byte_order_str,_construction_repr,_datetime_metadata_str,_is_packed,_isunsized,_name_get,_name_includes_bit_suffix,_scalar_str,_struct_dict_str,_struct_list_str,_struct_str,_subarray_str,_unpack_field
-_core/_dtype_ctypes.py	python-port	dtype	numpy	_from_ctypes_array,_from_ctypes_scalar,_from_ctypes_structure,_from_ctypes_union,dtype_from_ctypes_type
+_core/_dtype.py	relocated	dtype	numpy	-
+_core/_dtype_ctypes.py	relocated	dtype	numpy	-
 _core/_exceptions.py	copied	array	-	-
 _core/_internal.py	selected	array	.multiarray,numpy,numpy.exceptions	_Stream,__dtype_from_pep3118,_add_trailing_padding,_array_descr,_commastring,_convert_to_stringdtype_kwargs,_copy_fields,_ctypes,_dtype_from_pep3118,_fix_names,_getfield_is_safe,_getintp_ctype,_makenames_list,_missing_ctypes,_newnames,_promote_fields,_usefields,_view_is_safe,dummy_ctype,npy_ctypes_check
 _core/_methods.py	selected	reduce	numpy,numpy._core,numpy._core.multiarray,numpy._globals,numpy.lib._stride_tricks_impl	_all,_amax,_amin,_any,_bitwise_count,_count_reduce_items,_dump,_dumps,_mean,_prod,_ptp,_std,_sum,_var

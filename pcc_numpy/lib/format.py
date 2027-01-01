@@ -265,7 +265,7 @@ def drop_metadata(dtype, /):
     from .._dtype import dtype as descriptor
 
     if dtype.metadata is None:
-        children = [t for t, _ in (dtype.fields or {}).values()]
+        children = [dtype[key] for key in dtype.names or ()]
         if dtype.subdtype:
             children.append(dtype.base)
         if all(drop_metadata(t) is t for t in children):
@@ -275,6 +275,7 @@ def drop_metadata(dtype, /):
             dict(
                 names=dtype.names,
                 formats=[drop_metadata(dtype[k]) for k in dtype.names],
+                titles=[(dtype.fields[k][2:] or (None,))[0] for k in dtype.names],
                 offsets=[dtype.fields[k][1] for k in dtype.names],
                 itemsize=dtype.itemsize,
             )

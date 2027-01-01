@@ -26,9 +26,9 @@ _core/_add_newdocs_scalars.py	documentation	dtype	12933
 _core/_add_newdocs_scalars.pyi	type-contract	dtype	549
 _core/_asarray.py	selected	array	3894
 _core/_asarray.pyi	type-contract	array	1147
-_core/_dtype.py	selected	dtype	10547
+_core/_dtype.py	relocated	dtype	10547
 _core/_dtype.pyi	type-contract	dtype	1832
-_core/_dtype_ctypes.py	python-port	dtype	3726
+_core/_dtype_ctypes.py	relocated	dtype	3726
 _core/_dtype_ctypes.pyi	type-contract	dtype	3682
 _core/_exceptions.py	copied	array	5159
 _core/_exceptions.pyi	type-contract	array	1850

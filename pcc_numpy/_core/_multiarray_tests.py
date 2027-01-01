@@ -227,3 +227,32 @@ class _Dimensions:
 
 
 run_intp_converter = _Dimensions()
+
+
+def create_custom_field_dtype(blueprint, scalar_type, error_path, /):
+    """Construct an independent one-object record descriptor for protocol tests."""
+    from .._dtype import dtype
+
+    if not isinstance(blueprint, dtype) or not isinstance(scalar_type, type):
+        raise TypeError("expected a dtype and a scalar class")
+    if (
+        blueprint.kind != "V"
+        or not blueprint.hasobject
+        or len(blueprint.names or ()) != 1
+        or blueprint.itemsize != dtype(object).itemsize
+    ):
+        raise ValueError("expected one object field in a void dtype")
+    mode = _index(error_path)
+    if mode not in (0, 1, 2):
+        raise ValueError("unknown descriptor construction mode")
+    # The upstream test deliberately omits fields or supplies an invalid
+    # descriptor class. Validate the equivalent Python construction inputs.
+    fields = None if mode == 1 else blueprint.fields
+    descriptor_type = scalar_type if mode == 2 else type(blueprint)
+    if not fields:
+        raise ValueError("object-containing records must specify fields")
+    if not issubclass(descriptor_type, dtype):
+        raise RuntimeError("invalid descriptor class")
+    result = dtype(blueprint, copy=True)
+    result.type = scalar_type
+    return result

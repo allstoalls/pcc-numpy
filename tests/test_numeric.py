@@ -79,6 +79,29 @@ class DTypes(unittest.TestCase):
             np.isclose(np.float32(1), np.float64(1.0 - 2**-52), atol=0, rtol=0)
         )
 
+    def test_structured_layout_and_field_ownership(self):
+        import ctypes
+
+        class Row(ctypes.Structure):
+            _fields_ = [("tag", ctypes.c_char), ("data", ctypes.c_double * 2)]
+
+        layout = np.dtype(Row)
+        self.assertEqual(layout.itemsize, ctypes.sizeof(Row))
+        self.assertEqual(layout.fields["data"][1], Row.data.offset)
+        self.assertEqual(layout["data"].shape, (2,))
+        a = np.ones(2, dtype=[(("coordinate", "xy"), "<i4", 2)])
+        self.assertEqual(a.dtype.names, ("xy",))
+        self.assertEqual(a.dtype["coordinate"], a.dtype["xy"])
+        self.assertEqual(a.nbytes, 16)
+        view = a.item(0)[0]
+        own = a.astype(object)[0][0]
+        view[0] = 7
+        self.assertEqual(a["xy"].tolist(), [[7, 1], [1, 1]])
+        self.assertEqual(own.tolist(), [1, 1])
+        self.assertIsNone(own.base)
+        with self.assertRaises(TypeError):
+            np.dtype({"names": ["x", "y"], "formats": ["O", "i2"], "offsets": [0, 1]})
+
     def test_exact_casts(self):
         a = np.array([1.0, 2.0, 3.0], dtype=">d")
         self.assertEqual(a[::-1].astype("i2", casting="same_value").tolist(), [3, 2, 1])

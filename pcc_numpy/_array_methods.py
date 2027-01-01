@@ -194,7 +194,7 @@ class ArrayMethods:
 
         def swap(start, t):
             if t.fields:
-                for part, off in t.fields.values():
+                for part, off in t._field_layout():
                     swap(start + off, part)
             elif t.subdtype:
                 for k in range(0, t.itemsize, t.base.itemsize):

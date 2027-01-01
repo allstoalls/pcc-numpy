@@ -144,6 +144,33 @@ class NumericComparison(unittest.TestCase):
                         np.can_cast(a, b, mode), ref.can_cast(a, b, mode), mode
                     )
 
+    def test_nested_descriptors(self):
+        def shapes(xp):
+            dt = xp.dtype(
+                [(("owner", "name"), "U5"), ("p", ">i2", 2), ("v", "f8")], align=True
+            )
+
+            class Hint:
+                __numpy_dtype__ = dt
+                dtype = xp.dtype("f4")
+
+            selected = dt[["v", "name"]]
+            canonical = xp.result_type(selected)
+            return (
+                repr(dt),
+                dt.descr,
+                dt.str,
+                dt.itemsize,
+                dt.alignment,
+                dt["owner"].str,
+                str(xp.dtype(Hint())),
+                repr(selected),
+                canonical.descr,
+                canonical.itemsize,
+            )
+
+        self.assertEqual(shapes(np), shapes(ref))
+
     def test_descriptor_classes(self):
         self.assertEqual(set(np.dtypes.__all__), set(ref.dtypes.__all__))
         for code in CODES + "qQOSUVTMm":

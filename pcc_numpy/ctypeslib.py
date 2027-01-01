@@ -27,7 +27,8 @@ def as_ctypes_type(dtype):
     if dt.fields:
         fields = []
         offset = 0
-        for i, (name, (t, start)) in enumerate(dt.fields.items()):
+        for i, name in enumerate(dt.names):
+            t, start = dt.fields[name][:2]
             if start < offset:
                 raise ValueError("overlapping fields")
             if start > offset:

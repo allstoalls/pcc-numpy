@@ -920,9 +920,19 @@ class void(bytes, flexible):
 
     def __eq__(self, other):
         if isinstance(other, void) and self.dtype.fields is not None:
-            return self.dtype == other.dtype and self.item() == other.item()
-        if isinstance(other, tuple):
-            return self.item() == other
+            if self.dtype != other.dtype:
+                return False
+            other = other.item()
+        if isinstance(other, tuple) and self.dtype.fields is not None:
+            from ._comparison import array_equal
+
+            values = self.item()
+            return len(values) == len(other) and all(
+                array_equal(x, y) if field.subdtype else x == y
+                for (field, _), x, y in zip(
+                    self.dtype._field_layout(), values, other, strict=True
+                )
+            )
         if self.dtype.hasobject:
             return False
         return super().__eq__(other)

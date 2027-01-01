@@ -38,7 +38,9 @@ def _fixed(dtype):
 
 
 def frombuffer(buffer, dtype=None, count=-1, offset=0, *, like=None):
-    dt = _fixed(dtype)
+    dt = descriptor(dtype)
+    if dt.fields != {} or dt.itemsize or count < 0:
+        dt = _fixed(dt)
     data = memoryview(buffer).cast("B")
     offset, count = operator.index(offset), operator.index(count)
     if not 0 <= offset <= len(data):

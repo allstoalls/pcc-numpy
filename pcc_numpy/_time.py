@@ -356,6 +356,11 @@ class _Time(generic):
         ticks = rescale(ticks, source, unit, date)
         if not NAT <= ticks < 1 << 63:
             raise OverflowError("datetime value out of range")
+        return cls._from_ticks(ticks, unit)
+
+    @classmethod
+    def _from_ticks(cls, ticks, unit):
+        """Wrap already stored ticks, including unitless datetime arrays."""
         obj = object.__new__(cls)
         obj._ticks = ticks
         obj.unit = unit
