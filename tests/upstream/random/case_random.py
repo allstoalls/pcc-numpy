@@ -533,7 +533,7 @@ class TestRandomDist:
         with pytest.warns(UserWarning,
                 match="you are shuffling a 'dict' object") as rec:
             random.shuffle(values)
-        assert "test_random" in rec[0].filename
+        assert "case_random" in rec[0].filename
 
     @pytest.mark.parametrize("random",
         [np.random, np.random.RandomState(), np.random.default_rng()])

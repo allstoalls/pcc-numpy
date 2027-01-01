@@ -75,6 +75,16 @@ class InventoryTests(unittest.TestCase):
             source.replace(b"import numpy ", b"import pcc_numpy "),
         )
 
+    def test_warning_source_file_relocation(self):
+        source = b'assert "test_draw" in record.filename\nassert text == "test_draw"'
+        self.assertEqual(
+            inventory.numpy_upstream.relocate(source, "test_draw"),
+            source.replace(b"test_draw", b"case_draw", 1),
+        )
+        self.assertEqual(
+            inventory.numpy_upstream.relocate(source, "test_other"), source
+        )
+
     def test_module_relocation(self):
         source = b'import numpy as np\nassert f.__module__ == "numpy.ma.extras"\nassert s == "numpy.ma.extras"'
         expected = b'import pcc_numpy as np\nassert f.__module__ == "pcc_numpy.ma.extras"\nassert s == "numpy.ma.extras"'

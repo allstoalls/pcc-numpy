@@ -440,6 +440,24 @@ class ModuleComparison(unittest.TestCase):
 
                 self.same(draws(np), draws(ref))
 
+    def test_legacy_draw_order(self):
+        a, b = np.random.RandomState(range(5)), ref.random.RandomState(range(5))
+        for code in ("?", "i1", "u1", "i2", "u2", "i4", "u4", "i8", "u8"):
+            high = 2 if code == "?" else 73
+            self.same(a.randint(0, high, 127, code), b.randint(0, high, 127, code))
+            self.assertEqual(a.get_state()[2], b.get_state()[2])
+        for replace in (False, True):
+            for p in (None, [0.02, 0.1, 0.16, 0.12, 0.60]):
+                self.same(
+                    a.choice(5, (2, 2), replace, p), b.choice(5, (2, 2), replace, p)
+                )
+                self.assertEqual(a.get_state()[2], b.get_state()[2])
+        self.same(a.normal([1.0, 2.0], [0.0, 1.0]), b.normal([1.0, 2.0], [0.0, 1.0]))
+        self.same(
+            a.noncentral_chisquare(2.0, 3.0, 12), b.noncentral_chisquare(2.0, 3.0, 12)
+        )
+        self.same(a.random_sample(8), b.random_sample(8), 0)
+
     def test_random_streams(self):
         for name in ("PCG64", "PCG64DXSM", "MT19937", "Philox", "SFC64"):
             for seed in (0, 42, 2**71):

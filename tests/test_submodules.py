@@ -354,6 +354,28 @@ class Modules(unittest.TestCase):
         self.assertIsInstance(saved, np.random.SFC64)
         self.assertEqual(saved.state["state"]["state"][-1], 13)
 
+    def test_legacy_integer_buffer_and_sampling(self):
+        rng = np.random.RandomState(534)
+        values = rng.randint(0, 10, 8, dtype="i1")
+        self.assertEqual(values.tolist(), [1, 0, 0, 8, 9, 2, 9, 3])
+        self.assertEqual(rng.get_state()[2], 4)
+        rng.seed(42)
+        p = [0.1, 0.15, 0.25, 0.5]
+        self.assertEqual(rng.choice(4, (1, 3)).tolist(), [[2, 3, 0]])
+        self.assertEqual(rng.choice(4, 3, p=p).tolist(), [1, 3, 3])
+        self.assertEqual(rng.choice(4, 3, replace=False).tolist(), [3, 0, 2])
+        self.assertEqual(rng.choice(4, 3, replace=False, p=p).tolist(), [0, 3, 2])
+        self.assertEqual(rng.get_state()[2], 20)
+        self.assertTrue(np.isnan(rng.vonmises(0.0, np.nan)))
+        self.assertEqual(rng.get_state()[2], 20)
+        with self.assertRaises(ValueError):
+            rng.normal(scale=-0.0)
+        rng.normal()
+        restored = pickle.loads(pickle.dumps(rng))
+        self.assertEqual(
+            rng.normal(0.0, 1.0, 8).tolist(), restored.normal(0.0, 1.0, 8).tolist()
+        )
+
     def test_random_state(self):
         for name in ("PCG64", "PCG64DXSM", "SFC64", "Philox", "MT19937"):
             gen = getattr(np.random, name)(123)

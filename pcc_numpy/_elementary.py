@@ -66,13 +66,12 @@ def sqrt(x):
         return nan
     if not x or not finite(x):
         return x
-    m, e = frexp(x)
+    n, d = float(x).as_integer_ratio()
+    e = d.bit_length() - 1
     if e % 2:
-        m *= 2
-    y = 1.0
-    for _ in range(6):
-        y = 0.5 * (y + m / y)
-    return ldexp(y, e // 2)
+        n <<= 1
+        e += 1
+    return _rounded_root(n, e // 2)
 
 
 def hypot(a, b):
@@ -94,7 +93,11 @@ def hypot(a, b):
     b, e = y.as_integer_ratio()
     scale = max(d, e)
     s = (a * (scale // d)) ** 2 + (b * (scale // e)) ** 2
-    bits = scale.bit_length() - 1
+    return _rounded_root(s, scale.bit_length() - 1)
+
+
+def _rounded_root(s, bits):
+    """Round sqrt(s) / 2**bits once, using an integer midpoint comparison."""
     step = max((s.bit_length() - 1) // 2 - 52, bits - 1074)
     if step < 0:
         s <<= -2 * step

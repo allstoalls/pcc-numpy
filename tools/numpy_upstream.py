@@ -1,8 +1,8 @@
 """Mirror the Python runtime tests from the verified NumPy source distribution.
 
-Keep tests importable alongside the reference package. Only import targets
-change. Numeric literals, expected failures, fixtures and assertions are
-preserved. The .py files use a case_ prefix for explicit pytest selection.
+Keep tests importable alongside the reference package. Relocate imports and
+module or source-file identities. Preserve numeric literals, expected failures,
+fixtures and assertions. The case_ prefix keeps pytest selection explicit.
 """
 
 import ast
@@ -23,6 +23,7 @@ GROUPS = {
     "operations": ["_core/numeric", "matrixlib/matrix_linalg"],
     "descriptors": ["_core/dtype", "_core/custom_dtypes"],
     "linalg": ["linalg/linalg", "linalg/regression"],
+    "randomstate": ["random/random", "random/randomstate"],
     "assertions": ["testing/utils"],
     "transforms": """
         polynomial/chebyshev polynomial/classes polynomial/hermite
@@ -108,7 +109,7 @@ MODULES = {
 }
 
 
-def relocate(data):
+def relocate(data, source_stem=None):
     """Relocate imports and qualified module identities using AST byte spans."""
     starts = [0]
     for line in data.splitlines(keepends=True):
@@ -189,6 +190,22 @@ def relocate(data):
                             ),
                         )
                     )
+        elif (
+            source_stem
+            and source_stem.startswith("test_")
+            and isinstance(node, ast.Compare)
+            and isinstance(node.left, ast.Constant)
+            and node.left.value == source_stem
+            and len(node.ops) == 1
+            and isinstance(node.ops[0], ast.In)
+            and isinstance(node.comparators[0], ast.Attribute)
+            and node.comparators[0].attr == "filename"
+        ):
+            # Keep the warning's caller check tied to this file after renaming.
+            arg = node.left
+            start = starts[arg.lineno - 1] + arg.col_offset
+            stop = starts[arg.end_lineno - 1] + arg.end_col_offset
+            edits.append((start, stop, data[start:stop].replace(b"test_", b"case_", 1)))
         elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
             start = starts[node.lineno - 1] + node.col_offset
             if not (node.module == "numpy" or node.module.startswith("numpy.")):
@@ -277,7 +294,7 @@ def candidates(files):
         if path.suffix == ".py" and path.name != "__init__.py":
             if path.name.startswith("test"):
                 path = path.with_name("case" + path.name[4:])
-            yield name, path, relocate(data)
+            yield name, path, relocate(data, Path(name).stem)
         elif "data" in parts and path.suffix in (
             ".csv",
             ".txt",

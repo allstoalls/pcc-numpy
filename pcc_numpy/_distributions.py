@@ -6,13 +6,15 @@ and random/src/legacy. See licenses/NUMPY-RANDOM.txt and licenses/NUMPY.txt.
 
 import operator
 import sys
-from ._elementary import exp, expm1, log, log1p, sqrt, pi, sincos, atan2
+from ._elementary import signbit, exp, expm1, log, log1p, sqrt, pi, sincos
 from ._layout import normalize_shape
 
 np = sys.modules[__package__]
 
 
 def _sample(fn, size, dt, *params):
+    if size is None and all(type(x) in (int, float, bool) for x in params):
+        return fn(*params)
     if all(np.ndim(x) == 0 for x in params):
         scalars = tuple(x.item() if hasattr(x, "item") else x for x in params)
         if size is None:
@@ -54,6 +56,7 @@ def _check_out(dtype, out, size):
 
 
 class Distributions:
+    _poisson_lam_max = float(2**63 - 1) - 10 * sqrt(2**63 - 1)
     _legacy_stream = False
 
     def bytes(self, length):
@@ -65,7 +68,7 @@ class Distributions:
         )[:n]
 
     def _gamma(self, shape):
-        if shape < 0:
+        if signbit(shape):
             raise ValueError("negative shape")
         if not shape:
             return 0.0
@@ -110,8 +113,7 @@ class Distributions:
 
     def gamma(self, shape, scale=1.0, size=None):
         def draw(a, b):
-            if b < 0:
-                raise ValueError("negative scale")
+            b = _scale(b)
             return self._gamma(a) * b
 
         return _sample(draw, size, float, shape, scale)
@@ -159,13 +161,22 @@ class Distributions:
         )
 
     def noncentral_chisquare(self, df, nonc, size=None):
-        return _sample(
-            lambda d, z: self.chisquare(_positive(d) + 2 * self.poisson(z * 0.5)),
-            size,
-            float,
-            df,
-            nonc,
-        )
+        def draw(d, z):
+            d = _positive(d)
+            if z < 0:
+                raise ValueError("negative noncentrality")
+            if not z:
+                return self.chisquare(d)
+            if d > 1:
+                chi = self.chisquare(d - 1)
+                x = self.normal() + sqrt(z)
+                return chi + x * x
+            if z != z:
+                self.chisquare(d)
+                return z
+            return self.chisquare(d + 2 * self.poisson(z * 0.5))
+
+        return _sample(draw, size, float, df, nonc)
 
     def noncentral_f(self, dfnum, dfden, nonc, size=None):
         return _sample(
@@ -291,7 +302,7 @@ class Distributions:
 
     def poisson(self, lam=1.0, size=None):
         def draw(lam):
-            if lam < 0 or not lam < 9.22e18:
+            if lam < 0 or not lam <= self._poisson_lam_max:
                 raise ValueError("invalid rate")
             if lam == 0:
                 return 0
@@ -311,7 +322,7 @@ class Distributions:
                 us = 0.5 - abs(u)
                 if us == 0:
                     continue
-                k = int((2 * a / us + b) * u + lam + 0.43)
+                k = int(((2 * a / us + b) * u + lam + 0.43) // 1)
                 if us >= 0.07 and v <= 0.9277 - 3.6224 / (b - 2):
                     return k
                 if k < 0 or (us < 0.013 and v > us):
@@ -324,9 +335,18 @@ class Distributions:
         return _sample(draw, size, int, lam)
 
     def hypergeometric(self, ngood, nbad, nsample, size=None):
+        def scalar(value):
+            return (
+                int(value)
+                if isinstance(value, np.ndarray) and not value.ndim
+                else value
+            )
+
+        ngood, nbad, nsample = map(scalar, (ngood, nbad, nsample))
+
         def draw(g, b, n):
             g, b, n = int(g), int(b), int(n)
-            if min(g, b, n) < 0 or n > g + b:
+            if min(g, b, n) < 0 or n > g + b or self._legacy_stream and not n:
                 raise ValueError("invalid population or draw count")
             if not self._legacy_stream and max(g, b) >= 10**9:
                 raise ValueError("ngood and nbad must be less than 1000000000")
@@ -402,7 +422,7 @@ class Distributions:
 
     def zipf(self, a, size=None):
         def draw(a):
-            if a <= 1:
+            if not a > 1:
                 raise ValueError("exponent must exceed one")
             if a >= 1025:
                 return 1
@@ -430,7 +450,7 @@ class Distributions:
 
     def logseries(self, p, size=None):
         def draw(p):
-            if not 0 < p < 1:
+            if not 0 <= p < 1:
                 raise ValueError("invalid probability")
             v = self._unit()
             if v >= p:
@@ -523,22 +543,31 @@ class Distributions:
         def draw(mu, k):
             if k < 0:
                 raise ValueError("negative concentration")
-            if k < 1.0e-7:
+            if k != k:
+                return k
+            if k < 1.0e-8:
                 return (2 * self._unit() - 1) * pi
-            if k > 1e7:
+            if k > (1.0e12 if self._legacy_stream else 1.0e6):
                 return (self.normal(mu, 1 / sqrt(k)) + pi) % (2 * pi) - pi
-            a = 1 + sqrt(1 + 4 * k * k)
-            b = (a - sqrt(2 * a)) / (2 * k)
-            r = (1 + b * b) / (2 * b)
+            if k < 1.0e-5:
+                r = 1 / k + k
+            else:
+                a = 1 + sqrt(1 + 4 * k * k)
+                b = (a - sqrt(2 * a)) / (2 * k)
+                r = (1 + b * b) / (2 * b)
             while True:
                 z = sincos(pi * self._unit())[1]
                 f = (1 + r * z) / (r + z)
                 c = k * (r - f)
                 u = self._unit()
-                if u < c * (2 - c) or log(c / u) + 1 >= c:
+                if u <= c * (2 - c) or u and c > 0 and log(c / u) + 1 >= c:
                     break
-            theta = atan2(sqrt(max(0.0, 1 - f * f)), f)
-            return (mu + (theta if self._unit() > 0.5 else -theta) + pi) % (2 * pi) - pi
+            from ._wide_math import inverse_sine
+
+            theta = inverse_sine(f, True)
+            result = mu + (theta if self._unit() >= 0.5 else -theta)
+            reduced = (abs(result) + pi) % (2 * pi) - pi
+            return -reduced if result < 0 else reduced
 
         return _sample(draw, size, float, mu, kappa)
 
@@ -552,7 +581,7 @@ class Distributions:
 
     def weibull(self, a, size=None):
         return _sample(
-            lambda a: self.exponential() ** (1 / _positive(a)) if a else 0.0,
+            lambda a: self.exponential() ** (1 / _positive(a)) if _scale(a) else 0.0,
             size,
             float,
             a,
@@ -569,14 +598,18 @@ class Distributions:
     def multinomial(self, n, pvals, size=None):
         p = np.asarray(pvals, float)
         n = np.asarray(n)
-        if not p.ndim or self._legacy_stream and p.ndim != 1:
+        if not p.ndim:
             raise TypeError("pvals must be a 1-d sequence")
+        if self._legacy_stream and p.ndim != 1:
+            raise ValueError("pvals must be a 1-d sequence")
         if (
             np.any(p < 0)
             or np.any(p > 1)
             or np.any(p[..., :-1].sum(axis=-1) > 1.0 + 1.0e-12)
         ):
-            raise ValueError("invalid probabilities")
+            raise ValueError(
+                "invalid probabilities after the pvals array is cast to 64-bit floating point"
+            )
         if np.any(n < 0):
             raise ValueError("negative sample count")
         shape = (
@@ -588,6 +621,28 @@ class Distributions:
         n = np.broadcast_to(n, shape)
         result = np.empty(p.shape, int)
         if not p.shape[-1]:
+            return result
+        if not any(p._strides[:-1]) and not any(n._strides) and result.size:
+            # Reuse a single probability vector over the sample batch.
+            # Write rows in draw order without creating per-row array views.
+            idx = (0,) * len(shape)
+            trials = int(n[idx])
+            weights = p[idx].tolist()
+            width = len(weights)
+            remaining, ratios = 1.0, []
+            for prob in weights[:-1]:
+                ratios.append(min(prob / remaining, 1.0) if remaining > 0 else 0.0)
+                remaining -= prob
+            data = result._storage
+            for start in range(0, result.size, width):
+                total = trials
+                for j, ratio in enumerate(ratios):
+                    if not total:
+                        break
+                    draw = self.binomial(total, ratio)
+                    data[start + j] = draw
+                    total -= draw
+                data[start + width - 1] = total
             return result
         for idx in np.ndindex(shape):
             total = int(n[idx])
@@ -684,7 +739,7 @@ def _positive(v):
 
 
 def _scale(v):
-    if not v >= 0:
+    if signbit(v):
         raise ValueError("negative scale")
     return v
 
