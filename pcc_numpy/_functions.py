@@ -181,6 +181,8 @@ def interp(x, xp, fp, left=None, right=None, period=None):
 def cross(a, b, axisa=-1, axisb=-1, axisc=-1, axis=None):
     if axis is not None:
         axisa = axisb = axisc = axis
+    if not np.ndim(a) or not np.ndim(b):
+        raise ValueError("At least one array has zero dimension")
     a, b = np.moveaxis(a, axisa, -1), np.moveaxis(b, axisb, -1)
     if a.shape[-1] not in (2, 3) or b.shape[-1] not in (2, 3):
         raise ValueError("incompatible dimensions for cross product")
@@ -196,8 +198,15 @@ def cross(a, b, axisa=-1, axisb=-1, axisc=-1, axis=None):
 
 def _signal(a, v, mode, correlation):
     a, v = asarray(a), asarray(v)
-    if a.ndim != 1 or v.ndim != 1 or not a.size or not v.size:
+    if not a.size or not v.size:
+        raise ValueError("a cannot be empty" if not a.size else "v cannot be empty")
+    if a.ndim != 1 or v.ndim != 1:
         raise ValueError("expected two nonempty vectors")
+    if not isinstance(mode, str):
+        code = operator.index(mode)
+        if code not in (0, 1, 2):
+            raise ValueError("invalid mode")
+        mode = ("valid", "same", "full")[code]
     dt = result_type(a, v)
     if dt.kind not in "biufcO":
         raise TypeError("unsupported signal dtype")

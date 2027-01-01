@@ -34,7 +34,7 @@ _core/_exceptions.py	copied	array	5159
 _core/_exceptions.pyi	type-contract	array	1850
 _core/_internal.py	selected	array	29437
 _core/_internal.pyi	type-contract	array	2151
-_core/_methods.py	python-port	reduce	9393
+_core/_methods.py	selected	reduce	9393
 _core/_methods.pyi	type-contract	reduce	526
 _core/_simd.pyi	type-contract	simd	978
 _core/_string_helpers.py	copied	strings	2845

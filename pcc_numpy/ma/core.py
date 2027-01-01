@@ -994,7 +994,14 @@ def _reduce(name, a, axis=None, dtype=None, out=None, keepdims=False, **kw):
         if name.startswith("arg"):
             return y
     else:
-        with np.errstate(all="ignore"):
+        with np.errstate(all="ignore"), warnings.catch_warnings():
+            # Empty groups are represented by the mask assembled below.
+            if name in ("mean", "std", "var"):
+                warnings.filterwarnings(
+                    "ignore",
+                    r"^(Mean of empty slice|Degrees of freedom <= 0 for slice)",
+                    RuntimeWarning,
+                )
             y = getattr(np, name)(
                 x.data, axis=axis, keepdims=keepdims, where=valid, **kw
             )

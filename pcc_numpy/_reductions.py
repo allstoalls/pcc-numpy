@@ -342,6 +342,14 @@ def ptp(a, axis=None, out=None, keepdims=False):
 def _stats(
     a, axis, dtype, out, keepdims, where, kind, ddof=0, skip_nan=False, center=None
 ):
+    if not skip_nan and isinstance(a, ndarray) and hasattr(a, "_mask"):
+        from .ma.core import MaskedArray, _reduce
+
+        if isinstance(a, MaskedArray):
+            options = {"where": where}
+            if kind != "mean":
+                options.update(ddof=ddof, mean=center)
+            return _reduce(kind, a, axis, dtype, out, keepdims, **options)
     source = a
     a = asarray(a)
     axes = _axes(a, axis)
@@ -506,7 +514,16 @@ def argmax(a, axis=None, out=None, *, keepdims=False):
 
 
 def count_nonzero(a, axis=None, *, keepdims=False):
-    return sum(asarray(a, bool), axis, dtype=int, keepdims=keepdims)
+    a = asarray(a)
+    if a.dtype.kind == "V":
+        from ._selection import _values
+
+        mask = ndarray(a.shape, bool)
+        for i, value in enumerate(_values(a)):
+            mask._storage[i] = builtins.any(value)
+    else:
+        mask = asarray(a, bool)
+    return sum(mask, axis, dtype=int, keepdims=keepdims)
 
 
 def _cum(f, a, axis, dtype, out, initial, flatten):

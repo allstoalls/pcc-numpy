@@ -222,6 +222,7 @@ SELECTION = [
     ("lib/_arraysetops_impl", "_functions", "ediff1d"),
     ("lib/_twodim_base_impl", "_functions", "vander"),
     ("_core/fromnumeric", "_math_extra", "around round clip"),
+    ("_core/_methods", "_math_extra", "_clip"),
     ("_core/numeric", "_math_extra", "array_equiv"),
     ("_core/numeric", "_construction", "isfortran"),
     ("_core/fromnumeric", "_construction", "repeat resize"),

@@ -303,6 +303,14 @@ class WideComplex(complex):
     def imag(self):
         return self._imag
 
+    def __bool__(self):
+        return bool(self.real or self.imag)
+
+    def __abs__(self):
+        from ._elementary import hypot
+
+        return hypot(self.real, self.imag)
+
     def conjugate(self):
         return WideComplex(self.real, -self.imag)
 

@@ -15,27 +15,56 @@ from ._array import asarray, ndarray
 from ._axes import normalize_axis_index
 from ._dtype import can_cast, dtype, result_type
 from ._layout import size_of, broadcast_strides, c_strides
-from ._selection import broadcast_shapes, broadcast_to
+from ._selection import broadcast_shapes
 from ._sorting import _merge
 
 
 class broadcast:
-    __slots__ = ("index", "iters", "nd", "ndim", "numiter", "shape", "size", "_views")
+    __slots__ = ("index", "iters", "nd", "ndim", "numiter", "shape", "size")
 
-    def __init__(self, *args):
-        if len(args) > 64:
+    def __init__(self, *arrays, **kwargs):
+        if kwargs:
+            raise ValueError("broadcast does not accept keyword arguments")
+        inputs = []
+        for a in arrays:
+            if isinstance(a, broadcast):
+                inputs.extend(it.base for it in a.iters)
+            else:
+                inputs.append(asarray(a))
+        if len(inputs) > 64:
             raise ValueError("too many operands")
-        arrays = [asarray(a) for a in args]
-        self.shape = broadcast_shapes(*(a.shape for a in arrays))
+        try:
+            self.shape = broadcast_shapes(*(a.shape for a in inputs))
+        except ValueError:
+            for j, b in enumerate(inputs):
+                for i, a in enumerate(inputs[:j]):
+                    try:
+                        broadcast_shapes(a.shape, b.shape)
+                    except ValueError:
+                        raise ValueError(
+                            f"shape mismatch between arg {i} with shape {a.shape} and arg {j} with shape {b.shape}"
+                        ) from None
+            raise
         self.ndim = self.nd = len(self.shape)
         self.size = size_of(self.shape)
-        self.numiter = len(args)
-        self._views = [broadcast_to(a, self.shape) for a in arrays]
+        self.numiter = len(inputs)
+        # Iterators retain the input as their base while indexing the full
+        # broadcast shape. Repeated positions map back to the source storage.
+        self.iters = tuple(a.flat for a in inputs)
+        for it, a in zip(self.iters, inputs, strict=True):
+            it._view = a._view(
+                self.shape,
+                broadcast_strides(a.shape, a._strides, self.shape),
+                a._offset,
+            )
         self.reset()
 
-    def reset(self):
+    __init__.__text_signature__ = "(self, /, *arrays)"
+
+    def reset(self, /):
         self.index = 0
-        self.iters = tuple(a.flat for a in self._views)
+        for it in self.iters:
+            it._reset()
 
     def __iter__(self):
         return self

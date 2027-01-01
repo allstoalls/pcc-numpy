@@ -95,20 +95,64 @@ def around(a, decimals=0, out=None):
     return round(a, decimals, out)
 
 
-def clip(a, a_min=None, a_max=None, out=None, *, min=None, max=None, **kwargs):
-    if (a_min is not None or a_max is not None) and (
-        min is not None or max is not None
-    ):
-        raise TypeError("bounds were specified twice")
-    lower = a_min if min is None else min
-    upper = a_max if max is None else max
-    if lower is None and upper is None:
+def clip(
+    a,
+    a_min=np._NoValue,
+    a_max=np._NoValue,
+    out=None,
+    *,
+    min=np._NoValue,
+    max=np._NoValue,
+    **kwargs,
+):
+
+    if a_min is np._NoValue and a_max is np._NoValue:
+        a_min = None if min is np._NoValue else min
+        a_max = None if max is np._NoValue else max
+    elif a_min is np._NoValue:
+        raise TypeError("clip() missing 1 required positional argument: 'a_min'")
+    elif a_max is np._NoValue:
+        raise TypeError("clip() missing 1 required positional argument: 'a_max'")
+    elif min is not np._NoValue or max is not np._NoValue:
+        raise ValueError(
+            "Passing `min` or `max` keyword argument when "
+            "`a_min` and `a_max` are provided is forbidden."
+        )
+
+    return _clip(asanyarray(a), a_min, a_max, out=out, **kwargs)
+
+
+def _clip(a, min=None, max=None, out=None, **kwargs):
+    if "casting" in kwargs:
+        if not isinstance(kwargs["casting"], str):
+            raise TypeError("casting must be a string")
+        if kwargs["casting"] not in ("no", "equiv", "safe", "same_kind", "unsafe"):
+            raise ValueError(
+                "casting must be one of 'no', 'equiv', 'safe', 'same_kind', or 'unsafe'"
+            )
+    if a.dtype.kind in "iu":
+        # If min/max is a Python integer, deal with out-of-bound values here.
+        # (This enforces NEP 50 rules as no value based promotion is done.)
+        if type(min) is int and min <= np.iinfo(a.dtype).min:
+            min = None
+        if type(max) is int and max >= np.iinfo(a.dtype).max:
+            max = None
+
+    if min is None and max is None:
+        # return identity
         return np.positive(a, out=out, **kwargs)
-    if lower is None:
-        return np.minimum(a, upper, out=out, **kwargs)
-    if upper is None:
-        return np.maximum(a, lower, out=out, **kwargs)
-    return np.minimum(np.maximum(a, lower), upper, out=out, **kwargs)
+    elif min is None:
+        return np.minimum(a, max, out=out, **kwargs)
+    elif max is None:
+        return np.maximum(a, min, out=out, **kwargs)
+    else:
+        dt = kwargs.get("dtype")
+        if dt is None:
+            lower_dt = asanyarray(min) if isinstance(min, (tuple, list)) else min
+            upper_dt = asanyarray(max) if isinstance(max, (tuple, list)) else max
+            dt = np.result_type(a, lower_dt, upper_dt)
+        lower = np.maximum(a, min, dtype=dt, casting=kwargs.get("casting", "same_kind"))
+        return np.minimum(lower, max, out=out, **kwargs)
 
 
 _typecodes_by_elsize = "GDFgdfQqLlIiHhBb?"

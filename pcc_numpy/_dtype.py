@@ -616,9 +616,12 @@ class dtype(metaclass=_DTypeMeta):
                     itemsize=self.itemsize,
                 ),
                 align=self.isalignedstruct,
+                metadata=self.metadata,
             )
         if self.subdtype:
-            return dtype((self.base.newbyteorder(new_order), self.shape))
+            return dtype(
+                (self.base.newbyteorder(new_order), self.shape), metadata=self.metadata
+            )
         if code in ("I", "|") or self.byteorder == "|":
             return self
         if code == "S":
@@ -626,7 +629,10 @@ class dtype(metaclass=_DTypeMeta):
         code = {"L": "<", "B": ">", "N": "="}.get(code, code)
         if code not in ("<", ">", "="):
             raise ValueError("unknown byte order")
-        return dtype(code + (self.char if self.kind in "iufc" else self.str[1:]))
+        return dtype(
+            code + (self.char if self.kind in "iufc" else self.str[1:]),
+            metadata=self.metadata,
+        )
 
     def allocate(self, size):
         if self.kind == "T":
@@ -674,6 +680,10 @@ class dtype(metaclass=_DTypeMeta):
             return tuple(self.base.convert(v, casting) for v in value)
         if k == "O":
             if self.type is not s.object_ and not isinstance(value, self.type):
+                if isinstance(value, s.generic) and getattr(
+                    self.type, "_object_scalar", False
+                ):
+                    value = value.item()
                 return self.type(value)
             return value
         if k == "T":
@@ -710,6 +720,10 @@ class dtype(metaclass=_DTypeMeta):
         if k in "SU" and isinstance(value, timedelta64):
             value = int(value)
         if k in "SU" and isinstance(value, s.void) and value.dtype.fields is not None:
+            if not can_cast(value.dtype, self, casting="unsafe"):
+                raise TypeError(
+                    f"Cannot cast array data from {value.dtype!r} to {self!r}."
+                )
             value = str(value.item())
         if k == "U":
             return (value.decode("ascii") if isinstance(value, bytes) else str(value))[
@@ -870,8 +884,50 @@ def _chars(dt):
 
 def promote_types(left, right):
     a, b = dtype(left), dtype(right)
-    if a == b:
+    if a is b and a.isnative:
+        return a
+    result = _common_dtype(a, b)
+    if result.kind in "SU" or (result.kind == "V" and result.names is None):
+        # A sufficiently wide original string can be reused, including its
+        # metadata. Equal widths prefer the left input after its conversion.
+        if result.kind == a.kind and result.itemsize == a.itemsize:
+            return a if a.isnative else a.newbyteorder("=")
+        if (
+            result.kind == b.kind
+            and result.itemsize == b.itemsize
+            and (a.kind == b.kind or _chars(a) < _chars(b))
+        ):
+            return b if b.isnative else b.newbyteorder("=")
+        return result
+    if not result.isnative:
+        result = result.newbyteorder("=")
+    if result.metadata is not None:
+        result = dtype(result, copy=True)
+        result.metadata = None
+    return result
+
+
+def _common_dtype(a, b):
+    if a == b and a.fields is None:
         return a.newbyteorder("=") if not a.isnative else a
+    for custom, other in ((a, b), (b, a)):
+        if getattr(custom.type, "_object_scalar", False):
+            if other.kind == "O":
+                return dtype(object)
+            if other.char in custom.type._safe_from:
+                return custom
+            if other.char in custom.type._safe_to:
+                return other
+            raise TypeError("no common dtype for custom scalar")
+    if a.fields is not None and b.fields is not None:
+        if a.names != b.names:
+            raise TypeError("field names must agree")
+        return dtype(
+            [(name, promote_types(a[name], b[name])) for name in a.names],
+            align=a.isalignedstruct or b.isalignedstruct,
+        )
+    if a.subdtype and b.subdtype and a.shape == b.shape:
+        return dtype((promote_types(a.base, b.base), a.shape))
     if "O" in (a.kind, b.kind):
         return dtype(object)
     if "T" in (a.kind, b.kind):
@@ -949,14 +1005,29 @@ def result_type(*args):
     return strong if strong.isnative else strong.newbyteorder("=")
 
 
-def can_cast(source, target, casting="safe"):
+def can_cast(from_, to, casting="safe"):
+    source, target = from_, to
+    if source is None or target is None:
+        raise TypeError("a dtype is required")
     if type(source) in (int, float, bool, complex):
         raise TypeError("can_cast requires an array, scalar type or dtype")
     a, b = _as_dtype(source), dtype(target)
     if casting not in ("no", "equiv", "safe", "same_kind", "unsafe"):
         raise ValueError("invalid casting mode")
-    if casting == "unsafe" or a == b:
+    if a == b:
         return True
+    if casting == "unsafe":
+        if a.fields is not None and b.kind not in "OV":
+            return len(a.names) == 1 and can_cast(a[a.names[0]], b, casting)
+        if a.subdtype and b.kind not in "OV":
+            return can_cast(a.base, b, casting)
+        return True
+    if getattr(b.type, "_object_scalar", False):
+        return casting in ("safe", "same_kind") and a.char in b.type._safe_from
+    if getattr(a.type, "_object_scalar", False):
+        return casting in ("safe", "same_kind") and (
+            b.kind == "O" or b.char in a.type._safe_to
+        )
     if b.kind == "V" and not b.subdtype and b.fields is None:
         if a.kind == "V" and not b.itemsize and not a.fields and not a.subdtype:
             return True

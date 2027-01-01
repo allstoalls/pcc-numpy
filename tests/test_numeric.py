@@ -22,6 +22,47 @@ class DTypes(unittest.TestCase):
             self.assertEqual(np.asarray([value])[0], value)
             self.assertEqual(info.dtype.type(str(value)), value)
 
+    def test_promotion_and_broadcast_iterators(self):
+        dt = np.dtype("i4", metadata={"unit": "mm"})
+        self.assertIs(np.promote_types(dt, dt), dt)
+        self.assertIsNone(np.promote_types(dt, np.dtype("i4")).metadata)
+        self.assertEqual(dt.newbyteorder().metadata, dt.metadata)
+        self.assertFalse(np.can_cast("i4,i4", "i4", casting="unsafe"))
+        a = np.arange(2).reshape(2, 1)
+        b = np.arange(3)
+        pair = np.broadcast(a, b)
+        first, second = pair.iters
+        self.assertIs(first.base, a)
+        self.assertEqual(len(first), 6)
+        self.assertEqual(first[:].tolist(), [0, 0, 0, 1, 1, 1])
+        next(pair)
+        self.assertEqual((first.coords, second.coords), ((0, 1), (0,)))
+        pair.reset()
+        self.assertIs(pair.iters[0], first)
+        self.assertEqual(first.index, 0)
+        first[1] = 7
+        self.assertEqual(a.tolist(), [[7], [1]])
+
+    def test_numeric_limits_and_masks(self):
+        values = np.array([-1, 0, 1], np.int32)
+        np.testing.assert_array_equal(
+            np.clip(values, -(2**320), 2**320), values, strict=True
+        )
+        a = np.ma.array([[1.0, 2.0], [4.0, 3.0]], mask=[[True, False], [True, False]])
+        avg = np.mean(a, axis=0, keepdims=True)
+        self.assertEqual(avg.mask.tolist(), [[True, False]])
+        self.assertEqual(
+            np.var(a, axis=0, mean=avg, keepdims=True).filled(0).tolist(), [[0.0, 0.25]]
+        )
+        with np.errstate(all="raise"):
+            for cls in (np.float64, np.complex64, np.clongdouble):
+                with self.assertRaises(FloatingPointError):
+                    cls(0) * cls(np.inf)
+        self.assertTrue(np.isclose(np.float32(1), 1.0 - 2**-52, atol=0, rtol=0))
+        self.assertFalse(
+            np.isclose(np.float32(1), np.float64(1.0 - 2**-52), atol=0, rtol=0)
+        )
+
     def test_exact_casts(self):
         a = np.array([1.0, 2.0, 3.0], dtype=">d")
         self.assertEqual(a[::-1].astype("i2", casting="same_value").tolist(), [3, 2, 1])

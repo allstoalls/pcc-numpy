@@ -157,7 +157,9 @@ def _cast(x, source, dt, name, index):
         # Byte strings and Unicode have distinct equality domains.
         return x
     if (name == "ldexp" and index == 1) or (
-        name in COMPARISONS and source.kind in "iu" and dt.kind in "iu"
+        name in COMPARISONS
+        and (source.kind in "iu" or type(x) is int)
+        and dt.kind in "iu"
     ):
         return x
     try:
@@ -178,6 +180,12 @@ def _run(f, values, dt, flags):
 
 def _store(value, dt, flags):
     v = dt.convert(value, casting=True)
+    if dt.kind == "c" and dt.itemsize == 8:
+        for src, dst in ((value.real, v.real), (value.imag, v.imag)):
+            if abs(dst) == float("inf") and abs(src) != float("inf"):
+                flags.add("over")
+            elif dst != src and abs(dst) < 2**-126:
+                flags.add("under")
     if dt.kind == "f" and value != 0:
         if abs(v) == float("inf") and abs(value) != float("inf"):
             flags.add("over")

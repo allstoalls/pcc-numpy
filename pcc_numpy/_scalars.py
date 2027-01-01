@@ -151,7 +151,15 @@ class number(generic):
     pass
 
 
+def _round_real(self, ndigits=None):
+    if ndigits is None:
+        return round(self.item())
+    return self.round(ndigits)
+
+
 class integer(number):
+    __round__ = _round_real
+
     def bit_count(self, /):
         return int(self).bit_count()
 
@@ -172,6 +180,8 @@ class inexact(number):
 
 
 class floating(inexact):
+    __round__ = _round_real
+
     def is_integer(self, /):
         try:
             return self.as_integer_ratio()[1] == 1
@@ -549,6 +559,14 @@ class _Value:
 
 
 class _IntValue(_Value):
+    @property
+    def numerator(self):
+        return self
+
+    @property
+    def denominator(self):
+        return 1
+
     def __repr__(self):
         from ._core.printoptions import format_options
 

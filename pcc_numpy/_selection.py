@@ -6,9 +6,9 @@ SPDX-License-Identifier: BSD-3-Clause
 """
 
 from ._advanced import coordinates
-from ._array import arange, asarray, ndarray, array
+from ._array import arange, asarray, ndarray, array, _cast_element
 from ._axes import normalize_axis_index
-from ._dtype import can_cast, result_type, cast_for_write
+from ._dtype import can_cast, result_type
 from ._errors import report
 from ._layout import (
     broadcast_shape,
@@ -80,7 +80,15 @@ def broadcast_arrays(*args, subok=False):
 def nonzero(a):
     a = asarray(a)
     if not a.ndim:
-        raise ValueError("nonzero requires an array of at least one dimension")
+        raise ValueError(
+            "Calling nonzero on 0d arrays is not allowed. Use np.atleast_1d(scalar).nonzero() instead."
+        )
+    if a.dtype.kind == "O":
+        count = sum(bool(value) for value in _values(a))
+        indices = coordinates(a)
+        if indices[0].size != count:
+            raise RuntimeError("number of non-zero elements changed during nonzero")
+        return indices
     return coordinates(a.astype(bool) if a.dtype.kind == "T" else a)
 
 
@@ -217,11 +225,7 @@ def copyto(dst, src, casting="same_kind", where=True):
     ):
         if mask._storage[k]:
             x = source._storage[i]
-            if source.dtype.kind in "mM" and dst.dtype.kind in "mM":
-                v = _convert(x, source.dtype, dst.dtype)
-            else:
-                v = cast_for_write(dst.dtype, x, flags, casting=True)
-            dst._storage[j] = v
+            dst._storage[j] = _cast_element(x, source.dtype, dst.dtype, flags)
     if flags:
         report(flags, "cast")
 

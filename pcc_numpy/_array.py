@@ -23,10 +23,62 @@ from ._time import discover_unit, as_python, rescale, cast_ticks
 from .lib.mixins import NDArrayOperatorsMixin
 
 
+def _cast_element(value, source, target, flags):
+    """Convert a stored element for assignment or masked copy."""
+    if source.kind == "T":
+        missing = source.matches_na(value)
+        if target.kind in "mM" and (
+            missing or isinstance(value, str) and value.lower() in ("nat", "")
+        ):
+            from ._time import NAT
+
+            value = NAT
+        elif target.kind == "T" and missing:
+            value = getattr(target, "na_object", str(value))
+        elif target.kind == "b" and missing:
+            value = source.nan_like()
+        elif target.kind == "V" and target.fields is None:
+            value = str(value).encode("utf-8")
+        elif target.kind in "iu":
+            value = target.convert(value)
+    elif target.kind == "T" and source.kind not in "OU":
+        if source.kind in "SV":
+            value = bytes(value).rstrip(b"\0").decode("utf8")
+        elif source.kind in "mM":
+            from ._time import NAT
+
+            if value == NAT:
+                value = getattr(target, "na_object", "NaT")
+            elif source.kind == "M":
+                value = str(source.scalar(value))
+            else:
+                value = str(value)
+        elif source.kind in "fc":
+            from ._printing import scalar_string
+
+            if value != value and target.nan_like():
+                value = target.na_object
+            else:
+                value = scalar_string(value, source)
+        else:
+            value = str(value)
+    elif source.kind in "mM" and target.kind == "O":
+        value = as_python(value, source.unit, source.kind == "M")
+    elif source.kind == "M" and target.kind in "SU":
+        value = str(source.scalar(value))
+    elif source.kind in "fc" and target.kind in "SU":
+        from ._printing import scalar_string
+
+        value = scalar_string(value, source)
+    if source.kind in "mM" and target.kind in "mM":
+        value = cast_ticks(value, source.unit, target.unit, source.kind == "M")
+    return cast_for_write(target, value, flags, casting=True)
+
+
 class flatiter:
     """Iterate in logical C order, including views with negative strides."""
 
-    __slots__ = ("base", "_index", "_indices")
+    __slots__ = ("base", "_view", "_index", "_indices")
 
     @property
     def index(self):
@@ -34,26 +86,31 @@ class flatiter:
         return self._index
 
     def copy(self, /):
-        return self.base.flatten()
+        return self._view.flatten()
 
     def __array__(self, /, dtype=None, copy=None):
-        return asarray(self.base.ravel(), dtype=dtype, copy=copy)
+        return asarray(self._view.ravel(), dtype=dtype, copy=copy)
 
     def __init__(self, array):
         self.base = array
+        self._view = array
+        self._reset()
+
+    def _reset(self):
         self._index = 0
-        self._indices = offsets(array.shape, array._strides, array._offset)
+        a = self._view
+        self._indices = offsets(a.shape, a._strides, a._offset)
 
     def __iter__(self):
         return self
 
     def __next__(self):
-        value = self.base._scalar(next(self._indices))
+        value = self._view._scalar(next(self._indices))
         self._index += 1
         return value
 
     def __len__(self):
-        return self.base.size
+        return self._view.size
 
     def _normalize(self, key, assign):
         from ._scalars import bool_
@@ -116,7 +173,7 @@ class flatiter:
 
     def __getitem__(self, key):
         key = self._normalize(key, False)
-        value = self.base.reshape(-1)[key]
+        value = self._view.reshape(-1)[key]
         return (
             value.copy()
             if isinstance(value, ndarray) and isinstance(key, slice)
@@ -128,21 +185,23 @@ class flatiter:
 
         key = self._normalize(key, True)
         if isinstance(key, slice):
-            key = range(self.base.size)[key]
+            key = range(self._view.size)[key]
         elif isinstance(key, ndarray) and key.dtype.kind == "b":
             from ._advanced import coordinates
 
             key = coordinates(key)[0]
-        put(self.base, key, value)
+        put(self._view, key, value)
 
     @property
     def coords(self):
         pos = self.index
         result = []
-        for length in reversed(self.base.shape):
+        for length in reversed(self._view.shape):
             pos, coord = divmod(pos, max(1, length))
             result.append(coord)
-        return tuple(reversed(result))
+        if result and pos:
+            result[-1] += pos * self._view.shape[0]
+        return tuple(reversed(result))[: self.base.ndim]
 
 
 class ndarray(ArrayMethods, NDArrayOperatorsMixin):
@@ -832,56 +891,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         flags = set()
         for dest, src in zip(targets, reads, strict=True):
             value = source._storage[src]
-            if source.dtype.kind == "T":
-                missing = source.dtype.matches_na(value)
-                if self.dtype.kind in "mM" and (
-                    missing or isinstance(value, str) and value.lower() in ("nat", "")
-                ):
-                    from ._time import NAT
-
-                    value = NAT
-                elif self.dtype.kind == "T" and missing:
-                    value = getattr(self.dtype, "na_object", str(value))
-                elif self.dtype.kind == "b" and missing:
-                    value = source.dtype.nan_like()
-                elif self.dtype.kind == "V" and self.dtype.fields is None:
-                    value = str(value).encode("utf-8")
-                elif self.dtype.kind in "iu":
-                    value = self.dtype.convert(value)
-            elif self.dtype.kind == "T" and source.dtype.kind not in "OU":
-                if source.dtype.kind in "SV":
-                    value = bytes(value).rstrip(b"\0").decode("utf8")
-                elif source.dtype.kind in "mM":
-                    from ._time import NAT
-
-                    if value == NAT:
-                        value = getattr(self.dtype, "na_object", "NaT")
-                    elif source.dtype.kind == "M":
-                        value = str(source.dtype.scalar(value))
-                    else:
-                        value = str(value)
-                elif source.dtype.kind in "fc":
-                    from ._printing import scalar_string
-
-                    if value != value and self.dtype.nan_like():
-                        value = self.dtype.na_object
-                    else:
-                        value = scalar_string(value, source.dtype)
-                else:
-                    value = str(value)
-            elif source.dtype.kind in "mM" and self.dtype.kind == "O":
-                value = as_python(value, source.dtype.unit, source.dtype.kind == "M")
-            elif source.dtype.kind == "M" and self.dtype.kind in "SU":
-                value = str(source.dtype.scalar(value))
-            elif source.dtype.kind in "fc" and self.dtype.kind in "SU":
-                from ._printing import scalar_string
-
-                value = scalar_string(value, source.dtype)
-            if source.dtype.kind in "mM" and self.dtype.kind in "mM":
-                value = cast_ticks(
-                    value, source.dtype.unit, self.dtype.unit, source.dtype.kind == "M"
-                )
-            self._storage[dest] = cast_for_write(self.dtype, value, flags, casting=True)
+            self._storage[dest] = _cast_element(value, source.dtype, self.dtype, flags)
         if flags:
             report(flags, "cast")
 
@@ -934,7 +944,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             raise ValueError("reshape order must be C, F or A")
         steps = reshape_strides(self._shape, self._strides, target)
         if steps is None and copy is False:
-            raise ValueError("cannot reshape without copying")
+            raise ValueError("Unable to avoid creating a copy while reshaping.")
         if steps is None or copy is True:
             return self.copy().reshape(target)
         return self._view(target, steps, self._offset)
@@ -1536,8 +1546,17 @@ def asarray(obj, dtype=None, order=None, *, copy=None):
     return array(obj, dtype, order=order or "K", copy=copy)
 
 
-def empty(shape, dtype=float, order="C"):
-    a = zeros(shape, dtype, order)
+def _creation_dtype(spec):
+    if isinstance(spec, type) and issubclass(spec, _dtype) and spec is not _dtype:
+        spec = spec()
+    dt = _dtype(spec)
+    if dt.kind in "SU" and not dt.itemsize:
+        dt = _dtype(dt.kind + "1")
+    return dt
+
+
+def empty(shape, dtype=None, order="C", *, device=None, like=None):
+    a = zeros(shape, dtype, order, device=device, like=like)
     if a.dtype.hasobject and a.dtype.kind != "T":
 
         def initial(t):
@@ -1553,7 +1572,12 @@ def empty(shape, dtype=float, order="C"):
     return a
 
 
-def zeros(shape, dtype=float, order="C"):
+def zeros(shape, dtype=None, order="C", *, device=None, like=None):
+    if device not in (None, "cpu"):
+        raise ValueError("only the cpu device is supported")
+    if like is not None:
+        raise TypeError("like must implement array dispatch")
+    dtype = _creation_dtype(dtype)
     if order not in ("C", "F"):
         raise ValueError("order must be C or F")
     a = ndarray(shape, dtype)
@@ -1562,16 +1586,16 @@ def zeros(shape, dtype=float, order="C"):
     return a
 
 
-def full(shape, fill_value, dtype=None, order="C"):
+def full(shape, fill_value, dtype=None, order="C", *, device=None, like=None):
     if dtype is None:
         dtype = asarray(fill_value).dtype
-    result = empty(shape, dtype, order)
+    result = empty(shape, dtype, order, device=device, like=like)
     result[...] = fill_value
     return result
 
 
-def ones(shape, dtype=float, order="C"):
-    return full(shape, 1, dtype, order)
+def ones(shape, dtype=None, order="C", *, device=None, like=None):
+    return full(shape, 1, _creation_dtype(dtype), order, device=device, like=like)
 
 
 def empty_like(a, dtype=None, order="K", subok=True, shape=None):
@@ -1580,10 +1604,13 @@ def empty_like(a, dtype=None, order="K", subok=True, shape=None):
     if order not in ("C", "K", "A", "F"):
         raise ValueError("invalid order")
     out = ndarray(
-        a.shape if shape is None else shape, a.dtype if dtype is None else dtype
+        a.shape if shape is None else shape,
+        a.dtype if dtype is None else _creation_dtype(dtype),
     )
     if out.size:
-        if order == "F" or (order == "A" and a.flags.f_contiguous):
+        if order == "F" or (
+            order == "A" and a.flags.f_contiguous and not a.flags.c_contiguous
+        ):
             out._strides = c_strides(out.shape[::-1])[::-1]
         elif order == "K" and out.ndim == a.ndim:
             from ._layout import compact_strides
@@ -1597,8 +1624,10 @@ def empty_like(a, dtype=None, order="K", subok=True, shape=None):
 
 
 def full_like(a, fill_value, dtype=None, order="K", subok=True, shape=None):
+    from ._selection import copyto
+
     result = empty_like(a, dtype, order, subok, shape)
-    result[...] = fill_value
+    copyto(result, fill_value, casting="unsafe")
     return result
 
 
@@ -1669,8 +1698,8 @@ def arange(start, stop=None, step=1, dtype=None):
 
 
 def astype(x, dtype, /, *, copy=True, device=None):
-    if not isinstance(x, ndarray):
-        raise TypeError("expected an ndarray")
+    if not isinstance(x, (ndarray, generic)):
+        raise TypeError("Input should be a NumPy array or scalar")
     if device not in (None, "cpu"):
         raise ValueError("only the cpu device is supported")
     return x.astype(dtype, copy=copy)

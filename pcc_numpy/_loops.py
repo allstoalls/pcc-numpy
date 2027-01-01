@@ -67,7 +67,7 @@ def loop_types(name, inputs, common, requested=None):
         kinds = "".join(t.kind for t in inputs)
         if name == "subtract" and kinds == "MM":
             return dt, (dtype("m8[" + dt.unit + "]"),)
-        if name in EXTREMA and kinds in ("mm", "MM"):
+        if name in EXTREMA and comparable(*inputs):
             return dt, (dt,)
         if name in ("positive", "negative", "absolute", "sign") and kinds == "m":
             return dt, (dt,)
@@ -272,7 +272,10 @@ def compute(name, x, y, dt, flags):
             flags.add("invalid")
         return result
     if name == "multiply":
-        return _multiply(x, y)
+        result = _multiply(x, y)
+        if dt.kind in "fc" and result != result and x == x and y == y:
+            flags.add("invalid")
+        return result
     if name == "square":
         return _multiply(x, x)
     if name == "positive":
@@ -284,7 +287,7 @@ def compute(name, x, y, dt, flags):
     if name == "conjugate":
         return x.conjugate()
     if name == "divide":
-        if dt.kind == "f" and abs(x) == abs(y) == el.inf:
+        if dt.kind in "fc" and abs(x) == abs(y) == el.inf:
             flags.add("invalid")
         return _divide(x, y, flags)
     if name == "reciprocal":

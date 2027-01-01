@@ -25,6 +25,20 @@ class Flags:
     def __init__(self, a):
         self._a = a
 
+    def __eq__(self, other):
+        if not isinstance(other, Flags):
+            return NotImplemented
+        return all(
+            getattr(self, attr) == getattr(other, attr)
+            for attr in (
+                "c_contiguous",
+                "f_contiguous",
+                "owndata",
+                "writeable",
+                "aligned",
+            )
+        )
+
     @property
     def c_contiguous(self):
         return _contiguous(self._a)
@@ -195,12 +209,13 @@ def tile(A, reps):
 
 
 def resize(a, new_shape):
+    source = a
     a = asarray(a).ravel()
     result = ndarray(normalize_shape(new_shape), a.dtype)
     if a.size:
         for i in range(result.size):
             result._storage[i] = a._storage[a._offset + i % a.size * a._strides[0]]
-    return result
+    return source.__array_wrap__(result) if isinstance(source, ndarray) else result
 
 
 # numpy/_core/shape_base.py
@@ -482,6 +497,9 @@ def insert(arr, obj, values, axis=None):
 
 
 def fromiter(iterable, dtype, count=-1, *, like=None):
+    dt = _nx.dtype(dtype)
+    if dt.kind in "SUV" and dt.itemsize == 0 and dt.fields is None:
+        raise ValueError("Must specify length when using variable-size data-type")
     iterator = iter(iterable)
     count = operator.index(count)
     if count < 0:
@@ -493,5 +511,7 @@ def fromiter(iterable, dtype, count=-1, *, like=None):
         for i in range(count):
             result[i] = next(iterator)
     except StopIteration:
-        raise ValueError("iterator too short") from None
+        raise ValueError(
+            f"iterator too short: Expected {count} but iterator had only {i} items."
+        ) from None
     return result

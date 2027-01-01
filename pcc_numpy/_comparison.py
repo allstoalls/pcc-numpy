@@ -4,11 +4,15 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import builtins
+import sys
+import warnings
+
+np = sys.modules[__package__]
 
 from ._array import asarray
 from ._dtype import result_type
-from ._errors import errstate, report
-from ._ops import absolute, equal, isfinite, isnan, less_equal, multiply, subtract
+from ._errors import errstate
+from ._ops import isfinite, isnan, less_equal
 from ._reductions import all
 
 
@@ -19,19 +23,44 @@ def allclose(a, b, rtol=1.0e-5, atol=1.0e-8, equal_nan=False):
 
 
 def isclose(a, b, rtol=1.0e-5, atol=1.0e-8, equal_nan=False):
-    """Compare absolute error against a tolerance relative to the second input."""
-    x, y = asarray(a), asarray(b)
-    if y.dtype.kind != "m":
-        y = asarray(y, dtype=result_type(y, 1.0))
-    if not (all(isfinite(atol)) and all(isfinite(rtol))):
-        report({"invalid"}, "isclose tolerance")
+
+    # Turn all but python scalars into arrays.
+    x, y, atol, rtol = (
+        a if isinstance(a, (int, float, complex)) else np.asanyarray(a)
+        for a in (a, b, atol, rtol)
+    )
+
+    # Make sure y is an inexact type to avoid bad behavior on abs(MIN_INT).
+    # This will cause casting of x later. Also, make sure to allow subclasses
+    # (e.g., for numpy.ma).
+    # NOTE: We explicitly allow timedelta, which used to work. This could
+    #       possibly be deprecated. See also gh-18286.
+    #       timedelta works if `atol` is an integer or also a timedelta.
+    #       Although, the default tolerances are unlikely to be useful
+    if (dtype := getattr(y, "dtype", None)) is not None and dtype.kind != "m":
+        dt = result_type(y, 1.0)
+        y = np.asanyarray(y, dtype=dt)
+    elif isinstance(y, int):
+        y = float(y)
+
+    # atol and rtol can be arrays
+    if not (np.all(np.isfinite(atol)) and np.all(np.isfinite(rtol))):
+        err_s = np.geterr()["invalid"]
+        err_msg = f"One of rtol or atol is not valid, atol: {atol}, rtol: {rtol}"
+
+        if err_s == "warn":
+            warnings.warn(err_msg, RuntimeWarning, stacklevel=2)
+        elif err_s == "raise":
+            raise FloatingPointError(err_msg)
+        elif err_s == "print":
+            print(err_msg)
+
     with errstate(invalid="ignore"):
-        limit = asarray(atol) + multiply(rtol, absolute(y))
-        within = less_equal(absolute(subtract(x, y)), limit)
-        result = (within & isfinite(y)) | equal(x, y)
+        result = less_equal(abs(x - y), atol + rtol * abs(y)) & isfinite(y) | (x == y)
         if equal_nan:
-            result = result | (isnan(x) & isnan(y))
-    return result
+            result |= isnan(x) & isnan(y)
+
+    return result[()]
 
 
 def array_equal(a1, a2, equal_nan=False):
@@ -42,7 +71,7 @@ def array_equal(a1, a2, equal_nan=False):
         return False
     if a1.shape != a2.shape:
         return False
-    same = equal(a1, a2)
+    same = a1 == a2
     if equal_nan and a1.dtype.kind in "fcmMT" and a2.dtype.kind in "fcmMT":
         same = same | (isnan(a1) & isnan(a2))
     return builtins.bool(all(same))

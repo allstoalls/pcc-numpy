@@ -46,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [transforms, arrays, numeric, scalars, storage, strings, precision, sampling, casting, display, scalarmath, statistics, assertions]
+        group: [transforms, arrays, numeric, scalars, storage, strings, precision, sampling, casting, display, scalarmath, statistics, assertions, operations]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

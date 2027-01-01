@@ -102,6 +102,37 @@ class NumericComparison(unittest.TestCase):
         for a, b in (("M8[D]", "i4"), ("m8[Y]", "?"), ("m8[D]", "M8[D]"), ("S1", "i1")):
             self.compare(lambda xp: xp.array([1], a) == xp.array([1], b))
 
+    def test_numeric_boundaries(self):
+        for left, right in (
+            ("i4", "i4"),
+            (">i4", "i2"),
+            ("S8", "S3"),
+            ("U10", "i1"),
+            ("i4,f8", "i8,>f8"),
+        ):
+
+            def promoted(xp):
+                a = xp.dtype(left, metadata={"source": "a"})
+                b = xp.dtype(right, metadata={"source": "b"})
+                t = xp.promote_types(a, b)
+                return t.descr, t.metadata, t is a, t is b
+
+            self.assertEqual(promoted(np), promoted(ref))
+        for code in ("i1", "u4", "f4", "f8"):
+            self.compare(
+                lambda xp: xp.clip(xp.arange(4, dtype=code), min=-(2**50), max=2)
+            )
+            self.compare(
+                lambda xp: xp.zeros((2, 2), dtype=type(xp.dtype(code)), order="F")
+            )
+
+        def broadcast_trace(xp):
+            pair = xp.broadcast(xp.arange(2).reshape(2, 1), xp.arange(3))
+            x, y = pair.iters
+            return [(x.coords, y.coords) for _ in pair]
+
+        self.assertEqual(broadcast_trace(np), broadcast_trace(ref))
+
     def test_numeric_promotion_and_casts(self):
         for a, b in product(CODES, repeat=2):
             with self.subTest(left=a, right=b):

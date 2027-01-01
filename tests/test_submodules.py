@@ -445,6 +445,11 @@ class Modules(unittest.TestCase):
 
     def test_variable_utf8_storage(self):
         missing = float("nan")
+        target = np.array(["a", "b"], np.dtypes.StringDType(na_object=missing))
+        np.copyto(target, [np.nan, np.nan], where=[True, False], casting="unsafe")
+        self.assertIs(target[0], missing)
+        self.assertEqual(target[1], "b")
+        self.assertIs(np.full_like(target, np.nan)[0], missing)
         dt = np.dtypes.StringDType(na_object=missing, coerce=False)
         a = np.array(["a", "猫" * 6, "", "x" * 300, missing], dtype=dt)
         b = a[::-1]
