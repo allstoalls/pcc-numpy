@@ -401,6 +401,18 @@ class Ufuncs(unittest.TestCase):
             self.assertEqual(str(np.datetime64("today")), "2001-01-01")
             self.assertEqual(str(np.datetime64("now")), "2000-12-31T17:00:00")
 
+    def test_object_nan_extrema_and_extended_powers(self):
+        a = np.array([[1.0, 2.0], [np.nan, 4.0], [np.nan, np.nan]], object)
+        self.assertEqual(np.nanmin(a, axis=0).tolist(), [1.0, 2.0])
+        self.assertEqual(np.nanmax(a, axis=0).tolist(), [1.0, 4.0])
+        with self.assertWarns(RuntimeWarning):
+            self.assertTrue(np.isnan(np.nanmin(a[-1])))
+        for dtype in (np.longdouble, np.clongdouble):
+            value = np.ones(1, dtype)
+            self.assertEqual(np.float_power(value, value).dtype, value.dtype)
+        with np.errstate(all="raise"):
+            self.assertTrue(np.isfinite(np.log(np.finfo(np.longdouble).max)))
+
     def test_signed_zero_and_time_interpolation(self):
         negative_zero = np.clongdouble(complex(-0.0, -0.0))
         total = np.sum(np.array([negative_zero], "G"), initial=negative_zero)

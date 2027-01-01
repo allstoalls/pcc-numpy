@@ -764,7 +764,39 @@ def _contains_nan(result):
     return any(ops.isnan(result))
 
 
+def _object_nan_extreme(a, axis, out, keepdims, initial, where, op):
+    # The object minimum and maximum loops use Python comparisons. A NaN
+    # must be removed before comparing, including when it is the last item.
+    axes = _axes(a, axis)
+    result = ndarray(_shape(a, axes, keepdims), object)
+    warned = False
+    if where is not True and (initial is _MISSING or initial is None):
+        raise ValueError(
+            "a reduction without an identity requires initial when using where"
+        )
+    for i, group in enumerate(_groups(a, axes, where)):
+        value = initial if initial is not None else _MISSING
+        seen = False
+        for x in group:
+            seen = True
+            if x == x:
+                value = x if value is _MISSING else op(value, x)
+        if value is _MISSING:
+            if not seen:
+                raise ValueError(
+                    "zero-size array to reduction operation which has no identity"
+                )
+            value = nan
+            warned = True
+        result._storage[i] = value
+    if warned:
+        warnings.warn("All-NaN slice encountered", RuntimeWarning, stacklevel=3)
+    return _finish_reduction(a, result, axis, output_tuple(out, 1)[0])
+
+
 def nanmin(a, axis=None, out=None, keepdims=False, initial=_MISSING, where=True):
+    if isinstance(a, ndarray) and a.dtype.kind == "O":
+        return _object_nan_extreme(a, axis, out, keepdims, initial, where, builtins.min)
     result = ops.fmin.reduce(
         a, axis, out=out, keepdims=keepdims, initial=initial, where=where
     )
@@ -774,6 +806,8 @@ def nanmin(a, axis=None, out=None, keepdims=False, initial=_MISSING, where=True)
 
 
 def nanmax(a, axis=None, out=None, keepdims=False, initial=_MISSING, where=True):
+    if isinstance(a, ndarray) and a.dtype.kind == "O":
+        return _object_nan_extreme(a, axis, out, keepdims, initial, where, builtins.max)
     result = ops.fmax.reduce(
         a, axis, out=out, keepdims=keepdims, initial=initial, where=where
     )

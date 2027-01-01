@@ -45,6 +45,18 @@ def reduction(xp, name, code, axis):
 
 
 class NumericComparison(unittest.TestCase):
+    def test_object_nan_extrema_and_float_power(self):
+        def observe(xp):
+            a = xp.array([[1, 2], [xp.nan, 3], [xp.nan, xp.nan]], dtype=object)
+            z = xp.ones(2, dtype=xp.clongdouble)
+            return (
+                xp.nanmin(a, axis=0).tolist(),
+                xp.nanmax(a, axis=0).tolist(),
+                xp.float_power(z, z).dtype.char,
+            )
+
+        self.assertEqual(observe(np), observe(ref))
+
     def test_umath_integer_and_complex_boundaries(self):
         for dtype in ("b", "h", "i", "l"):
             for op in ("floor_divide", "remainder"):

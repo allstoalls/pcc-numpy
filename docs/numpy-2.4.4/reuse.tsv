@@ -276,12 +276,12 @@ lib/_function_base_impl.py:3596	kaiser	adapted	pcc_numpy/_functions.py:405
 lib/_function_base_impl.py:364	iterable	same-body	pcc_numpy/_numbers.py:73
 lib/_function_base_impl.py:3731	sinc	same-body	pcc_numpy/_functions.py:417
 lib/_function_base_impl.py:3815	_ureduce	adapted	pcc_numpy/_statistics.py:448
-lib/_function_base_impl.py:3903	median	adapted	pcc_numpy/_reductions.py:866
+lib/_function_base_impl.py:3903	median	adapted	pcc_numpy/_reductions.py:900
 lib/_function_base_impl.py:3991	_median	adapted	pcc_numpy/_statistics.py:368
 lib/_function_base_impl.py:4053	percentile	adapted	pcc_numpy/_statistics.py:503
 lib/_function_base_impl.py:409	_weights_are_valid	same-body	pcc_numpy/_statistics.py:424
 lib/_function_base_impl.py:4256	quantile	adapted	pcc_numpy/_statistics.py:539
-lib/_function_base_impl.py:440	average	adapted	pcc_numpy/_reductions.py:883
+lib/_function_base_impl.py:440	average	adapted	pcc_numpy/_reductions.py:917
 lib/_function_base_impl.py:4500	_quantile_unchecked	same-body	pcc_numpy/_statistics.py:576
 lib/_function_base_impl.py:4522	_quantile_is_valid	same-body	pcc_numpy/_statistics.py:602
 lib/_function_base_impl.py:4533	_compute_virtual_index	same-body	pcc_numpy/_statistics.py:613
@@ -348,8 +348,8 @@ lib/_nanfunctions_impl.py:144	_remove_nan_1d	same-body	pcc_numpy/_statistics.py:
 lib/_nanfunctions_impl.py:1577	_nanquantile_unchecked	adapted	pcc_numpy/_statistics.py:133
 lib/_nanfunctions_impl.py:1605	_nanquantile_ureduce_func	adapted	pcc_numpy/_statistics.py:165
 lib/_nanfunctions_impl.py:1662	_nanquantile_1d	adapted	pcc_numpy/_statistics.py:223
-lib/_nanfunctions_impl.py:43	_nan_mask	same-body	pcc_numpy/_reductions.py:934
-lib/_nanfunctions_impl.py:70	_replace_nan	same-body	pcc_numpy/_reductions.py:962
+lib/_nanfunctions_impl.py:43	_nan_mask	same-body	pcc_numpy/_reductions.py:968
+lib/_nanfunctions_impl.py:70	_replace_nan	same-body	pcc_numpy/_reductions.py:996
 lib/_npyio_impl.py:100	zipfile_factory	same-body	pcc_numpy/_io.py:750
 lib/_npyio_impl.py:1120	loadtxt	same-body	pcc_numpy/lib/_npyio_impl.py:356
 lib/_npyio_impl.py:116	NpzFile	same-body	pcc_numpy/_io.py:765

@@ -27,7 +27,7 @@ def finite(x):
 def frexp(x):
     if not x or not finite(x):
         return x, 0
-    top, bottom = float(x).as_integer_ratio()
+    top, bottom = x.as_integer_ratio()
     e = top.bit_length() - bottom.bit_length() + 1
     if e > 0:
         return top / (bottom << e), e

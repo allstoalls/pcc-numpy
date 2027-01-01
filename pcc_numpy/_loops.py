@@ -153,7 +153,8 @@ def loop_types(name, inputs, common, requested=None):
     ):
         raise TypeError(f"{name} does not support complex numbers")
     if name == "float_power":
-        dt = dtype(complex if dt.kind == "c" else float)
+        if dt.char not in "gG":
+            dt = dtype(complex if dt.kind == "c" else float)
     elif name == "divide" and dt.kind in "biu":
         dt = dtype(float)
     elif name in TRANSCENDENTAL + REAL:
