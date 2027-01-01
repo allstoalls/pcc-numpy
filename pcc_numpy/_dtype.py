@@ -322,6 +322,8 @@ class _DTypeMeta(type):
                     if isinstance(attr, dtype):
                         if not (isinstance(value, type) and issubclass(value, s.void)):
                             value = attr
+                    elif isinstance(attr, (bytes, str)):
+                        raise ValueError("invalid dtype attribute")
                     elif (
                         attr is value
                         or isinstance(attr, type)
@@ -881,6 +883,10 @@ class dtype(metaclass=_DTypeMeta):
             plain = dtype(self, copy=True)
             plain.type = s.void
             return f"(numpy.record, {dtype_str(plain)})"
+        if self.fields is not None and self.kind in "biufc":
+            plain = dtype(self, copy=True)
+            plain.type = s.void
+            return f"(numpy.{self.type.__name__}, {dtype_str(plain)})"
         return dtype_str(self)
 
     def __eq__(self, other):
@@ -1222,6 +1228,8 @@ def promote_types(left, right):
     if a is b and a.isnative and a.fields is None and not a.subdtype:
         return a
     result = _common_dtype(a, b)
+    if a is b and a.isnative and a.fields is not None and a == result:
+        return a
     if (
         a is b
         and a.isnative
@@ -1268,8 +1276,10 @@ def _common_dtype(a, b):
                 "Cannot promote these types because no common DType exists for the given inputs"
             )
     if a.fields is not None and b.fields is not None:
-        if a.names != b.names:
-            raise TypeError("field names must agree")
+        if a.names != b.names or any(
+            a._field_name(k) != b._field_name(k) for k in a.names
+        ):
+            raise TypeError("field names and titles must agree")
         return dtype(
             [
                 (a._field_name(name), promote_types(a[name], b[name]))

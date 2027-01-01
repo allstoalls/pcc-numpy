@@ -166,7 +166,14 @@ def fromfile(
     count = (
         -1 if shape is None else size_of((shape,) if isinstance(shape, int) else shape)
     )
-    a = np.fromfile(fd, dt, count, offset=offset)
+    if hasattr(fd, "read"):
+        # Record streams also accept binary file-like objects without fileno.
+        if offset:
+            fd.seek(offset, 1)
+        data = bytearray(fd.read(-1 if count < 0 else count * dt.itemsize))
+        a = np.frombuffer(data, dt, count=len(data) // dt.itemsize)
+    else:
+        a = np.fromfile(fd, dt, count, offset=offset)
     if count >= 0 and a.size != count:
         raise ValueError("not enough data for requested shape")
     return (a if shape is None else a.reshape(shape)).view(recarray)

@@ -233,6 +233,12 @@ class flexible(generic):
 
 
 class character(flexible):
+    def __int__(self):
+        return int(bytes(self) if isinstance(self, bytes) else str(self))
+
+    def __float__(self):
+        return float(bytes(self) if isinstance(self, bytes) else str(self))
+
     def __radd__(self, other):
         return NotImplemented
 
@@ -944,6 +950,10 @@ class void(bytes, flexible):
         value._view = view
         return value
 
+    @property
+    def base(self):
+        return self._view.base if hasattr(self, "_view") else None
+
     def _array_view(self):
         if hasattr(self, "_view"):
             return self._view
@@ -963,6 +973,10 @@ class void(bytes, flexible):
     def __getitem__(self, key):
         if self.dtype.fields is None:
             return super().__getitem__(key)
+        if isinstance(key, tuple) and not key:
+            return self
+        if isinstance(key, list):
+            return self._array_view()[key][()]
         if hasattr(self, "_view"):
             field = self._view[key if isinstance(key, str) else self.dtype.names[key]]
             return field if field.ndim else field[()]
@@ -970,10 +984,17 @@ class void(bytes, flexible):
         field = self._array_view()[name]
         return field if field.ndim else field[()]
 
+    def __delitem__(self, key):
+        raise ValueError("cannot delete scalar fields")
+
     def __setitem__(self, key, value):
         if not hasattr(self, "_view"):
             raise TypeError("scalar does not reference writable record storage")
-        self._view[key if isinstance(key, str) else self.dtype.names[key]] = value
+        field = key if isinstance(key, str) else self.dtype.names[key]
+        if self.dtype.fields[field][0].kind == "O":
+            self._view[field][()] = value
+        else:
+            self._view[field] = value
 
     def __buffer__(self, flags, /):
         if flags & 1:

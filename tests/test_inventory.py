@@ -103,6 +103,12 @@ class InventoryTests(unittest.TestCase):
             relocate(argv, "test_scripts"), argv.replace(b"-mnumpy", b"-mpcc_numpy")
         )
         self.assertEqual(relocate(argv, "test_other"), argv)
+        entry = b'["numpy:", "numpy.strings:str_len", "functools:reduce", "numpy"]'
+        self.assertEqual(
+            relocate(entry, "test_multiarray"),
+            b'["pcc_numpy:", "pcc_numpy.strings:str_len", "functools:reduce", "numpy"]',
+        )
+        self.assertEqual(relocate(entry, "test_other"), entry)
 
     def test_warning_source_file_relocation(self):
         source = b'assert "test_draw" in record.filename\nassert text == "test_draw"'

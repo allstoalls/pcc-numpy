@@ -68,6 +68,10 @@ def _cast_element(value, source, target, flags):
     if source.fields is not None and target.fields is not None:
         if source == target:
             return value
+        if len(source.names) != len(target.names):
+            raise TypeError(
+                "Cannot cast array data between records with different numbers of fields"
+            )
         return tuple(
             _cast_element(x, src, dst, flags)
             for x, (src, _), (dst, _) in zip(
@@ -87,6 +91,8 @@ def _cast_element(value, source, target, flags):
         if len(source.names) != 1:
             raise TypeError("cannot convert a multi-field record to a scalar")
         return _cast_element(value[0], source[0], target, flags)
+    if source.kind == "V" and target.kind == "b":
+        return any(value)
     if source.kind == "V" and target.kind in "mM":
         raise ValueError("cannot convert void to a date or time")
     if target.kind == "V" and target.fields is None and source.kind in "biufcmM":
@@ -167,6 +173,9 @@ class flatiter:
         self.base = array
         self._view = array
         self._reset()
+
+    def __delitem__(self, key):
+        raise TypeError("cannot delete elements from a flat iterator")
 
     def _reset(self):
         self._index = 0
@@ -296,10 +305,57 @@ class flatiter:
         return tuple(reversed(result))[: self.base.ndim]
 
 
+def _initial_object_value(dt):
+    if dt.fields is not None:
+        return tuple(_initial_object_value(field) for field, _ in dt._field_layout())
+    if dt.subdtype:
+        return (_initial_object_value(dt.base),) * size_of(dt.shape)
+    if dt.kind == "O" and not getattr(dt.type, "_object_scalar", False):
+        return None
+    return dt.convert(0)
+
+
+def _discover_void(values):
+    """Infer unsized void from buffers or structured scalars without padding."""
+    result = None
+    for value in values:
+        dt = getattr(value, "dtype", None)
+        if dt is None or dt.kind != "V":
+            dt = _dtype(f"V{memoryview(value).nbytes}")
+        if result is None:
+            result = dt
+        elif dt != result:
+            result = promote_types(result, dt)
+    return _dtype("V8") if result is None else result
+
+
+def _priority_binary(method):
+    def binary(self, other):
+        if self._defer_compare(other):
+            return NotImplemented
+        return method(self, other)
+
+    binary.__name__ = method.__name__
+    return binary
+
+
 class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     """A typed buffer with a shape, an origin and a stride per axis."""
 
     __array_priority__ = 0.0
+    __add__ = _priority_binary(NDArrayOperatorsMixin.__add__)
+    __sub__ = _priority_binary(NDArrayOperatorsMixin.__sub__)
+    __mul__ = _priority_binary(NDArrayOperatorsMixin.__mul__)
+    __truediv__ = _priority_binary(NDArrayOperatorsMixin.__truediv__)
+    __floordiv__ = _priority_binary(NDArrayOperatorsMixin.__floordiv__)
+    __pow__ = _priority_binary(NDArrayOperatorsMixin.__pow__)
+    __mod__ = _priority_binary(NDArrayOperatorsMixin.__mod__)
+    __and__ = _priority_binary(NDArrayOperatorsMixin.__and__)
+    __or__ = _priority_binary(NDArrayOperatorsMixin.__or__)
+    __xor__ = _priority_binary(NDArrayOperatorsMixin.__xor__)
+    __lshift__ = _priority_binary(NDArrayOperatorsMixin.__lshift__)
+    __rshift__ = _priority_binary(NDArrayOperatorsMixin.__rshift__)
+    __matmul__ = _priority_binary(NDArrayOperatorsMixin.__matmul__)
 
     def __class_getitem__(cls, key):
         from types import GenericAlias
@@ -349,6 +405,9 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         if order == "F" and self.size:
             self._strides = c_strides(self.shape[::-1])[::-1]
         if strides is not None:
+            if hasattr(strides, "__index__") and not getattr(strides, "ndim", 0):
+                strides = (strides,)
+            strides = tuple(s.__index__() for s in strides)
             if len(strides) != self.ndim or any(
                 n != 1 and s % self.itemsize for n, s in zip(self.shape, strides)
             ):
@@ -359,7 +418,16 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         self._base = buffer
         self._offset = 0
         if buffer is None:
-            self._storage = self._dtype.allocate(self.size)
+            try:
+                self._storage = self._dtype.allocate(self.size)
+                if self.dtype.hasobject and self.dtype.kind != "T":
+                    self._storage.raw[:] = [
+                        _initial_object_value(self.dtype)
+                    ] * self.size
+            except (MemoryError, OverflowError):
+                from ._core._exceptions import _ArrayMemoryError
+
+                raise _ArrayMemoryError(self.shape, self.dtype) from None
             length = self.nbytes
         else:
             from ._storage import Buffer
@@ -397,10 +465,10 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             ):
                 raise ValueError("strides are incompatible with shape and buffer")
 
-    def __array_finalize__(self, obj):
+    def __array_finalize__(self, obj, /):
         """Subclasses can copy metadata from the source of a new view."""
 
-    def __array__(self, dtype=None, copy=None):
+    def __array__(self, /, dtype=None, copy=None):
         return asarray(self, dtype, copy=copy)
 
     def _equality_fallback(self, other, value):
@@ -412,6 +480,8 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
                 if isinstance(other, (ndarray, generic))
                 else _dtype(type(other))
             )
+            if self.dtype.kind == other_dt.kind == "V":
+                promote_types(self.dtype, other_dt)
             if not comparable(self.dtype, other_dt):
                 b = asarray(other)
                 from ._layout import broadcast_shape
@@ -453,7 +523,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         answer = self._equality_fallback(other, True)
         return super().__ne__(other) if answer is NotImplemented else answer
 
-    def __array_function__(self, func, types, args, kwargs):
+    def __array_function__(self, /, func, types, args, kwargs):
         from ._dispatch import ARRAY_FUNCTIONS
 
         if not isinstance(args, tuple):
@@ -489,7 +559,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     def __bytes__(self):
         return self.tobytes()
 
-    def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
+    def __array_ufunc__(self, ufunc, method, /, *inputs, **kwargs):
         from ._ufunc import ufunc as ufunc_type, _override_candidates
 
         if not isinstance(ufunc, ufunc_type) or method not in (
@@ -603,11 +673,23 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             DeprecationWarning,
             stacklevel=2,
         )
-        if hasattr(steps, "__index__"):
+        if steps is None:
+            raise TypeError("strides must be a tuple of integers")
+        if hasattr(steps, "__index__") and not getattr(steps, "ndim", 0):
             steps = (steps,)
         view = as_strided(self, strides=steps)
         if getattr(view._storage, "unbacked", False):
-            raise ValueError("strides would exceed the array buffer")
+            from ._overlap import _bounds
+
+            # Metadata-only views can be rearranged inside their existing span.
+            lower, upper = _bounds(self)
+            lo, hi = _bounds(view)
+            if (
+                not getattr(self._storage, "unbacked", False)
+                or lo < lower
+                or hi > upper
+            ):
+                raise ValueError("strides would exceed the array buffer")
         self._strides = view._strides
         self._storage = view._storage
         self._offset = view._offset
@@ -643,8 +725,9 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
                 base = ndarray.view(base, dtype)
             result = object.__new__(type)
             result.__dict__.update(base.__dict__)
-            if hasattr(result, "__array_finalize__"):
-                result.__array_finalize__(self)
+            finalize = getattr(type, "__array_finalize__", None)
+            if finalize is not None:
+                finalize(result, self)
             return result
         if dtype is None:
             return self._view(self.shape, self._strides, self._offset)
@@ -658,9 +741,19 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             or (self.size and self.shape[-1] > 1 and self.strides[-1] != self.itemsize)
             or self._storage.pitch != self.itemsize
         ):
-            raise ValueError("changing itemsize requires a contiguous last axis")
+            raise ValueError(
+                "When changing to a different dtype, the last axis must be contiguous"
+            )
+        if dt.itemsize < self.itemsize and (
+            not dt.itemsize or self.itemsize % dt.itemsize
+        ):
+            raise ValueError(
+                "When changing to a smaller dtype, its size must be a divisor of the original dtype"
+            )
         if not dt.itemsize or self.shape[-1] * self.itemsize % dt.itemsize:
-            raise ValueError("incompatible new dtype size")
+            raise ValueError(
+                "When changing to a larger dtype, its size must divide the last axis in bytes"
+            )
         from ._storage import Buffer
 
         start = self._offset * self.itemsize + self._storage.offset
@@ -775,7 +868,11 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         ):
             raise TypeError("cannot cast a multi-field record to a scalar void")
         if target.kind == "V" and not target.itemsize and target.fields is None:
-            target = _dtype(f"V{self.itemsize}")
+            target = (
+                _discover_void(self.flat)
+                if self.dtype.kind == "O"
+                else _dtype(f"V{self.itemsize}")
+            )
         if target.kind in "mM" and target.unit == "generic":
             if self.dtype.kind in "mM":
                 unit = self.dtype.unit
@@ -870,6 +967,15 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
                 buf[i * width : (i + 1) * width]
                 for i in offsets(self.shape, self._strides, self._offset)
             )
+        if order == "C" and self.dtype.fields is not None and self.dtype.hasobject:
+            from ._storage import _encode
+
+            raw = bytearray(self.nbytes)
+            for i, source in enumerate(
+                offsets(self.shape, self._strides, self._offset)
+            ):
+                _encode(raw, i * self.itemsize, self.dtype, self._storage[source])
+            return bytes(raw)
         if order != "C" or self.dtype.hasobject:
             raise NotImplementedError(
                 "tobytes requires a C-order traversal of non-object values"
@@ -969,17 +1075,26 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     def __float__(self):
         return self._number(float)
 
-    def __complex__(self):
+    def __complex__(self, /):
         if self.dtype.kind in "mM":
             raise TypeError(f"Unable to convert dtype {self.dtype} to complex")
         return self._number(complex)
 
     def __bool__(self):
         if self.size != 1:
-            raise ValueError("the truth value of this array is ambiguous")
+            if not self.size:
+                raise ValueError("The truth value of an empty array is ambiguous.")
+            raise ValueError(
+                "The truth value of an array with more than one element is ambiguous."
+            )
+        if self.dtype.kind == "V" and self.dtype.fields is None:
+            return any(self._storage[self._offset])
         return bool(self._storage[self._offset])
 
     def _fields_view(self, keys):
+        for key in keys:
+            if key not in self.dtype.names:
+                raise KeyError(key)
         if len(set(keys)) != len(keys):
             raise ValueError("duplicate field")
         view = self._view(self.shape, self._strides, self._offset)
@@ -1057,8 +1172,30 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
                 and type(value).__float__ is not ndarray.__float__
             ):
                 value = float(value)
+        if (
+            not scalar
+            and not isinstance(value, (ndarray, generic))
+            and hasattr(value, "__array__")
+        ):
+            value = asarray(value)
         if isinstance(value, memoryview) and self.dtype.kind != "O":
             value = value.tolist()
+        if (
+            self.dtype.kind in "SU"
+            and scalar
+            and not isinstance(value, (str, bytes, generic, ndarray))
+            and hasattr(value, "__getitem__")
+        ):
+            raise ValueError("setting an array element with a sequence")
+        if (
+            not scalar
+            and self.dtype.kind != "O"
+            and not isinstance(
+                value, (str, bytes, list, tuple, range, generic, ndarray)
+            )
+            and hasattr(value, "__getitem__")
+        ):
+            value = _nested_view(value)
         if self.dtype.char == "c" and isinstance(value, (str, bytes)) and shape:
             value = [value[i : i + 1] for i in range(len(value))]
         if (
@@ -1106,7 +1243,15 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             raise TypeError(
                 "boolean assignment requires a scalar or one-dimensional input"
             )
-        if scalar and source.ndim:
+        if (
+            scalar
+            and source.ndim
+            and not (
+                self.dtype.fields is not None
+                and source.dtype.fields is not None
+                and source.size == 1
+            )
+        ):
             raise ValueError("cannot assign a sequence to a scalar")
         # All views retain the owner's exact memoryview. Snapshot before writing
         # through a second view of the same allocation, e.g. a[1:] = a[:-1].
@@ -1214,7 +1359,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     def copy(self, /, order="C"):
         from ._construction import arranged
 
-        result = arranged(self, order)
+        result = arranged(self, "K" if order is None else order)
         if type(self) is ndarray:
             return result
         result = result._finalize_as(self)
@@ -1295,6 +1440,13 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     def __repr__(self):
         from ._printing import array_repr
 
+        if self.dtype.fields is not None and self.dtype.kind in "biufc":
+            from ._printing import array2string
+
+            body = array2string(
+                self.view(self.dtype.type), separator=", ", prefix="array("
+            )
+            return f"array({body}, dtype={self.dtype})"
         return array_repr(self)
 
     def __format__(self, spec):
@@ -1327,12 +1479,12 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
 
         return self._wrap_method_result(argsort(self, axis, kind, order, stable=stable))
 
-    def partition(self, kth, axis=-1, kind="introselect", order=None):
+    def partition(self, /, kth, axis=-1, kind="introselect", order=None):
         from ._sorting import _partition
 
         return _partition(self, kth, axis, kind, order, inplace=True)
 
-    def argpartition(self, kth, axis=-1, kind="introselect", order=None):
+    def argpartition(self, /, kth, axis=-1, kind="introselect", order=None):
         from ._sorting import argpartition
 
         return argpartition(self, kth, axis, kind, order)
@@ -1369,7 +1521,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
 
         return self._wrap_method_result(compress(condition, self, axis, out), out)
 
-    def dot(self, b, out=None):
+    def dot(self, /, b, out=None):
         from ._products import dot
 
         return dot(self, b, out=out)
@@ -1524,7 +1676,17 @@ def _nested_view(value):
             raise
         except Exception:
             return value
-        return [value[i] for i in range(n)]
+        if hasattr(value, "__iter__"):
+            return list(value)
+        parts = []
+        for i in range(n):
+            try:
+                parts.append(value[i])
+            except IndexError:
+                break
+            except KeyError:
+                return value
+        return parts
     return value
 
 
@@ -1619,7 +1781,9 @@ def _flatten(value, flat, record, depth=0):
                 "Inconsistent object during array creation? Sequence changed length."
             )
         if inner is not None and inner != shape:
-            raise ValueError("ragged arrays are unsupported")
+            raise ValueError(
+                f"setting an array element with a sequence. The detected shape was ({length},) + inhomogeneous part."
+            )
         inner = shape
     # Mixed sequences can invoke arbitrary Python callbacks. In that case
     # reject any invalidation of an array already inspected by a callback.
@@ -1632,12 +1796,12 @@ def _flatten(value, flat, record, depth=0):
     return (length,) + (inner or ())
 
 
-def _object_shape(value):
+def _object_shape(value, ndmax=64):
     # Unpack only complete levels. Keep original objects if the next
     # level is ragged, even for objects providing an array protocol.
     items = [value]
     shape = ()
-    while len(shape) < 64 and items:
+    while len(shape) < ndmax and items:
         rows = [_nested_view(x) for x in items]
         if not all(
             isinstance(x, (list, tuple, range, ndarray)) and getattr(x, "ndim", 1) > 0
@@ -1684,7 +1848,38 @@ def _expand_subarray(obj, dt, order):
     return result
 
 
-def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
+def array(
+    object,
+    dtype=None,
+    *,
+    copy=True,
+    order="K",
+    subok=False,
+    ndmin=0,
+    ndmax=None,
+    like=None,
+):
+    from ._globals import _CopyMode
+    import operator
+
+    obj = object
+    if like is not None and not hasattr(like, "__array_function__"):
+        raise TypeError("like must implement __array_function__")
+    if isinstance(copy, _CopyMode):
+        copy = None if copy is _CopyMode.IF_NEEDED else bool(copy)
+    elif copy is not None and not isinstance(copy, str):
+        copy = bool(copy)
+    ndmax = 64 if ndmax is None else operator.index(ndmax)
+    if not 0 <= ndmax <= 64:
+        raise ValueError("ndmax must be in the range 0 to 64")
+    if ndmin > ndmax:
+        raise ValueError("ndmin must be <= ndmax")
+    if isinstance(obj, ndarray) and obj.ndim > ndmax:
+        raise ValueError("object too deep for desired array")
+    if isinstance(copy, str):
+        raise ValueError(
+            "strings are not allowed for 'copy' keyword. Use True/False/None instead."
+        )
     if isinstance(dtype, type) and issubclass(dtype, _dtype):
         if dtype is _dtype:
             raise TypeError("Cannot convert np.dtype into a dtype")
@@ -1695,7 +1890,13 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
         and obj.dtype.fields is not None
         and (dtype is None or obj.dtype == dtype)
     ):
+        scalar = obj
         obj = obj._view
+        if dtype is None and copy is not True:
+            obj = obj._view(obj.shape, obj._strides, obj._offset)
+            obj._base = scalar
+        elif dtype is not None and copy is None:
+            copy = True
     if isinstance(dtype, str) and dtype == "c":
 
         def split_chars(item, depth):
@@ -1723,7 +1924,8 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
         type(obj) in (list, tuple)
         and obj
         and type(obj[0]) is ndarray
-        and obj[0].dtype.kind in "biufc"
+        and obj[0].ndim < ndmax
+        and obj[0].dtype.kind in "biufcO"
         and obj[0].dtype.isnative
         and (dt is None or dt == obj[0].dtype)
         and copy is not False
@@ -1738,6 +1940,10 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
         # into a Python scalar. Copy each contiguous row as one byte span.
         first = obj[0]
         result = ndarray((len(obj),) + first.shape, first.dtype)
+        if first.dtype.kind == "O":
+            for i, a in enumerate(obj):
+                result[i, ...] = a
+            return result
         row = first.nbytes
         for i, a in enumerate(obj):
             result._storage.raw[i * row : (i + 1) * row] = a.tobytes()
@@ -1748,6 +1954,7 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
         and ndmin in (0, 1)
         and type(obj) in (list, tuple)
         and obj
+        and ndmax > 0
         and type(obj[0]) is bool
         and all(type(v) is bool for v in obj)
     ):
@@ -1772,14 +1979,46 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
         and hasattr(obj, "__array_interface__")
     ):
         interface = obj.__array_interface__
-        base = getattr(obj, "base", getattr(interface, "owner", None))
-        if (
-            isinstance(base, ndarray)
-            and isinstance(interface, dict)
-            and isinstance(interface.get("data"), tuple)
-        ):
-            address, readonly = interface["data"]
-            if address != base.ctypes.data or tuple(interface["shape"]) != base.shape:
+        provider = obj
+        if not isinstance(interface, dict):
+            raise TypeError("__array_interface__ must be a dictionary")
+        if "shape" not in interface and "data" in interface:
+            raise ValueError("Missing __array_interface__ shape")
+        shape = interface.get("shape", ())
+        if not isinstance(shape, tuple):
+            raise TypeError("shape must be a tuple")
+        if len(shape) > 64:
+            raise ValueError("number of dimensions must be within [0, 64]")
+        shape = normalize_shape(shape)
+        steps = interface.get("strides")
+        if steps is not None:
+            if not isinstance(steps, tuple):
+                raise TypeError("strides must be a tuple")
+            if len(steps) != len(shape):
+                raise ValueError("strides and shape must have the same length")
+        payload = interface.get("data")
+        base = getattr(
+            obj, "base", getattr(interface, "owner", getattr(payload, "owner", None))
+        )
+        typestr = interface["typestr"]
+        if not isinstance(typestr, str) or not typestr.isascii():
+            raise TypeError("invalid array interface typestr")
+        if "data" not in interface:
+            if size_of(shape) != 1:
+                raise ValueError("scalar interface must describe one element")
+            obj = ndarray(shape, typestr)
+            obj._storage[0] = obj.dtype.convert(provider)
+        elif payload is None:
+            raise TypeError("array interface data must be a buffer or pointer tuple")
+        elif isinstance(payload, tuple) and payload[0] == 0:
+            if size_of(shape) and _dtype(typestr).itemsize:
+                raise ValueError("data is NULL but array contains data")
+            obj = ndarray(shape, typestr)
+            obj._base = provider
+            obj._owns_empty_data = True
+        elif isinstance(base, ndarray) and isinstance(payload, tuple):
+            address, readonly = payload
+            if address != base.ctypes.data:
                 raise ValueError("array interface does not match the supplied owner")
             fields = interface.get("descr")
             if fields == [("", interface["typestr"])]:
@@ -1793,13 +2032,27 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
             ) or view_dt.itemsize > base.itemsize:
                 raise TypeError("incompatible record layout")
             strides = interface.get("strides")
+            if shape != base.shape and (
+                not base.flags.c_contiguous or view_dt.hasobject
+            ):
+                raise ValueError("array interface shape differs from the owner")
             if strides is not None and tuple(strides) != base.strides:
                 raise ValueError("array interface strides differ from the owner")
+            if shape != base.shape:
+                if (
+                    strides is not None
+                    or size_of(shape) * view_dt.itemsize > base.nbytes
+                ):
+                    raise ValueError("array interface would exceed the supplied buffer")
+                strides = tuple(n * view_dt.itemsize for n in c_strides(shape))
             obj = (
                 base._view(base.shape, base._strides, base._offset)
                 if view_dt.hasobject
-                else base._byte_view(view_dt, base.shape, base.strides)
+                else base._byte_view(
+                    view_dt, shape, base.strides if strides is None else strides
+                )
             )
+            obj._base = provider
             if readonly or base.dtype.kind == "T":
                 obj._storage = obj._storage.toreadonly()
         elif (
@@ -1817,12 +2070,37 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
         else:
             raise ValueError("invalid or unsupported array interface")
     if not isinstance(obj, (ndarray, generic, type)) and hasattr(obj, "__array__"):
+        method = obj.__array__
+        args = () if dt is None else (dt,)
         if copy is None:
-            obj = obj.__array__() if dt is None else obj.__array__(dt)
+            obj = method(*args)
         else:
-            obj = obj.__array__(dt, copy=copy)
+            try:
+                obj = method(*args, copy=copy)
+            except TypeError:
+                import inspect
+                import warnings
+
+                try:
+                    inspect.signature(method).bind(*args, copy=copy)
+                except TypeError:
+                    warnings.warn(
+                        "__array__ implementation must implement the 'copy' keyword",
+                        DeprecationWarning,
+                        stacklevel=2,
+                    )
+                    if copy is False:
+                        raise ValueError(
+                            "Unable to avoid copy. See https://numpy.org/doc/stable/numpy_2_0_migration_guide.html"
+                        ) from None
+                    obj = method(*args)
+                else:
+                    raise
+            else:
+                # A producer accepting copy owns the requested copy.
+                copy = None if copy else False
         if not isinstance(obj, ndarray):
-            raise TypeError("__array__ must return a pcc_numpy array")
+            raise ValueError("object __array__ method not producing an array")
     if isinstance(obj, ndarray):
         if dt is not None and not dt.itemsize and dt.kind in "SU":
             from ._dtype import _chars
@@ -1873,18 +2151,29 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
             )
         flat = []
         if dt is not None and dt.kind == "O":
-            shape, flat = _object_shape(obj)
+            shape, flat = _object_shape(obj, ndmax)
         else:
             shape = _flatten(
                 obj,
                 flat,
                 dt is not None and (dt.fields is not None or dt.subdtype is not None),
             )
+        if len(shape) > ndmax:
+            raise ValueError(
+                f"setting an array element with a sequence. The requested array would exceed the maximum number of dimension of {ndmax}."
+            )
         if dt is None:
             dt = _inferred(flat)
             if dt.kind == "O":
                 # Preserve zero-dimensional arrays as objects during discovery.
-                shape, flat = _object_shape(obj)
+                shape, flat = _object_shape(obj, ndmax)
+        if (
+            dt.kind == "V"
+            and not dt.itemsize
+            and dt.fields is None
+            and dt.subdtype is None
+        ):
+            dt = _discover_void(flat)
         if dt.kind in "SU" and not dt.itemsize:
             dt = _dtype(
                 dt.kind
@@ -1930,8 +2219,12 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
     return result
 
 
-def asarray(obj, dtype=None, order=None, *, copy=None):
-    return array(obj, dtype, order=order or "K", copy=copy)
+def asarray(a, dtype=None, order=None, *, device=None, copy=None, like=None):
+    if device not in (None, "cpu"):
+        raise ValueError(
+            f'Device not understood. Only "cpu" is allowed, but received: {device}'
+        )
+    return array(a, dtype, order=order or "K", copy=copy, like=like)
 
 
 def _creation_dtype(spec):
@@ -1944,25 +2237,10 @@ def _creation_dtype(spec):
 
 
 def empty(shape, dtype=None, order="C", *, device=None, like=None):
-    a = zeros(shape, dtype, order, device=device, like=like)
-    if a.dtype.hasobject and a.dtype.kind != "T":
-
-        def initial(t):
-            if t.fields is not None:
-                return tuple(initial(field) for field, offset in t._field_layout())
-            if t.subdtype:
-                return (initial(t.base),) * size_of(t.shape)
-            if t.kind == "O":
-                return None
-            return t.convert(0)
-
-        a._storage.raw[:] = [initial(a.dtype)] * a.size
-    return a
-
-
-def zeros(shape, dtype=None, order="C", *, device=None, like=None):
     if device not in (None, "cpu"):
-        raise ValueError("only the cpu device is supported")
+        raise ValueError(
+            f'Device not understood. Only "cpu" is allowed, but received: {device}'
+        )
     if like is not None:
         raise TypeError("like must implement array dispatch")
     dtype = _creation_dtype(dtype)
@@ -1972,6 +2250,16 @@ def zeros(shape, dtype=None, order="C", *, device=None, like=None):
     if order == "F" and a.size:
         a._strides = c_strides(a.shape[::-1])[::-1]
     return a
+
+
+def _zero_objects(a):
+    if a.dtype.hasobject and a.dtype.kind != "T":
+        a._storage.raw[:] = [a.dtype.convert(0)] * a.size
+    return a
+
+
+def zeros(shape, dtype=None, order="C", *, device=None, like=None):
+    return _zero_objects(empty(shape, dtype, order, device=device, like=like))
 
 
 def full(shape, fill_value, dtype=None, order="C", *, device=None, like=None):
@@ -1998,7 +2286,9 @@ def empty_like(
     prototype, /, dtype=None, order="K", subok=True, shape=None, *, device=None
 ):
     if device not in (None, "cpu"):
-        raise ValueError("only the cpu device is supported")
+        raise ValueError(
+            f'Device not understood. Only "cpu" is allowed, but received: {device}'
+        )
     source = prototype
     a = asarray(prototype)
     if order not in ("C", "K", "A", "F"):
@@ -2036,11 +2326,44 @@ def ones_like(a, dtype=None, order="K", subok=True, shape=None):
 
 
 def zeros_like(a, dtype=None, order="K", subok=True, shape=None):
-    return empty_like(a, dtype, order, subok, shape)
+    return _zero_objects(empty_like(a, dtype, order, subok, shape))
 
 
-def arange(start, stop=None, step=1, dtype=None):
+_NO_START = object()
+
+
+def arange(
+    start_or_stop=_NO_START,
+    /,
+    stop=None,
+    step=1,
+    dtype=None,
+    *,
+    device=None,
+    like=None,
+    **kwargs,
+):
+    if device not in (None, "cpu"):
+        raise ValueError(
+            f'Device not understood. Only "cpu" is allowed, but received: {device}'
+        )
+    if kwargs.keys() - {"start"} or (
+        "start" in kwargs and start_or_stop is not _NO_START
+    ):
+        raise TypeError("invalid arguments to arange")
+    if start_or_stop is _NO_START and stop is None:
+        raise TypeError("arange() requires stop to be specified")
+    start = kwargs.get("start", 0) if start_or_stop is _NO_START else start_or_stop
     values = (start, stop, step)
+    for v in values:
+        if isinstance(v, (list, tuple)):
+            asarray(v)
+    if dtype is None and any(isinstance(v, (str, bytes)) for v in values):
+        dtype = str if any(isinstance(v, str) for v in values) else bytes
+    if dtype is not None and _dtype(dtype).kind in "SUVT":
+        raise TypeError(
+            f"arange() not supported for inputs of DType {type(_dtype(dtype))}"
+        )
     if dtype is None:
         kinds = [getattr(getattr(x, "dtype", None), "kind", None) for x in values]
         if "M" in kinds or "m" in kinds:
@@ -2086,6 +2409,8 @@ def arange(start, stop=None, step=1, dtype=None):
             raise ValueError("Maximum allowed size exceeded") from None
     else:
         distance = (stop - start) / step
+        if distance != distance:
+            raise ValueError("arange: cannot compute length")
         if distance == 0:
             count = int((stop > start and step > 0) or (stop < start and step < 0))
         elif abs(distance) > sys.maxsize:
@@ -2109,7 +2434,9 @@ def astype(x, dtype, /, *, copy=True, device=None):
     if not isinstance(x, (ndarray, generic)):
         raise TypeError("Input should be a NumPy array or scalar")
     if device not in (None, "cpu"):
-        raise ValueError("only the cpu device is supported")
+        raise ValueError(
+            f'Device not understood. Only "cpu" is allowed, but received: {device}'
+        )
     return x.astype(dtype, copy=copy)
 
 

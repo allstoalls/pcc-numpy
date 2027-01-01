@@ -4523,9 +4523,9 @@ class TestCAPI:
         [
             module + item
             for item in ("sin", "strings.str_len", "fft._pocketfft_umath.ifft")
-            for module in ("", "numpy:")
+            for module in ("", "pcc_numpy:")
         ] + [
-            "numpy.strings:str_len",
+            "pcc_numpy.strings:str_len",
             "functools:reduce",
             "functools:reduce.__doc__"
         ]
@@ -4542,7 +4542,7 @@ class TestCAPI:
 
     @pytest.mark.parametrize(
         "entry_point",
-        ["sin.", "numpy:", "numpy:sin:__call__", "numpy.sin:__call__."]
+        ["sin.", "pcc_numpy:", "pcc_numpy:sin:__call__", "pcc_numpy.sin:__call__."]
     )
     def test_import_entry_point_errors(self, entry_point):
         # Don't really care about precise error.

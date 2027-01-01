@@ -6,11 +6,15 @@ from ._dtype import can_cast, result_type, _chars
 from ._dtype import dtype as _dtype
 
 
-def concatenate(arrays, axis=0, out=None, *, dtype=None, casting="same_kind"):
+def concatenate(arrays, /, axis=0, out=None, *, dtype=None, casting="same_kind"):
     if hasattr(arrays, "__len__") and len(arrays) > 2147483647:
         raise ValueError(
             f"concatenate() only supports up to 2147483647 arrays but got {len(arrays)}."
         )
+    if axis is not None:
+        from operator import index
+
+        axis = index(axis)
     arrays = tuple(arrays)
     values = [asarray(a) for a in arrays]
     if not values:

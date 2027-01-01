@@ -172,6 +172,7 @@ def export(a, flags, *, scalar=False, source=None):
         strides,
         scalar or data.readonly,
     )
+    owner.obj = a if source is None else source
     return memoryview(owner)
 
 
@@ -190,7 +191,7 @@ def _backing(view):
     from .ctypeslib import _buffer_address
 
     if not view.nbytes:
-        return memoryview(bytearray()), 0
+        return memoryview(bytearray()), 0, view
     start = _start(view)
     low = high = start
     for n, step in zip(view.shape, view.strides, strict=True):
@@ -202,9 +203,18 @@ def _backing(view):
         data = owner.data
         base = _buffer_address(data)
         if base <= low and high <= base + data.nbytes:
-            return data, start - base
+            return (
+                data,
+                start - base,
+                owner
+                if owner.info.buf == start
+                and owner.obj.shape == view.shape
+                and owner.obj.strides == view.strides
+                and owner.info.readonly == view.readonly
+                else view,
+            )
     if view.c_contiguous:
-        return view.cast("B"), 0
+        return view.cast("B"), 0, view
     try:
         raw = memoryview(view.obj).cast("B")
     except (TypeError, BufferError):
@@ -212,7 +222,7 @@ def _backing(view):
     if raw is not None and raw.nbytes:
         base = _buffer_address(raw)
         if base <= low and high <= base + raw.nbytes:
-            return raw, start - base
+            return raw, start - base, view
     raise BufferError("cannot locate a contiguous owner for the supplied view")
 
 
@@ -236,7 +246,7 @@ def import_view(view):
         ) from exc
     if dt.hasobject or dt.itemsize != view.itemsize:
         raise ValueError(f"buffer format {view.format!r} does not match its itemsize")
-    raw, start = _backing(view)
+    raw, start, base = _backing(view)
     pitch = gcd(view.itemsize, *view.strides)
     a = object.__new__(ndarray)
     a._shape = view.shape + dt.shape
@@ -246,6 +256,6 @@ def import_view(view):
         step * dt.base.itemsize // pitch for step in c_strides(dt.shape)
     )
     a._offset = 0
-    a._base = view
+    a._base = base
     a._storage = Buffer(a.dtype, 0, raw, start, pitch, view.readonly)
     return a

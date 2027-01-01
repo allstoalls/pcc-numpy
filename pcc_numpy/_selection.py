@@ -161,6 +161,12 @@ def where(condition, x=_MISSING, y=_MISSING, /):
     mask = asarray(condition)
     choices = [asarray(y), asarray(x)]
     dt = _common([y, x], choices)
+    # Coerce weak Python scalars before applying the mask. Even a scalar
+    # on the unselected branch can overflow a narrow floating-point dtype.
+    if dt.kind in "fc":
+        for i, v in enumerate((y, x)):
+            if type(v) in (float, complex) and choices[i].dtype != dt:
+                choices[i] = asarray(v, dt)
     shape = broadcast_shapes(mask.shape, *(a.shape for a in choices))
     return _pick(
         (int(bool(mask._storage[j])) for j in _positions(mask, shape)),

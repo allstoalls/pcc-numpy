@@ -290,6 +290,33 @@ class NumericComparison(unittest.TestCase):
             with self.assertRaises(ValueError):
                 lib.array([3.25]).astype("i2", casting="same_value")
 
+    def test_array_discovery_and_protocols(self):
+        import pickle
+
+        def sample(xp):
+            x = xp.arange(stop=24, device="cpu").reshape(2, 3, 4)
+            y = x.transpose(2, 0, 1)
+            buffers = []
+            data = pickle.dumps(y, 5, buffer_callback=buffers.append)
+            z = pickle.loads(data, buffers=buffers)
+            records = xp.array([1, 2], dtype="i,i")
+            scalar = records[0]
+            v = xp.array([b"ab", b"cd"], dtype=object).astype("V")
+            return (
+                len(buffers),
+                z.strides,
+                z.tolist(),
+                v.dtype.str,
+                v.tobytes(),
+                xp.asarray(scalar).base is scalar,
+                xp.asarray(scalar, dtype=scalar.dtype).base is None,
+                xp.zeros_like(xp.empty(2, dtype="O,(3,)O"))["f1"].tolist(),
+                xp.fromstring("0 -2.3 0.0", dtype=bool, sep=" ").tolist(),
+                xp.array([[1, 2], [3, 4]], dtype=object, ndmax=1).tolist(),
+            )
+
+        self.assertEqual(sample(np), sample(ref))
+
     def test_layout_and_bytes(self):
         for code in CODES + "qQ":
             for prefix in ("<", ">"):

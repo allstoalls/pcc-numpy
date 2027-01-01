@@ -377,3 +377,6 @@ _install_dispatch(
         "rfftn",
     ],
 )
+
+
+from . import _pocketfft_umath as _pocketfft_umath

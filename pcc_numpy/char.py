@@ -416,3 +416,6 @@ greater = _comparison("greater")
 greater_equal = _comparison("greater_equal")
 less = _comparison("less")
 less_equal = _comparison("less_equal")
+
+
+compare_chararrays.__text_signature__ = "(a1, a2, cmp, rstrip)"

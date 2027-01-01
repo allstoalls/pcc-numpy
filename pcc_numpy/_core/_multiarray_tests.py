@@ -397,3 +397,83 @@ def corrupt_or_fix_bufferinfo(obj):
         del obj._buffer_info
     else:
         obj._buffer_info = _UNSET
+
+
+def get_c_wrapping_array(writeable):
+    """An empty, non-owning view whose exporter cannot restore write access."""
+    from .._array import ndarray
+
+    result = ndarray(0, int, buffer=bytearray())
+    result._base = None
+    result._external_data = True
+    if not writeable:
+        result.setflags(write=False)
+    return result
+
+
+def npy_ensurenocopy(obj):
+    from .._array import asarray
+
+    return asarray(obj, copy=False)
+
+
+def IsPythonScalar(value):
+    return isinstance(value, (bool, int, float, complex, bytes, str))
+
+
+def npy_import_entry_point(entry_point):
+    from importlib import import_module
+
+    module, _, path = entry_point.rpartition(":")
+    obj = import_module(module or __package__.rpartition(".")[0])
+    for name in path.split("."):
+        obj = getattr(obj, name)
+    return obj
+
+
+def test_as_c_array(value, *indices):
+    from .. import ascontiguousarray
+
+    a = ascontiguousarray(value, dtype=float)
+    if not 1 <= a.ndim <= 3 or len(indices) != a.ndim:
+        raise ValueError("expected one index per dimension")
+    return float(a[indices])
+
+
+def npy_create_writebackifcopy(a):
+    if a.flags.c_contiguous:
+        return a
+    if not a.flags.writeable:
+        raise ValueError("assignment destination is read-only")
+    temp = a.copy(order="C")
+    temp._writebackifcopy = True
+    temp._base = a
+    temp._saved_storage = a._storage
+    a._storage = a._storage.toreadonly()
+    return temp
+
+
+def npy_discard(temp):
+    if temp.flags.writebackifcopy:
+        temp.base._storage = temp._saved_storage
+        del temp._saved_storage
+        temp._writebackifcopy = False
+        temp._base = None
+
+
+def npy_resolve(temp):
+    if temp.flags.writebackifcopy:
+        owner = temp.base
+        npy_discard(temp)
+        owner[...] = temp
+
+
+def npy_abuse_writebackifcopy(a):
+    import warnings
+
+    temp = npy_create_writebackifcopy(a)
+    if temp.flags.writebackifcopy:
+        try:
+            warnings.warn("WRITEBACKIFCOPY detected in array_dealloc", RuntimeWarning)
+        finally:
+            npy_resolve(temp)

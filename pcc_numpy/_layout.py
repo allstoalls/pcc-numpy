@@ -111,6 +111,8 @@ def index_layout(shape, strides, offset, key):
     """Resolve a basic index into an offset and the axes retained by the view."""
     if not isinstance(key, tuple):
         key = (key,)
+    if sum(part is None for part in key) > 64:
+        raise IndexError("too many dimensions in index")
     missing = len(shape)
     ellipsis = False
     for part in key:

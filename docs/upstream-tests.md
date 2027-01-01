@@ -171,7 +171,11 @@ but the exported snapshot cannot reflect those updates.
   dependencies can impose additional requirements.
   The ctypeslib and public API files try to load native shared libraries.
   The multiarray file includes allocation, subclass and memory ownership cases
-  as well as several C helpers.
+  as well as several C helpers. Its entry point tests import modules by name.
+  The mirror relocates the package prefix in those strings just as it does
+  for import statements. Array construction, copying, record fields,
+  serialized arrays, disk transfers, device arguments and Python signatures
+  can be checked individually while this file is pending.
   One known failure in `_core/case_shape_base.py` is
   `TestConcatenate.test_operator_concat`. CPython falls back to arithmetic
   addition for these Python sequence objects. NumPy can reject sequence

@@ -16,7 +16,11 @@ def _days(dates):
 
 
 class busdaycalendar:
-    """A Monday-first week mask with normalized working-day exceptions."""
+    """busdaycalendar(weekmask='1111100', holidays=None)
+    --
+
+        A Monday-first week mask with normalized working-day exceptions.
+    """
 
     def __init__(self, weekmask="1111100", holidays=None):
         if isinstance(weekmask, str):

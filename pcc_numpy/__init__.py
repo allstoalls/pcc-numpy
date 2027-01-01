@@ -1332,4 +1332,23 @@ _install_dispatch(
     ],
 )
 
+# Public call signatures for upstream built-ins implemented in Python.
+arange.__wrapped__.__text_signature__ = (
+    "(start_or_stop, /, stop=None, step=1, *, dtype=None, device=None, like=None)"
+)
+frombuffer.__wrapped__.__text_signature__ = (
+    "(buffer, dtype=None, count=-1, offset=0, *, like=None)"
+)
+fromfile.__wrapped__.__text_signature__ = (
+    "(file, dtype=None, count=-1, sep='', offset=0, *, like=None)"
+)
+fromiter.__wrapped__.__text_signature__ = "(iter, dtype, count=-1, *, like=None)"
+for _constructor in (arange, frombuffer, fromfile, fromiter):
+    _constructor.__text_signature__ = _constructor.__wrapped__.__text_signature__
+datetime_data.__text_signature__ = "(dtype, /)"
+from_dlpack.__text_signature__ = "(x, /, *, device=None, copy=None)"
+frompyfunc.__text_signature__ = "(func, /, nin, nout, **kwargs)"
+nested_iters.__text_signature__ = "(op, axes, flags=None, op_flags=None, op_dtypes=None, order='K', casting='safe', buffersize=0)"
+promote_types.__text_signature__ = "(type1, type2, /)"
+
 _sys._pcc_numpy_instance = _weakref.ref(_sys.modules[__name__])

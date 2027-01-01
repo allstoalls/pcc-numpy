@@ -179,6 +179,9 @@ def _buffer_address(buf):
 
 class _ArrayCTypes:
     def __init__(self, a):
+        from ._core import _internal
+
+        self._ctypes = _internal.ctypes or _internal._missing_ctypes()
         self._array = a
         self.shape = self.shape_as(c_intp)
         self.strides = self.strides_as(c_intp)

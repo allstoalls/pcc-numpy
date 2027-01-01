@@ -87,7 +87,9 @@ def _decode(raw, pos, dt):
     if kind == "U":
         return (
             bytes(data)
-            .decode("utf-32-" + ("le" if dt.order == "little" else "be"))
+            .decode(
+                "utf-32-" + ("le" if dt.order == "little" else "be"), "surrogatepass"
+            )
             .rstrip("\0")
         )
     if kind == "V":
@@ -116,8 +118,14 @@ def _encode(raw, pos, dt, value):
         _encode(raw, pos, t, value.real)
         _encode(raw, pos + t.itemsize, t, value.imag)
         return
-    if kind == "U":
-        data = value.encode("utf-32-" + ("le" if dt.order == "little" else "be"))
+    if kind == "O":
+        # The Python owners remain in the object slots. This exports the
+        # same pointer bytes as a plain object array, also in nested records.
+        data = id(value).to_bytes(n, sys.byteorder)
+    elif kind == "U":
+        data = value.encode(
+            "utf-32-" + ("le" if dt.order == "little" else "be"), "surrogatepass"
+        )
     elif kind in "SV":
         data = bytes(value)
     else:

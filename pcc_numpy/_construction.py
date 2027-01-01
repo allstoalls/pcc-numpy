@@ -49,7 +49,29 @@ class Flags:
 
     @property
     def owndata(self):
-        return self._a.base is None
+        return getattr(self._a, "_owns_empty_data", False) or (
+            self._a.base is None and not getattr(self._a, "_external_data", False)
+        )
+
+    @property
+    def _warn_on_write(self):
+        return getattr(self._a, "_warn_on_write", False)
+
+    @_warn_on_write.setter
+    def _warn_on_write(self, value):
+        self._a._warn_on_write = bool(value)
+
+    @property
+    def behaved(self):
+        return self.aligned and self.writeable
+
+    @property
+    def carray(self):
+        return self.behaved and self.c_contiguous
+
+    @property
+    def farray(self):
+        return self.behaved and self.fnc
 
     @property
     def aligned(self):
@@ -107,6 +129,10 @@ class Flags:
             "f_contiguous",
             "fnc",
             "forc",
+            "writebackifcopy",
+            "behaved",
+            "carray",
+            "farray",
             "owndata",
             "aligned",
             "writeable",
@@ -123,6 +149,10 @@ _flags = dict(
     A="aligned",
     W="writeable",
     O="owndata",
+    X="writebackifcopy",
+    B="behaved",
+    CA="carray",
+    FA="farray",
 )
 
 
@@ -159,7 +189,7 @@ def isfortran(a):
 
 def asanyarray(a, dtype=None, order=None, *, device=None, copy=None, like=None):
     if device not in (None, "cpu"):
-        raise ValueError("only the cpu device is supported")
+        raise ValueError(f'Device not understood. Only "cpu" is allowed, but received: {device}')
     if like is not None:
         raise TypeError("like must implement array dispatch")
     return array(a, dtype, copy=copy, order=order or "K", subok=True)

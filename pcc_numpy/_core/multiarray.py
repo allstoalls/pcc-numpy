@@ -40,6 +40,11 @@ def _reconstruct(shape, dt, order, payload):
     if len(payload) != result.nbytes:
         raise ValueError("invalid array byte count")
     result._storage.raw[:] = payload
+    if not dt.isnative:
+        result = result.byteswap().view(dt.newbyteorder("="))
+    elif len(payload) > 1000 and isinstance(payload, bytes):
+        # Keep the immutable source alive alongside the writable copy.
+        result._base = payload
     return result
 
 

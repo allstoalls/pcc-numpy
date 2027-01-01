@@ -166,6 +166,13 @@ def relocate(data, source_stem=None):
                 value = {"-mnumpy.f2py": "-mpcc_numpy.f2py", "f2py": "pcc-f2py"}.get(
                     value, value
                 )
+            elif (
+                source_stem == "test_multiarray"
+                and value.partition(":")[0] in {"numpy", "numpy.strings", "numpy.sin"}
+                and ":" in value
+            ):
+                # Entry point modules are imported dynamically by the test.
+                value = "pcc_" + value
             elif source_stem == "test_configtool" and value == "numpy-config":
                 value = "pcc-numpy-config"
             elif source_stem == "test_numpy_config" and value.startswith(

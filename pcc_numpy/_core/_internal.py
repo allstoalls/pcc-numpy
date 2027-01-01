@@ -4,12 +4,22 @@
 
 
 import math
+import ctypes as ctypes
 from .._dtype import dtype
 
 from .._globals import _NoValue
 
 
 # numpy/_core/_internal.py
+class _missing_ctypes:
+    def cast(self, num, obj):
+        return num.value
+
+    class c_void_p:
+        def __init__(self, ptr):
+            self.value = ptr
+
+
 def _prod(a):
     p = 1
     for x in a:

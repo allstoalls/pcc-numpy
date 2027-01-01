@@ -190,7 +190,7 @@ SELECTION = [
     (
         "_core/_internal",
         "_core/_internal",
-        "_Stream _dtype_from_pep3118 __dtype_from_pep3118 _fix_names _add_trailing_padding _prod _gcd _lcm array_ufunc_errmsg_formatter array_function_errmsg_formatter _ufunc_doc_signature_formatter _ufunc_inspect_signature_builder",
+        "_missing_ctypes _Stream _dtype_from_pep3118 __dtype_from_pep3118 _fix_names _add_trailing_padding _prod _gcd _lcm array_ufunc_errmsg_formatter array_function_errmsg_formatter _ufunc_doc_signature_formatter _ufunc_inspect_signature_builder",
     ),
     ("_core/records", "_core/records", "get_remaining_size"),
     ("_core/shape_base", "_shape", "atleast_1d atleast_2d atleast_3d"),

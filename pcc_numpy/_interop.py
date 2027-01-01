@@ -255,7 +255,14 @@ def array_struct(a):
         | (int(a.flags.f_contiguous) << 1)
         | (int(a.flags.aligned) << 8)
         | (int(a.dtype.isnative) << 9)
-        | (int(not a._storage.readonly and not a.dtype.hasobject) << 10)
+        | (
+            int(
+                not a._storage.readonly
+                and not a.dtype.hasobject
+                and not getattr(a, "_warn_on_write", False)
+            )
+            << 10
+        )
     )
     fields = a.dtype.descr if a.dtype.fields is not None else None
     if fields is not None:
@@ -275,6 +282,8 @@ def array_struct(a):
     from ._array import ndarray
 
     owner = ndarray._view(a, a.shape, a._strides, a._offset, subok=False)
+    if getattr(a, "_warn_on_write", False):
+        owner._storage = a._storage.toreadonly()
     backing = a._storage.raw.pointers() if a.dtype.hasobject else a._storage.raw
     _struct_owners[address] = (info, owner, memoryview(backing))
     try:

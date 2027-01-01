@@ -36,6 +36,15 @@ def normalize_unit(unit):
     if isinstance(unit, bytes):
         unit = unit.decode("ascii")
     if isinstance(unit, tuple):
+        if len(unit) == 4 and unit[3] is None:
+            name, step, divisor, _ = unit
+            if isinstance(name, bytes):
+                name = name.decode("ascii")
+            return normalize_unit(
+                f"{operator.index(step)}{name}/{operator.index(divisor)}"
+            )
+        if len(unit) != 2:
+            raise TypeError("invalid datetime unit tuple")
         name, step = unit
         if isinstance(name, bytes):
             name = name.decode("ascii")

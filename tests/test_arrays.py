@@ -4,6 +4,49 @@ import pcc_numpy as np
 
 
 class ArrayTests(unittest.TestCase):
+    def test_nested_object_allocation_and_unsized_void(self):
+        for ctor in (np.empty, np.ndarray):
+            a = ctor(3, dtype="O,(2,)O")
+            self.assertEqual(a["f0"].tolist(), [None] * 3)
+            self.assertEqual(a["f1"].tolist(), [[None, None]] * 3)
+            self.assertEqual(a.tobytes(), np.array(None).tobytes() * 9)
+            self.assertEqual(np.zeros_like(a)["f1"].tolist(), [[0, 0]] * 3)
+        self.assertEqual(np.array([b"ab", b"cd"], dtype="V").dtype, "V2")
+        self.assertRaises(TypeError, np.array, [b"a", b"bc"], "V")
+        a = np.array([b"ab", b"cd"], dtype=object)
+        self.assertEqual(a.astype("V").tobytes(), b"abcd")
+
+    def test_copy_owner_and_bounds(self):
+        a = np.array([1, 2], dtype="i,i")
+        scalar = a[0]
+        self.assertIs(np.asarray(scalar).base, scalar)
+        self.assertIsNone(np.asarray(scalar, dtype=a.dtype).base)
+        self.assertRaises(ValueError, np.array, a, dtype="f8,f8", copy=False)
+
+        class Provider:
+            __array_interface__ = dict(np.arange(4).__array_interface__)
+
+        p = Provider()
+        b = np.asarray(p)
+        self.assertEqual(b.tolist(), [0, 1, 2, 3])
+        self.assertIs(b.base, p)
+        p.__array_interface__["shape"] = (5,)
+        self.assertRaises(ValueError, np.asarray, p)
+
+    def test_pickle_transposed_axes_and_writeback(self):
+        import pickle
+        from pcc_numpy._core import _multiarray_tests as helpers
+
+        a = np.arange(24).reshape(3, 2, 4).transpose(2, 0, 1)
+        self.assertEqual(pickle.loads(pickle.dumps(a, 5)).tolist(), a.tolist())
+        temp = helpers.npy_create_writebackifcopy(a)
+        self.assertFalse(a.flags.writeable)
+        temp[0, 0, 0] = -1
+        helpers.npy_resolve(temp)
+        self.assertTrue(a.flags.writeable)
+        self.assertEqual(a[0, 0, 0], -1)
+        self.assertIsNone(temp.base)
+
     def test_nested_array_protocols(self):
         class Wrap:
             def __array__(self, dtype=None, copy=None):

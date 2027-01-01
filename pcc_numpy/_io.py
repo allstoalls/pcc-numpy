@@ -69,7 +69,7 @@ def frombuffer(buffer, dtype=None, count=-1, offset=0, *, like=None):
     )
 
 
-def fromstring(string, dtype=float, count=-1, *, sep, like=None):
+def fromstring(string, dtype=float, count=-1, *, sep="", like=None):
     if not sep:
         raise ValueError("binary input requires frombuffer")
     from ._text import _parse
@@ -77,6 +77,8 @@ def fromstring(string, dtype=float, count=-1, *, sep, like=None):
     if isinstance(string, bytes):
         string = string.decode("ascii")
     dt = _fixed(dtype)
+    if dt.subdtype:
+        raise ValueError("text input does not support subarray dtypes")
     values = string.split(None if sep.isspace() else sep)
     if values and not values[-1].strip():
         values.pop()
@@ -84,6 +86,12 @@ def fromstring(string, dtype=float, count=-1, *, sep, like=None):
         values = values[:count]
     if dt.kind == "c" and any(s.strip().lower().endswith(("+j", "-j")) for s in values):
         raise ValueError("complex input must specify the imaginary coefficient")
+    if dt.kind in "bf":
+        import re
+
+        values = [re.sub(r"(?i)^([+-]?nan)\([A-Za-z0-9_]*\)$", r"\1", v.strip()) for v in values]
+        if dt.kind == "b":
+            return asarray([bool(float(v)) for v in values], dt)
     return asarray([_parse(x.strip(), dt) for x in values], dt)
 
 
@@ -98,12 +106,41 @@ def _file(file, mode, ext=""):
     return open(path, mode)
 
 
+@contextlib.contextmanager
+def _binary_reader(file):
+    if not hasattr(file, "read"):
+        with open(file, "rb") as reader:
+            yield reader
+        return
+    file.flush()
+    position = file.tell()
+    original_fd = file.fileno()
+    physical = os.lseek(original_fd, 0, os.SEEK_CUR)
+    fd = operator.index(os.dup(original_fd))
+    if not 0 <= fd <= 2**31 - 1:
+        raise OSError("invalid duplicated file descriptor")
+    try:
+        with open(fd, "rb", closefd=False) as reader:
+            reader.seek(position)
+            try:
+                yield reader
+            finally:
+                position = reader.tell()
+    finally:
+        os.close(fd)
+        # A buffered reader may have read ahead of its logical position.
+        os.lseek(original_fd, physical, os.SEEK_SET)
+        file.seek(position)
+
+
 def fromfile(file, dtype=None, count=-1, sep="", offset=0, *, like=None):
+    if descriptor(dtype).hasobject:
+        raise ValueError("Cannot read into object array")
     dt = _fixed(dtype)
-    with _file(file, "rb") as f:
+    with _binary_reader(file) as f:
         if sep:
             if offset:
-                raise TypeError("offset only applies to binary data")
+                raise TypeError("'offset' argument only permitted for binary files")
             return fromstring(f.read(), dt, count, sep=sep)
         if offset:
             f.seek(offset, 1)
@@ -221,6 +258,12 @@ class _PickledDType:
         self.value = descriptor(_pickle_text(spec), align=align)
 
     def __setstate__(self, state):
+        if len(state) == 5:
+            state = (0, *state)
+        if len(state) == 6:
+            version, byteorder, sub, fields, size, alignment = state
+            names = fields.pop(-1) if fields is not None else None
+            state = (version, byteorder, sub, names, fields, size, alignment)
         version, byteorder, sub, names, fields, size, alignment, *rest = state
         if self.value.kind in "mM" and version == 4:
             self.value.__setstate__(state)
@@ -247,6 +290,8 @@ class _PickledDType:
 
 class _PickledArray:
     def __setstate__(self, state):
+        if len(state) == 4:
+            state = (0, *state)
         version, shape, dtype, fortran, data = state
         shape = normalize_shape(shape)
         dt = dtype.value

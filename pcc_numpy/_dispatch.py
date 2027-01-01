@@ -224,6 +224,32 @@ def install(namespace, names):
             public = _ArrayFunctionDispatcher(dispatcher, original)
             functools.update_wrapper(public, original)
             public.__module__ = namespace["__name__"]
+            if name in {"empty_like", "concatenate"}:
+                original.__text_signature__ = str(inspect.signature(original))
+            elif name in {
+                "inner",
+                "where",
+                "lexsort",
+                "can_cast",
+                "min_scalar_type",
+                "result_type",
+                "dot",
+                "vdot",
+                "bincount",
+                "ravel_multi_index",
+                "unravel_index",
+                "copyto",
+                "putmask",
+                "packbits",
+                "unpackbits",
+                "shares_memory",
+                "may_share_memory",
+                "is_busday",
+                "busday_offset",
+                "busday_count",
+                "datetime_as_string",
+            }:
+                public.__signature__ = inspect.signature(original)
             ARRAY_FUNCTIONS.add(public)
             wrapped[original] = public
         namespace[name] = wrapped[original]

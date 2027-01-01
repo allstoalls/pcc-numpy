@@ -18,6 +18,15 @@ def _restore_array_values(shape, dt, order, values):
     return a
 
 
+class _ArrayData(tuple):
+    """Preserve the Python provider when an interface dictionary is copied."""
+
+    def __new__(cls, owner, readonly):
+        value = super().__new__(cls, (owner.ctypes.data, readonly))
+        value.owner = owner
+        return value
+
+
 class _ArrayInterface(dict):
     """Keep local storage alive while the exported dictionary is in use."""
 
@@ -27,10 +36,12 @@ class _ArrayInterface(dict):
 
 
 class ArrayMethods:
-    def __dlpack_device__(self):
+    def __dlpack_device__(self, /):
         return (1, 0)
 
-    def __dlpack__(self, *, stream=None, max_version=None, dl_device=None, copy=None):
+    def __dlpack__(
+        self, /, *, stream=None, max_version=None, dl_device=None, copy=None
+    ):
         from ._interop import export
 
         return export(
@@ -123,9 +134,17 @@ class ArrayMethods:
     def device(self):
         return "cpu"
 
+    @device.setter
+    def device(self, value):
+        raise AttributeError("attribute 'device' of 'ndarray' objects is not writable")
+
     def to_device(self, device, /, *, stream=None):
-        if device != "cpu" or stream is not None:
-            raise ValueError("only CPU without a stream is supported")
+        if stream is not None:
+            raise ValueError("The stream argument in to_device() is not supported")
+        if device != "cpu":
+            raise ValueError(
+                f'Device not understood. Only "cpu" is allowed, but received: {device}'
+            )
         return self
 
     @property
@@ -157,9 +176,10 @@ class ArrayMethods:
             strides=None if self.flags.c_contiguous else self.strides,
             descr=fields,
             typestr=self.dtype.str,
-            data=(
-                self.ctypes.data,
-                not self.flags.writeable
+            data=_ArrayData(
+                self,
+                self._storage.readonly
+                or getattr(self, "_warn_on_write", False)
                 or self.dtype.hasobject
                 or self.dtype.kind == "T",
             ),
@@ -218,7 +238,9 @@ class ArrayMethods:
             self._warn_on_write = False
             data = self._storage
             if write and (
-                (hasattr(self.base, "flags") and not self.base.flags.writeable)
+                getattr(data, "unbacked", False)
+                or (data.readonly and getattr(self, "_external_data", False))
+                or (hasattr(self.base, "flags") and not self.base.flags.writeable)
                 or not self.dtype.hasobject
                 and memoryview(data.raw).readonly
             ):
@@ -250,8 +272,11 @@ class ArrayMethods:
         return a
 
     def resize(self, /, *new_shape, refcheck=True):
-        from ._array import empty
+        import weakref
+        from ._array import zeros
 
+        if not isinstance(refcheck, (bool, int)):
+            raise TypeError("refcheck must be a boolean")
         if not new_shape or (len(new_shape) == 1 and new_shape[0] is None):
             return
         if len(new_shape) == 1:
@@ -261,19 +286,26 @@ class ArrayMethods:
             raise ValueError("resize requires a contiguous array")
         from ._layout import size_of
 
-        if size_of(shape) != self.size and (
-            self.base is not None or refcheck and sys.getrefcount(self) > 3
-        ):
-            raise ValueError("cannot resize an array with references")
+        if self.itemsize and size_of(shape) != self.size:
+            # CPython 3.14 borrows function arguments in optimized frames.
+            limit = 1 if sys.version_info >= (3, 14) else 3
+            if (
+                self.base is not None
+                or weakref.getweakrefcount(self)
+                or (refcheck and sys.getrefcount(self) > limit)
+            ):
+                raise ValueError(
+                    "cannot resize an array with references. It is possible that this is a false positive."
+                )
         order = "F" if self.flags.f_contiguous and not self.flags.c_contiguous else "C"
-        other = empty(shape, self.dtype, order)
-        if other.size != self.size:
+        other = zeros(shape, self.dtype, order)
+        if self.itemsize and other.size != self.size:
             for k in range(min(self.size, other.size)):
                 other._storage[k] = self._storage[k]
             self._storage = other._storage
         self._shape, self._strides = other.shape, other._strides
 
-    def __reduce_ex__(self, protocol):
+    def __reduce_ex__(self, protocol, /):
         from ._array import ndarray
 
         if (
@@ -281,18 +313,32 @@ class ArrayMethods:
             and type(self) is ndarray
             and self.dtype.itemsize
             and not self.dtype.hasobject
-            and self.dtype.kind != "T"
-            and self.flags.forc
+            and self.dtype.kind not in "TmM"
             and self._storage.pitch == self.itemsize
             and not isinstance(self._storage.raw, list)
         ):
             from pickle import PickleBuffer
             from ._core.numeric import _frombuffer
 
+            axes = tuple(
+                sorted(range(self.ndim), key=self._strides.__getitem__, reverse=True)
+            )
+            if not self.flags.forc and not self.transpose(axes).flags.c_contiguous:
+                return self.__reduce__()
             start = self._storage.offset + self._offset * self.itemsize
             data = memoryview(self._storage.raw).cast("B")[start : start + self.nbytes]
             if self._storage.readonly:
                 data = data.toreadonly()
+            if not self.flags.forc:
+                physical = tuple(self.shape[i] for i in axes)
+                inverse = tuple(axes.index(i) for i in range(self.ndim))
+                return _frombuffer, (
+                    PickleBuffer(data),
+                    self.dtype,
+                    physical,
+                    "K",
+                    inverse,
+                )
             return _frombuffer, (
                 PickleBuffer(data),
                 self.dtype,
@@ -301,7 +347,22 @@ class ArrayMethods:
             )
         return self.__reduce__()
 
-    def __reduce__(self):
+    def __setstate__(self, state, /):
+        if len(state) == 4:
+            state = (0, *state)
+        version, shape, dt, fortran, data = state
+        if version not in (0, 1):
+            raise ValueError("unsupported array pickle version")
+        order = "F" if fortran else "C"
+        if isinstance(data, list):
+            result = _restore_array_values(shape, dt, order, data)
+        else:
+            from ._core.multiarray import _reconstruct
+
+            result = _reconstruct(shape, dt, order, data)
+        self.__dict__.update(result.__dict__)
+
+    def __reduce__(self, /):
         from ._array import array, ndarray
 
         if (
@@ -341,12 +402,16 @@ class ArrayMethods:
     def tofile(self, /, fid, sep="", format="%s"):
         from ._io import _file
 
-        if not sep and self.dtype.hasobject:
-            raise OSError("cannot write Python objects to a binary file")
-        data = (
-            sep.join(format % x for x in self.flat).encode() if sep else self.tobytes()
-        )
         with _file(fid, "wb") as f:
+            if not sep:
+                if self.dtype.hasobject:
+                    raise OSError("cannot write Python objects to a binary file")
+                f.fileno()
+            data = (
+                sep.join(format % x for x in self.flat).encode()
+                if sep
+                else self.tobytes()
+            )
             try:
                 f.write(data)
             except TypeError:
