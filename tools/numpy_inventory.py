@@ -51,6 +51,26 @@ RELOCATIONS = {
         '@set_module("numpy.': '@set_module("pcc_numpy.',
     },
 }
+# The six series families share their upstream Python implementations.
+for _module in "polynomial polyutils _polybase chebyshev hermite hermite_e laguerre legendre".split():
+    RELOCATIONS[f"polynomial/{_module}.py"] = {
+        "\nimport numpy as np\n": "\nimport sys\nnp = sys.modules[__package__.rpartition('.')[0]]\n",
+    }
+RELOCATIONS["polynomial/polyutils.py"][
+    "from numpy._core.multiarray import dragon4_positional, dragon4_scientific"
+] = "from .._printing import format_float_positional as dragon4_positional, format_float_scientific as dragon4_scientific"
+RELOCATIONS["polynomial/polynomial.py"]["from numpy._core.overrides import"] = (
+    "from ..core.overrides import"
+)
+RELOCATIONS["polynomial/__init__.py"] = {
+    "from numpy._pytesttester import PytestTester\n\ntest = PytestTester(__name__)\ndel PytestTester": "from .. import test as test"
+}
+RELOCATIONS["testing/overrides.py"] = {
+    "import numpy._core.umath as _umath": "from .. import _ops as _umath",
+    "from numpy import ufunc": "from .. import ufunc",
+    "from numpy._core.overrides import": "from ..core.overrides import",
+    "from numpy.lib import recfunctions": "from ..lib import recfunctions",
+}
 # Map individual definitions even when several upstream modules feed one local file.
 SELECTION = [
     ("_core/numeric", "_comparison", "allclose isclose array_equal"),
@@ -148,8 +168,6 @@ SELECTION = [
         "_decode_line _is_string_like _is_bytes_like has_nested_fields LineSplitter NameValidator str2bool ConverterError ConverterLockError ConversionWarning",
     ),
     ("lib/_utils_impl", "lib/_utils_impl", "safe_eval"),
-    ("polynomial/polyutils", "polynomial/polyutils", "trimseq mapparms"),
-    ("polynomial/legendre", "polynomial/legendre", "legweight"),
     ("fft/_helper", "fft/__init__", "fftfreq rfftfreq"),
     (
         "linalg/_linalg",
@@ -218,6 +236,91 @@ SELECTION = [
         "emath",
         "_tocomplex _fix_real_lt_zero _fix_int_lt_zero _fix_real_abs_gt_1 sqrt log log2 logn log10 power arccos arcsin arctanh",
     ),
+    ("fft/_helper", "fft/__init__", "fftshift ifftshift"),
+    (
+        "fft/_pocketfft",
+        "fft/__init__",
+        "_swap_direction fft ifft rfft irfft hfft ihfft _cook_nd_args _raw_fftnd fftn ifftn fft2 ifft2 rfftn rfft2 irfftn irfft2",
+    ),
+    (
+        "linalg/_linalg",
+        "linalg/__init__",
+        "_assert_stacked_square cross matrix_power tensorinv tensorsolve matrix_norm vector_norm",
+    ),
+    ("lib/_stride_tricks_impl", "lib/stride_tricks", "sliding_window_view"),
+    (
+        "lib/recfunctions",
+        "lib/recfunctions",
+        "get_names get_names_flat get_fieldstructure flatten_descr recursive_fill_fields assign_fields_by_name apply_along_fields require_fields",
+    ),
+    (
+        "ma/core",
+        "ma/core",
+        "getmaskarray make_mask_none masked_greater masked_greater_equal masked_less masked_less_equal masked_not_equal masked_equal masked_inside masked_outside masked_invalid masked_object masked_values",
+    ),
+    (
+        "ma/extras",
+        "ma/extras",
+        "_ezclump clump_masked clump_unmasked flatnotmasked_edges",
+    ),
+    (
+        "testing/_private/utils",
+        "testing/_support",
+        "KnownFailureException IgnoreException assert_string_equal print_assert_equal runstring rundocs decorate_methods tempdir temppath clear_and_catch_warnings suppress_warnings break_cycles run_threaded build_err_msg assert_approx_equal",
+    ),
+    (
+        "lib/_format_impl",
+        "lib/format",
+        "header_data_from_array_1_0 read_array_header_1_0 read_array_header_2_0",
+    ),
+    ("matlib", "matlib", "rand randn repmat eye"),
+    (
+        "lib/_format_impl",
+        "lib/format",
+        "dtype_to_descr descr_to_dtype _read_array_header write_array read_array open_memmap",
+    ),
+    ("lib/_utils_impl", "lib/format", "drop_metadata"),
+    ("lib/_array_utils_impl", "lib/array_utils", "byte_bounds"),
+    (
+        "lib/recfunctions",
+        "lib/recfunctions",
+        "merge_arrays drop_fields rec_drop_fields rename_fields append_fields rec_append_fields repack_fields structured_to_unstructured unstructured_to_structured stack_arrays find_duplicates join_by rec_join",
+    ),
+    ("lib/_stride_tricks_impl", "lib/stride_tricks", "as_strided"),
+    (
+        "_core/records",
+        "rec/__init__",
+        "format_parser fromarrays fromrecords fromstring fromfile array",
+    ),
+    (
+        "ma/core",
+        "ma/core",
+        "default_fill_value minimum_fill_value maximum_fill_value set_fill_value common_fill_value filled getdata fix_invalid make_mask_descr getmask is_mask make_mask mask_or flatten_mask masked_where flatten_structured_array MaskedArray mvoid isMaskedArray array is_masked ptp argsort sort compressed concatenate put putmask diff where choose inner outer correlate convolve allequal allclose asarray fromflex append",
+    ),
+    (
+        "ma/extras",
+        "ma/extras",
+        "count_masked masked_all masked_all_like apply_along_axis apply_over_axes average median compress_nd compress_rowcols compress_rows compress_cols mask_rowcols mask_rows mask_cols ediff1d unique in1d isin cov corrcoef ndenumerate notmasked_edges flatnotmasked_contiguous notmasked_contiguous vander polyfit",
+    ),
+    (
+        "ma/mrecords",
+        "ma/mrecords",
+        "MaskedRecords fromarrays fromrecords fromtextfile addfield",
+    ),
+    ("_core/function_base", "lib/__init__", "add_newdoc"),
+    ("matlib", "matlib", "empty ones zeros identity"),
+    ("fft/_pocketfft", "fft/__init__", "_raw_fft"),
+    (
+        "testing/_private/utils",
+        "testing/__init__",
+        "assert_ assert_equal assert_almost_equal assert_array_compare assert_array_equal assert_array_almost_equal assert_array_less check_support_sve assert_raises assert_raises_regex measure assert_allclose assert_array_almost_equal_nulp assert_array_max_ulp assert_warns assert_no_warnings assert_no_gc_cycles",
+    ),
+    (
+        "linalg/_linalg",
+        "linalg/_decomp",
+        "solve inv cholesky qr eigvals eigvalsh eig eigh svd svdvals cond matrix_rank pinv slogdet det lstsq norm",
+    ),
+    ("typing/mypy_plugin", "typing/mypy_plugin", "_get_precision_dict"),
 ]
 
 
@@ -315,6 +418,12 @@ def disposition(path):
     name = parts[-1]
     if "LICENSE" in name or name == "COPYING":
         return "notice"
+    if path in COPIES:
+        return "copied"
+    if path in RELOCATIONS:
+        return "relocated"
+    if path in {s + ".py" for s, _, _ in SELECTION}:
+        return "selected"
     if (
         set(parts) & {"tests", "test", "examples", "_examples", "benchmarks", "testing"}
         or "_tests." in name
@@ -339,12 +448,6 @@ def disposition(path):
         return "tooling"
     if name.endswith(".pyi") or name == "py.typed":
         return "type-contract"
-    if path in COPIES:
-        return "copied"
-    if path in RELOCATIONS:
-        return "relocated"
-    if path in {s + ".py" for s, _, _ in SELECTION}:
-        return "selected"
     if path.startswith(
         ("_core/src/common/pythoncapi-compat/", "linalg/lapack_lite/")
     ) and name.endswith(".py"):
@@ -426,7 +529,59 @@ def body(node):
     return ast.dump(clone)
 
 
+def ziggurat_tables(header):
+    """Extract only the numerical lookup tables used by the Python samplers."""
+    rows = [
+        '"""Ziggurat constants from NumPy 2.4.4 random/src/distributions/ziggurat_constants.h.',
+        "",
+        "See licenses/NUMPY-RANDOM.txt for the NumPy and Julia notices.",
+        '"""',
+    ]
+    arrays = re.findall(r"static const \w+ (\w+)\[\] = \{(.*?)\};", header, re.S)
+    if len(arrays) != 12:
+        raise ValueError("expected twelve Ziggurat tables")
+    for name, body in arrays:
+        values = []
+        for literal in body.split(","):
+            token = literal.strip()
+            if not token:
+                continue
+            if name.startswith("k"):
+                v = hex(int(token.rstrip("UL"), 0))
+            else:
+                v = repr(float(token.rstrip("fF")))
+            values.append(v)
+        if len(values) != 256:
+            raise ValueError(f"invalid Ziggurat table {name}")
+        rows.extend(["", name + " = ("])
+        for i in range(0, 256, 3):
+            rows.append("    " + ", ".join(values[i : i + 3]) + ",")
+        rows.append(")")
+    return "\n".join(rows) + "\n"
+
+
 def reuse(files):
+    header = files["random/src/distributions/ziggurat_constants.h"].decode()
+    if (PACKAGE / "_ziggurat.py").read_text() != ziggurat_tables(header):
+        raise ValueError("Ziggurat tables differ from NumPy")
+    # Verify the numerical jump table independently of the Python implementation.
+    header = files["random/src/mt19937/mt19937-jump.h"].decode()
+    words = re.findall(r"(\d+)UL", header.split("poly_coef[624]")[1])
+    expected = "".join(f"{int(v):08x}" for v in words[::-1])
+    table = (PACKAGE / "_mt_jump.py").read_text()
+    if (
+        len(words) != 624
+        or "".join(re.findall(r'"([a-f0-9]{1,72})"', table)) != expected
+    ):
+        raise ValueError("MT19937 jump table differs from NumPy")
+    notices = (ROOT / "licenses/NUMPY-RANDOM.txt").read_text()
+    for name in ("mt19937", "sfc64", "philox", "pcg64", "distributions"):
+        license_text = files[f"random/src/{name}/LICENSE.md"].decode()
+        if (
+            "\n".join(line.rstrip() for line in license_text.splitlines()).strip()
+            not in notices
+        ):
+            raise ValueError(f"Missing {name} license")
     if files["ma/LICENSE"] != (ROOT / "licenses/NUMPY-MA.txt").read_bytes():
         raise ValueError("Masked array notice differs from the NumPy archive")
     packaging_notice = (ROOT / "licenses/PACKAGING.txt").read_text()
@@ -612,14 +767,17 @@ def public_rows():
         lib.array_utils lib.format lib.introspect lib.mixins lib.npyio lib.recfunctions
         lib.scimath lib.stride_tricks ma.core ma.extras ma.mrecords polynomial.chebyshev
         polynomial.hermite polynomial.hermite_e polynomial.laguerre polynomial.legendre
-        polynomial.polynomial polynomial.polyutils testing.overrides
+        polynomial.polynomial polynomial.polyutils testing.overrides version typing.mypy_plugin matlib
     """.split()
     classes = """
         ndarray dtype ufunc flatiter nditer broadcast generic
         random.Generator random.RandomState random.BitGenerator random.SeedSequence
+        random.MT19937 random.PCG64 random.PCG64DXSM random.Philox random.SFC64
+        ma.MaskedArray recarray record
     """.split()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DeprecationWarning)
+        warnings.simplefilter("ignore", PendingDeprecationWarning)
         for scope in sorted(set(scopes + classes)):
             parent = np
             here = local
@@ -630,7 +788,12 @@ def public_rows():
                         parent = importlib.import_module("numpy." + scope)
                     here = getattr(here, key, None)
             names = getattr(parent, "__all__", None)
-            if names is None or scope in classes:
+            if scope == "matlib":
+                names = "empty ones zeros eye identity rand randn repmat".split()
+            elif scope == "typing.mypy_plugin":
+                names = ["plugin"]
+                here = importlib.import_module("pcc_numpy.typing.mypy_plugin")
+            elif scope == "lib.format" or names is None or scope in classes:
                 names = [n for n in dir(parent) if not n.startswith("_")]
             for name in sorted(set(names)):
                 obj = getattr(parent, name)
@@ -711,7 +874,7 @@ def inventory(files, outside):
         "",
         f"[python.tsv](python.tsv) lists dependencies and remaining top-level definitions. {counts['python-port']} Python modules still need their dependencies or package wiring. Selected files can also contain pending definitions.",
         "",
-        f"[api.tsv](api.tsv) lists {len(api):,} names across {len(set(r[0] for r in api))} scopes. {sum(r[3] != 'missing' for r in top)} of {len(top)} top-level names resolve locally. Presence alone says nothing about signature, dtype, numerical accuracy or speed.",
+        f"[api.tsv](api.tsv) lists {len(api):,} names across {len(set(r[0] for r in api))} scopes. {sum(r[3] != 'missing' for r in top)} of {len(top)} top-level names resolve locally. {sum(r[2] == r[3] for r in api if r[0] != 'numpy'):,} of {len(api) - len(top):,} submodule and class entries match by category. Presence alone says nothing about signature, dtype, numerical accuracy or speed.",
         "",
         "## Pure Python rewrite checklist",
         "",

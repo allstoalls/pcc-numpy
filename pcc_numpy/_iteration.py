@@ -16,6 +16,8 @@ from ._sorting import _merge
 
 
 class broadcast:
+    __slots__ = ("index", "iters", "nd", "ndim", "numiter", "shape", "size", "_views")
+
     def __init__(self, *args):
         if len(args) > 64:
             raise ValueError("too many operands")
@@ -50,6 +52,62 @@ def _view(a, shape, steps, pos, write):
 
 class nditer:
     """Expose scalar views or contiguous runs while advancing the index."""
+
+    __slots__ = (
+        "dtypes",
+        "has_index",
+        "has_multi_index",
+        "itersize",
+        "ndim",
+        "nop",
+        "operands",
+        "__dict__",
+    )
+
+    @property
+    def has_delayed_bufalloc(self):
+        return self._delayed
+
+    @property
+    def iterationneedsapi(self):
+        return any(t.hasobject for t in self.dtypes)
+
+    def copy(self):
+        import copy
+
+        result = copy.copy(self)
+        result._children = []
+        result._flags = self._flags.copy()
+        result._writeback = []
+        return result
+
+    def debug_print(self):
+        print("nditer", self.iterindex, self.shape, self.dtypes, self._steps)
+
+    def remove_multi_index(self):
+        self._flags.discard("multi_index")
+        self.has_multi_index = False
+        self.reset()
+
+    def remove_axis(self, i):
+        k = normalize_axis_index(i, self.ndim)
+        self._shape = self._shape[:k] + self._shape[k + 1 :]
+        self._steps = [s[:k] + s[k + 1 :] for s in self._steps]
+        self._axes = [x - (x > k) for x in self._axes if x != k]
+        self._reverse = {x - (x > k) for x in self._reverse if x != k}
+        self.ndim -= 1
+        self.itersize = size_of(self._shape)
+        self._range = (0, self.itersize)
+        self._configure_runs(self._buffer_size)
+        self.reset()
+
+    def enable_external_loop(self):
+        if self.has_index or self.has_multi_index:
+            raise ValueError("remove index tracking before enabling external loops")
+        self._external = True
+        self._flags.add("external_loop")
+        self._configure_runs(self._buffer_size)
+        self.reset()
 
     def __init__(
         self,
@@ -196,6 +254,15 @@ class nditer:
             }
         # Merge axes only when every operand keeps a constant step through
         # the boundary. A short buffer must not straddle a gap in a view.
+        self._buffer_size = buffersize
+        self._configure_runs(buffersize)
+        self._range = (0, self.itersize)
+        self._children = []
+        self.reset()
+        self._delayed = "delay_bufalloc" in self._flags
+
+    def _configure_runs(self, buffersize):
+        shape = self._shape
         self._run = 1
         self._inner = [1] * self.nop
         if self._external:
@@ -213,9 +280,6 @@ class nditer:
         if buffersize < 0:
             raise ValueError("negative buffer size")
         self._limit = buffersize or self._run
-        self._range = (0, self.itersize)
-        self._children = []
-        self.reset()
 
     @property
     def shape(self):
@@ -253,6 +317,8 @@ class nditer:
         self.reset()
 
     def _coords(self):
+        if self._delayed:
+            raise ValueError("iterator requires reset before first use")
         if self.finished:
             raise ValueError("iterator is past the end")
         coords = [0] * self.ndim
@@ -335,6 +401,7 @@ class nditer:
         self[i][...] = x
 
     def reset(self):
+        self._delayed = False
         self._pos = self._range[0]
         self._started = False
         self._sync()

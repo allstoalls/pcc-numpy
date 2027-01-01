@@ -194,6 +194,8 @@ def _override(f, method, operands, kwargs):
 class ufunc:
     """A scalar operation with dtype selection and a strided array interface."""
 
+    __slots__ = ("identity", "nargs", "nin", "nout", "signature", "__dict__")
+
     def __init__(
         self, name, nin, identity=None, nout=1, function=None, reorderable=False
     ):

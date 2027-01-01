@@ -17,9 +17,9 @@ with the [migration guide](docs/migration.md).
 
 All 497 names in NumPy 2.4.4's top-level `__all__` on macOS arm64 resolve
 in `pcc_numpy`. Linux x86-64 also exposes `float128` and `complex256`.
-The [coverage guide](docs/top-level.md) describes the behavior
-we test and the limits of the implementations. A module name counts once,
-regardless of how many functions it contains.
+The [submodule inventory](docs/submodules.md) also checks 1,692 members of
+modules and classes. The [top-level guide](docs/top-level.md) describes the
+behavior we test and the limits of the implementations.
 
 ## Try it
 
@@ -56,8 +56,13 @@ masked ufuncs, reductions and the native compiler check for the example.
   and indirect sorts, partitions, binary search, membership and unique values.
 - C and Fortran memory order, strided iterators, axis movement, transposes,
   splitting, stacking, padding and repeating array elements.
-- Coordinate grids, identity matrices, outer products and
-  frequency bins from `fft.fftfreq` and `fft.rfftfreq`.
+- Real, complex and Hermitian FFTs, including multidimensional transforms,
+  frequency shifts and bins.
+- Linear solves, QR and Cholesky factorizations, singular values, eigenpairs,
+  least squares and matrix norms.
+- Polynomial, Chebyshev, Legendre, Hermite, HermiteE and Laguerre series.
+- Masked arrays, structured records, field conversions and sliding windows.
+- Seeded PCG64, PCG64DXSM, MT19937, SFC64 and Philox streams.
 - All 106 top-level NumPy 2.4.4 ufunc names, including aliases. The Python
   implementation supports broadcasting, masks, output buffers, reductions,
   scans, indexed updates and batched matrix products.
@@ -71,10 +76,10 @@ masked ufuncs, reductions and the native compiler check for the example.
 - NPY and NPZ reading and writing, memory maps, delimited text and
   standard-library buffers. Calendar operations accept week masks and holidays.
 
-This is an early subset. Importing `pcc_numpy` leaves `numpy` available for
-side-by-side comparisons. Custom array subclasses, specialized ufunc loops
-and the NumPy C API are still open. Some namespaces expose
-only helpers. For example, FFT transforms and linear solvers are pending.
+Importing `pcc_numpy` leaves `numpy` available for side-by-side comparisons.
+Names and categories match the checked reference. Numerical accuracy on
+difficult inputs, custom subclasses, specialized loops, native performance
+and the NumPy C API still need separate qualification.
 
 ## Where to start
 
@@ -88,8 +93,8 @@ The first command runs the dependency-free tests. The second compares results
 with an isolated installation of NumPy 2.4.4.
 
 ```sh
-python -S -m unittest tests.test_arrays tests.test_reuse tests.test_inventory tests.test_numeric tests.test_indexing tests.test_sorting tests.test_top_level
-uv run --no-project --python 3.14 --with numpy==2.4.4 python -m unittest tests.against_numpy tests.compare_reuse tests.compare_numeric tests.compare_indexing tests.compare_sorting tests.compare_top_level
+python -S -m unittest tests.test_arrays tests.test_reuse tests.test_inventory tests.test_numeric tests.test_indexing tests.test_sorting tests.test_top_level tests.test_submodules
+uv run --no-project --python 3.14 --with numpy==2.4.4 python -m unittest tests.against_numpy tests.compare_reuse tests.compare_numeric tests.compare_indexing tests.compare_sorting tests.compare_top_level tests.compare_submodules
 ```
 
 We track three goals separately.

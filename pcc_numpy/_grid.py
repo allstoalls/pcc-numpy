@@ -63,11 +63,9 @@ def eye(N, M=None, k=0, dtype=float, order="C", *, device=None, like=None):
     if M is None:
         M = N
 
-    if order != "C":
-        raise NotImplementedError("eye currently supports C order")
     if device not in (None, "cpu"):
         raise ValueError("only the cpu device is available")
-    m = zeros((N, M), dtype=float if dtype is None else dtype)
+    m = zeros((N, M), dtype=float if dtype is None else dtype, order=order)
     if k >= M:
         return m
     # Ensure M and k are integers, so we don't get any surprise casting

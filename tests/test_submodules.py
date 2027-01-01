@@ -1,0 +1,325 @@
+"""Submodule regressions that require only Python and the checkout."""
+
+import io
+import pickle
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+import warnings
+
+import pcc_numpy as np
+from pcc_numpy.lib import recfunctions as rf
+
+
+class Modules(unittest.TestCase):
+    def test_prime_and_real_transforms(self):
+        x = np.arange(101, dtype=float)[::-1]
+        for norm in (None, "ortho", "forward"):
+            y = np.fft.rfft(x, norm=norm)
+            self.assertEqual(y.shape, (51,))
+            np.testing.assert_allclose(
+                np.fft.irfft(y, n=101, norm=norm), x, atol=1.0e-10
+            )
+        out = np.empty(3, complex)
+        self.assertIs(np.fft.fft([1.0, 2.0, 3.0], out=out), out)
+        self.assertAlmostEqual(out[0], 6.0)
+        self.assertRaises(ValueError, np.fft.fft, x, n=0)
+        self.assertRaises(TypeError, np.fft.rfft, [1j])
+        self.assertRaises(ValueError, np.fft.fft, x, norm="unknown")
+        self.assertRaises(ValueError, np.fft.fft, x, out=out)
+
+    def test_factorization_edges(self):
+        l = np.linalg
+        a = np.array([[1.0, 2.0, 3.0], [2.0, 4.0, 6.0]])
+        self.assertEqual(l.matrix_rank(a), 1)
+        np.testing.assert_allclose(a @ l.pinv(a) @ a, a, atol=1.0e-10)
+        p = np.array([[2.0, 1.0], [1.0, 2.0]])
+        self.assertEqual(l.det(a[:, :2]), 0)
+        self.assertEqual(l.slogdet([[1.0, 2.0], [2.0, 4.0]]), (0.0, -np.inf))
+        np.testing.assert_allclose(l.matrix_power(p, -1) @ p, np.eye(2), atol=1.0e-12)
+        self.assertRaises(l.LinAlgError, l.inv, [[1, 2], [2, 4]])
+        self.assertRaises(l.LinAlgError, l.cholesky, [[1.0, 0.0], [0.0, -1.0]])
+        self.assertRaises(l.LinAlgError, l.det, a)
+        self.assertEqual(l.det(np.empty((0, 0))), 1.0)
+        self.assertEqual(l.svd(np.empty((2, 0))).U.tolist(), [[1.0, 0.0], [0.0, 1.0]])
+
+    def test_polynomial_classes(self):
+        p = np.polynomial
+        for cls in (
+            p.Polynomial,
+            p.Hermite,
+            p.HermiteE,
+            p.Laguerre,
+            p.Chebyshev,
+            p.Legendre,
+        ):
+            with self.subTest(family=cls.__name__):
+                x = np.linspace(-1, 1, 7)
+                q = cls.fromroots([-1.0, 0.0, 1.0])
+                np.testing.assert_allclose(q.integ().deriv().coef, q.coef, atol=1e-12)
+                np.testing.assert_allclose(q(x), x**3 - x, atol=1e-12)
+                np.testing.assert_allclose(
+                    cls.fit(x, x * x + 1.0, 2)(x), x * x + 1.0, atol=1e-10
+                )
+        np.testing.assert_allclose(p.legendre.leggauss(4)[1].sum(), 2.0, atol=1e-12)
+        self.assertRaises(ValueError, p.set_default_printstyle, "no-such-style")
+
+    def test_mask_writeback(self):
+        m = np.ma
+        x = m.array([2.0, 5.0, 3.0, 6.0], mask=[False, True, False, False])
+        x[1:3][1] = m.masked
+        self.assertIs(x[2], m.masked)
+        self.assertEqual(x.compressed().tolist(), [2.0, 6.0])
+        self.assertEqual((x * 2 + 1).tolist(), [5.0, None, None, 13.0])
+        x.harden_mask()
+        x[1] = 42
+        self.assertIs(x[1], m.masked)
+        x.soften_mask()
+        x[1] = 10
+        self.assertEqual(x.tolist(), [2.0, 10.0, None, 6.0])
+        self.assertEqual(m.fromflex(x.toflex()).tolist(), x.tolist())
+        self.assertEqual(pickle.loads(x.dumps()).tolist(), x.tolist())
+        self.assertEqual(m.clump_masked(x), [slice(2, 3)])
+        self.assertEqual(m.flatnotmasked_edges(x).tolist(), [0, 3])
+        self.assertTrue(m.is_masked(m.masked_all((2, 3))))
+        self.assertEqual(m.array([1, m.masked, 3]).filled(-1).tolist(), [1, -1, 3])
+        self.assertEqual(
+            m.masked_values([1.0, 1.000001, 3.0], 1.0).compressed().tolist(), [3.0]
+        )
+        self.assertEqual(m.masked_equal([1, 2, 3], 2).fill_value, 2)
+        np.testing.assert_array_equal(m.getmaskarray(m.log([-1.0, 1.0])), [True, False])
+
+    def test_masked_axes(self):
+        m = np.ma
+        a = m.array([[1, 2, 4], [2, 1, 5]], mask=[[1, 0, 1], [0, 0, 1]])
+        self.assertEqual(a.sum(axis=0).tolist(), [2, 3, None])
+        self.assertEqual(a.mean(axis=1).tolist(), [2.0, 1.5])
+        self.assertEqual(m.compress_cols(a).tolist(), [[2], [1]])
+        self.assertEqual(m.mask_rows(a).count(), 0)
+        self.assertEqual(m.count_masked(a), 3)
+        self.assertEqual(m.dot(a, a.T).tolist(), [[4, 2], [2, 5]])
+        self.assertEqual(m.concatenate([a, a], axis=1).shape, (2, 6))
+        self.assertEqual(
+            m.hstack([a, a]).mask.tolist(), m.concatenate([a, a], axis=1).mask.tolist()
+        )
+        self.assertEqual(
+            m.where(a > 1, a, -1).tolist(), [[None, 2, None], [2, -1, None]]
+        )
+        self.assertEqual(m.apply_along_axis(m.sum, 1, a).tolist(), [2, 3])
+        self.assertEqual(m.average(a, axis=0).tolist(), [2.0, 1.5, None])
+
+    def test_records(self):
+        a = np.rec.fromrecords([(1, 2.0), (2, 4.0)], names="id,price")
+        a.field("price")[0] = 7.0
+        self.assertEqual(a[0].price, 7.0)
+        b = np.rec.fromstring(a.tobytes(), dtype=a.dtype)
+        self.assertEqual(a.tolist(), b.tolist())
+        fresh = rf.append_fields(a, "cost", [5.0])
+        self.assertIs(fresh["cost"][1], np.ma.masked)
+        self.assertEqual(rf.rec_drop_fields(a, "price").id.tolist(), [1, 2])
+        renamed = rf.rename_fields(a, {"id": "key"})
+        renamed["key"][1] = 9
+        self.assertEqual(a.id.tolist(), [1, 9])
+        x = np.arange(6).reshape(3, 2)
+        r = rf.unstructured_to_structured(x, names=("a", "b"))
+        v = rf.structured_to_unstructured(r)
+        v[:, 0] = -1
+        self.assertEqual(x[:, 0].tolist(), [-1] * 3)
+        self.assertEqual(rf.get_names_flat(r.dtype), ("a", "b"))
+        m = np.ma.mrecords.fromarrays(
+            [np.ma.array([1, 2], mask=[1, 0]), [3.0, 4.0]], names="n,val"
+        )
+        self.assertEqual(m.n.tolist(), [None, 2])
+        m.val[1] = np.ma.masked
+        self.assertEqual(m.tolist(), [(None, 3.0), (2, None)])
+
+    def test_binary_formats(self):
+        with TemporaryDirectory() as tmp:
+            f = Path(tmp) / "array.npy"
+            a = np.lib.format.open_memmap(
+                f, mode="w+", dtype=">f8", shape=(4, 2), fortran_order=True
+            )
+            a[:] = np.arange(8).reshape(4, 2)
+            a.flush()
+            b = np.lib.format.open_memmap(f, mode="r")
+            self.assertTrue(b.flags.f_contiguous)
+            self.assertEqual(b.tolist(), a.tolist())
+            self.assertFalse(b.flags.writeable)
+            with f.open("rb") as data:
+                self.assertEqual(np.lib.format.read_magic(data), (1, 0))
+                shape, order, dt = np.lib.format.read_array_header_1_0(data)
+                self.assertEqual((shape, order, dt), ((4, 2), True, np.dtype(">f8")))
+            a.tofile(Path(tmp) / "plain.dat")
+            self.assertEqual(
+                np.fromfile(Path(tmp) / "plain.dat", ">f8").tolist(), list(range(8))
+            )
+        buf = io.BytesIO()
+        np.arange(3).tofile(buf, sep=",")
+        self.assertEqual(buf.getvalue(), b"0,1,2")
+        x = np.arange(12).reshape(4, 3).T
+        self.assertEqual(pickle.loads(x.dumps()).tolist(), x.tolist())
+
+    def test_storage_and_iteration(self):
+        a = np.arange(8, dtype="i4")
+        view = np.lib.stride_tricks.sliding_window_view(a, 3)
+        self.assertFalse(view.flags.writeable)
+        self.assertEqual(view[1].tolist(), [1, 2, 3])
+        self.assertRaises(
+            ValueError, np.lib.stride_tricks.as_strided, a, shape=(9,), strides=(4,)
+        )
+        lo, hi = np.lib.array_utils.byte_bounds(a[::-1])
+        self.assertEqual(hi - lo, 32)
+        self.assertEqual(lo, a.ctypes.data)
+        self.assertEqual(a.byteswap().byteswap().tolist(), a.tolist())
+        a.setfield(4, np.int32)
+        self.assertEqual(a.getfield(np.int32).tolist(), [4] * 8)
+        self.assertEqual(a.data.tolist(), a.tolist())
+        self.assertIs(a.to_device("cpu"), a)
+        self.assertRaises(ValueError, a.to_device, "cuda")
+        a.setflags(write=False)
+        self.assertRaises(ValueError, a.fill, 0)
+        a.setflags(write=True)
+        it = np.nditer(np.arange(6).reshape(2, 3), flags=["multi_index"])
+        it.remove_axis(0)
+        self.assertEqual([int(v) for v in it.copy()], [0, 1, 2])
+        it.remove_multi_index()
+        it.enable_external_loop()
+        self.assertEqual([v.tolist() for v in it], [[0, 1, 2]])
+        self.assertEqual(np.int16(12).tobytes(), np.array(12, dtype="i2").tobytes())
+        self.assertEqual(np.complex128(2 - 3j).imag, -3.0)
+
+    def test_random_state(self):
+        for name in ("PCG64", "PCG64DXSM", "SFC64", "Philox", "MT19937"):
+            gen = getattr(np.random, name)(123)
+            rng = np.random.Generator(gen)
+            rng.integers(0, 100, 3)
+            state = gen.state
+            expected = rng.integers(0, 100, 9)
+            gen.state = state
+            self.assertEqual(rng.integers(0, 100, 9).tolist(), expected.tolist())
+            self.assertEqual(len(gen.spawn(2)), 2)
+        old = np.random.RandomState(14)
+        old.normal()
+        state = old.get_state()
+        expected = old.normal(size=8)
+        old.set_state(state)
+        self.assertEqual(old.normal(size=8).tolist(), expected.tolist())
+        g = np.random.PCG64(23)
+        self.assertEqual(
+            g.ctypes.next_uint64(g.ctypes.state), np.random.PCG64(23).random_raw()
+        )
+        self.assertEqual(type(g.capsule).__name__, "PyCapsule")
+
+    def test_random_distributions(self):
+        g = np.random.default_rng(1234)
+        cases = {
+            "beta": (2, 3),
+            "binomial": (12, 0.4),
+            "chisquare": (3,),
+            "exponential": (),
+            "f": (4, 6),
+            "gamma": (3,),
+            "geometric": (0.5,),
+            "gumbel": (),
+            "hypergeometric": (5, 7, 4),
+            "laplace": (),
+            "logistic": (),
+            "lognormal": (),
+            "logseries": (0.3,),
+            "negative_binomial": (3, 0.6),
+            "noncentral_chisquare": (4, 5),
+            "noncentral_f": (2, 3, 1),
+            "pareto": (2.0,),
+            "poisson": (20,),
+            "power": (1.0,),
+            "rayleigh": (),
+            "standard_cauchy": (),
+            "standard_exponential": (),
+            "standard_gamma": (3,),
+            "standard_normal": (),
+            "standard_t": (3,),
+            "triangular": (0, 0.5, 1),
+            "vonmises": (2, 1),
+            "wald": (1.0, 2.0),
+            "weibull": (1.2,),
+            "zipf": (2.0,),
+        }
+        for name, args in cases.items():
+            with self.subTest(name=name):
+                a = getattr(g, name)(*args, size=(3, 4))
+                self.assertEqual(a.shape, (3, 4))
+                self.assertTrue(np.isfinite(a).all())
+        x = g.dirichlet([1, 2, 3], size=7)
+        np.testing.assert_allclose(x.sum(axis=1), np.ones(7))
+        self.assertEqual(
+            g.multinomial(10, [0.4, 0.1, 0.5], size=5).sum(axis=1).tolist(), [10] * 5
+        )
+        self.assertEqual(
+            g.multivariate_hypergeometric([4, 2, 5], 6, size=5).sum(axis=1).tolist(),
+            [6] * 5,
+        )
+        self.assertEqual(g.multivariate_normal([0, 1], np.eye(2), size=3).shape, (3, 2))
+        self.assertLess(abs(float(g.poisson(3.0, size=2000).mean()) - 3.0), 0.25)
+        self.assertRaises(ValueError, g.chisquare, -1)
+        self.assertRaises(ValueError, g.zipf, 1.0)
+        self.assertRaises(ValueError, g.geometric, 0.0)
+
+    def test_override_protocol(self):
+        class Foreign:
+            def __array_function__(self, func, types, args, kw):
+                return func.__name__
+
+        x = Foreign()
+        self.assertEqual(np.sum(x), "sum")
+        self.assertEqual(np.asarray([1], like=x), "asarray")
+        self.assertEqual(np.concatenate([x, x]), "concatenate")
+        self.assertEqual(np.linalg.svd(x), "svd")
+        self.assertEqual(np.fft.fft(x), "fft")
+        self.assertIn(
+            np.sum, np.testing.overrides.get_overridable_numpy_array_functions()
+        )
+
+    def test_bit_generator_capsule_lifetime(self):
+        import weakref, gc
+
+        gen = np.random.PCG64(0)
+        ref = weakref.ref(gen)
+        capsule = gen.capsule
+        del gen
+        gc.collect()
+        self.assertIsNotNone(ref())
+        del capsule
+        gc.collect()
+        self.assertIsNone(ref())
+
+    def test_support_and_strings(self):
+        t = np.testing
+        self.assertTrue(t.overrides.allows_array_ufunc_override(np.add))
+        self.assertIn(np.multiply, t.overrides.get_overridable_numpy_ufuncs())
+        t.assert_approx_equal(1.0, 1.0 + 1.0e-9)
+        t.assert_array_max_ulp([1.0], [1.0 + 2.0**-52])
+        self.assertRaises(AssertionError, t.assert_array_max_ulp, [1.0], [1.5])
+        with t.temppath() as path:
+            self.assertTrue(Path(path).is_file())
+        self.assertFalse(Path(path).exists())
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            with t.suppress_warnings() as w:
+                seen = w.record(UserWarning)
+                warnings.warn("observed", UserWarning)
+                self.assertEqual(len(seen), 1)
+        self.assertEqual(np.version.version, np.__version__)
+        from pcc_numpy.typing.mypy_plugin import _get_precision_dict
+
+        widths = _get_precision_dict()
+        bits = np.dtype(np.longdouble).itemsize * 8
+        self.assertEqual(
+            widths["pcc_numpy._typing._nbit._NBitLongDouble"],
+            f"pcc_numpy._typing._nbit_base._{bits}Bit",
+        )
+        self.assertEqual(np.strings.str_len(["αΩ", "hello"]).tolist(), [2, 5])
+        self.assertEqual(np.char.equal(["abc  "], ["abc"]).tolist(), [True])
+        self.assertEqual(
+            np.matlib.repmat([1, 2], 2, 2).tolist(), [[1, 2, 1, 2], [1, 2, 1, 2]]
+        )
+        self.assertTrue(np.lib.introspect.opt_func_info(func_name="^add$"))

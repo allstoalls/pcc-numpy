@@ -129,7 +129,8 @@ within partitions and unique values requested without sorting can appear in a
 different order from a particular NumPy build. Object comparisons, custom
 array subclasses, overlapping record fields and matrix-class directives in
 `r_` and `c_` have narrower coverage. The mask operations use ordinary
-arrays. The separate `ma.MaskedArray` implementation is still open.
+arrays. [MaskedArray](submodules.md) stores an independent mask and propagates
+it through slicing, arithmetic and reductions.
 
 ## Reductions
 

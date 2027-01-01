@@ -12,8 +12,64 @@ class generic:
     def shape(self):
         return ()
 
-    ndim = 0
-    size = 1
+    @property
+    def ndim(self):
+        return 0
+
+    @property
+    def size(self):
+        return 1
+
+    @property
+    def T(self):
+        return self
+
+    @property
+    def base(self):
+        return None
+
+    @property
+    def device(self):
+        return "cpu"
+
+    @property
+    def nbytes(self):
+        return self.itemsize
+
+    @property
+    def strides(self):
+        return ()
+
+    @property
+    def real(self):
+        return float64(complex(self).real) if isinstance(self, complex) else self
+
+    @property
+    def imag(self):
+        return (
+            float64(complex(self).imag)
+            if isinstance(self, complex)
+            else self.dtype.component.scalar(0)
+        )
+
+    def _array_view(self):
+        from ._array import asarray
+
+        a = asarray(self)
+        a.setflags(write=False)
+        return a
+
+    @property
+    def flat(self):
+        return self._array_view().flat
+
+    @property
+    def flags(self):
+        return self._array_view().flags
+
+    @property
+    def data(self):
+        return self._array_view().data
 
     @property
     def itemsize(self):
@@ -402,3 +458,20 @@ class longdouble(_Value, floating):
 
 class clongdouble(_Value, complexfloating):
     """Two platform long double components."""
+
+
+def _scalar_method(name):
+    def method(self, *args, **kwargs):
+        result = getattr(self._array_view(), name)(*args, **kwargs)
+        if getattr(result, "ndim", None) == 0:
+            return result[()]
+        return result
+
+    method.__name__ = name
+    return method
+
+
+for _name in (
+    "all any argmax argmin argsort byteswap choose clip compress conj conjugate copy cumprod cumsum diagonal dump dumps fill flatten getfield max mean min nonzero prod put ravel repeat reshape resize round searchsorted setfield setflags sort squeeze std sum swapaxes take to_device tobytes tofile trace transpose var view"
+).split():
+    setattr(generic, _name, _scalar_method(_name))

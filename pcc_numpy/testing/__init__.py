@@ -1,3 +1,6 @@
+# Adapted from NumPy 2.4.4. See licenses/NUMPY.txt.
+# SPDX-License-Identifier: BSD-3-Clause
+
 """Small assertions that run without a separate numerical installation."""
 
 import contextlib
@@ -108,3 +111,198 @@ def assert_warns(warning_class, *args, **kwargs):
 
 def assert_no_warnings(*args, **kwargs):
     return assert_warns(None, *args, **kwargs)
+
+
+from ._support import (
+    KnownFailureException,
+    IgnoreException,
+    assert_string_equal,
+    print_assert_equal,
+    runstring,
+    rundocs,
+    decorate_methods,
+    tempdir,
+    temppath,
+    clear_and_catch_warnings,
+    suppress_warnings,
+    break_cycles,
+    run_threaded,
+    build_err_msg,
+    assert_approx_equal,
+    IS_PYPY,
+)
+
+__all__ = [
+    "BLAS_SUPPORTS_FPE",
+    "HAS_LAPACK64",
+    "HAS_REFCOUNT",
+    "IS_64BIT",
+    "IS_EDITABLE",
+    "IS_INSTALLED",
+    "IS_MUSL",
+    "IS_PYPY",
+    "IS_PYSTON",
+    "IS_WASM",
+    "IgnoreException",
+    "KnownFailureException",
+    "NOGIL_BUILD",
+    "NUMPY_ROOT",
+    "SkipTest",
+    "TestCase",
+    "assert_",
+    "assert_allclose",
+    "assert_almost_equal",
+    "assert_approx_equal",
+    "assert_array_almost_equal",
+    "assert_array_almost_equal_nulp",
+    "assert_array_compare",
+    "assert_array_equal",
+    "assert_array_less",
+    "assert_array_max_ulp",
+    "assert_equal",
+    "assert_no_gc_cycles",
+    "assert_no_warnings",
+    "assert_raises",
+    "assert_raises_regex",
+    "assert_string_equal",
+    "assert_warns",
+    "break_cycles",
+    "build_err_msg",
+    "check_support_sve",
+    "clear_and_catch_warnings",
+    "decorate_methods",
+    "jiffies",
+    "measure",
+    "memusage",
+    "overrides",
+    "print_assert_equal",
+    "run_threaded",
+    "rundocs",
+    "runstring",
+    "suppress_warnings",
+    "tempdir",
+    "temppath",
+    "verbose",
+]
+from . import overrides
+import gc
+import sys
+import sysconfig
+import time
+from pathlib import Path
+from .._storage import float_bits
+
+np = sys.modules[__package__.rpartition(".")[0]]
+TestCase = unittest.TestCase
+SkipTest = unittest.SkipTest
+NUMPY_ROOT = Path(np.__file__).parent
+IS_INSTALLED = "site-packages" in NUMPY_ROOT.parts
+IS_EDITABLE = not IS_INSTALLED
+IS_64BIT = sys.maxsize > 2**32
+IS_PYSTON = hasattr(sys, "pyston_version_info")
+IS_WASM = sys.platform in ("emscripten", "wasi")
+IS_MUSL = "musl" in getattr(sys.implementation, "_multiarch", "")
+NOGIL_BUILD = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+HAS_REFCOUNT = hasattr(sys, "getrefcount") and not NOGIL_BUILD
+HAS_LAPACK64 = BLAS_SUPPORTS_FPE = False
+verbose = 0
+
+
+def check_support_sve():
+    path = Path("/proc/cpuinfo")
+    return path.exists() and "sve" in path.read_text().split()
+
+
+def jiffies():
+    return int(time.process_time() * 100)
+
+
+def memusage():
+    try:
+        import resource
+    except ImportError:
+        return None
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak if sys.platform == "darwin" else 1024 * peak
+
+
+def measure(code_str, times=1, label=None):
+    frame = sys._getframe(1)
+    code = compile(code_str, "<measure>", "exec")
+    start = jiffies()
+    for _ in range(times):
+        exec(code, frame.f_globals, frame.f_locals)
+    return jiffies() - start
+
+
+@contextlib.contextmanager
+def _cycles():
+    break_cycles()
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+        n = gc.collect()
+        if n:
+            raise AssertionError(f"collected {n} objects in reference cycles")
+    finally:
+        if enabled:
+            gc.enable()
+
+
+def assert_no_gc_cycles(*args, **kw):
+    if not args:
+        return _cycles()
+    with _cycles():
+        return args[0](*args[1:], **kw)
+
+
+def assert_array_compare(
+    comparison,
+    x,
+    y,
+    err_msg="",
+    verbose=True,
+    header="",
+    precision=6,
+    equal_nan=True,
+    equal_inf=True,
+    *,
+    strict=False,
+):
+    def check(a, b):
+        if equal_nan and a != a and b != b:
+            return True
+        if equal_inf and a == b and abs(a) == float("inf"):
+            return True
+        return comparison(a, b)
+
+    _check(x, y, check, header + " " + err_msg, strict)
+
+
+def assert_array_max_ulp(a, b, maxulp=1, dtype=None):
+    x, y = broadcast_arrays(a, b)
+    t = np.dtype(dtype) if dtype is not None else np.result_type(x, y)
+    if t.kind != "f" or t.itemsize not in (2, 4, 8):
+        raise ValueError("expected real binary floating point")
+    high = 1 << (t.itemsize * 8 - 1)
+
+    def signed(x):
+        bits = float_bits(x, t.itemsize)
+        return high - bits if bits >= high else bits
+
+    distances = [
+        0 if u != u and v != v else abs(signed(u) - signed(v))
+        for u, v in zip(_values(x), _values(y))
+    ]
+    if any(d > maxulp for d in distances):
+        raise AssertionError(f"arrays differ by up to {max(distances)} ULPs")
+    return np.array(distances, float).reshape(x.shape)
+
+
+def assert_array_almost_equal_nulp(x, y, nulp=1):
+    x, y = broadcast_arrays(x, y)
+    t = np.result_type(x, y)
+    if t.kind == "c":
+        return assert_allclose(x, y, rtol=np.finfo(t).eps * nulp)
+    assert_array_max_ulp(x, y, nulp, dtype=t if t.kind == "f" else float)

@@ -161,3 +161,135 @@ def isfileobj(f):
         return True
     except OSError:
         return False
+
+
+BUFFER_SIZE = 262144
+EXPECTED_KEYS = {"shape", "fortran_order", "descr"}
+_MAX_HEADER_SIZE = 10000
+
+
+def dtype_to_descr(dtype):
+    from .._io import _descr
+
+    return _descr(dtype)
+
+
+def descr_to_dtype(descr):
+    from .._io import _from_descr
+
+    return _from_descr(descr)
+
+
+def drop_metadata(dtype, /):
+    from .._dtype import dtype as descriptor
+
+    if dtype.fields:
+        return descriptor(
+            dict(
+                names=dtype.names,
+                formats=[drop_metadata(dtype[k]) for k in dtype.names],
+                offsets=[dtype.fields[k][1] for k in dtype.names],
+                itemsize=dtype.itemsize,
+            )
+        )
+    if dtype.subdtype:
+        return descriptor((drop_metadata(dtype.base), dtype.shape))
+    return descriptor(dtype.str)
+
+
+def _read_array_header(fp, version, max_header_size=_MAX_HEADER_SIZE):
+    import ast
+    from .._layout import normalize_shape
+
+    _check_version(version)
+    width = 2 if version == (1, 0) else 4
+    n = int.from_bytes(_read_bytes(fp, width), "little")
+    if n > max_header_size:
+        raise ValueError("NPY header exceeds max_header_size")
+    info = ast.literal_eval(_read_bytes(fp, n).decode(_header_size_info[version][1]))
+    if not isinstance(info, dict) or set(info) != EXPECTED_KEYS:
+        raise ValueError("invalid array header")
+    if not isinstance(info["shape"], tuple) or not isinstance(
+        info["fortran_order"], bool
+    ):
+        raise ValueError("invalid shape or layout")
+    return (
+        normalize_shape(info["shape"]),
+        info["fortran_order"],
+        descr_to_dtype(info["descr"]),
+    )
+
+
+def read_array(
+    fp, allow_pickle=False, pickle_kwargs=None, *, max_header_size=_MAX_HEADER_SIZE
+):
+    from .._io import _read
+
+    return _read(fp, allow_pickle, max_header_size, pickle_kwargs=pickle_kwargs)
+
+
+def write_array(fp, array, version=None, allow_pickle=True, pickle_kwargs=None):
+    from .._io import _write
+
+    _check_version(version)
+    _write(fp, array, allow_pickle, version, pickle_kwargs)
+
+
+def open_memmap(
+    filename,
+    mode="r+",
+    dtype=None,
+    shape=None,
+    fortran_order=False,
+    version=None,
+    *,
+    max_header_size=_MAX_HEADER_SIZE,
+):
+    from .._io import _read, memmap
+    from .._dtype import dtype as descriptor
+    from .._layout import normalize_shape
+
+    if hasattr(filename, "read"):
+        raise ValueError("expected a path")
+    if "w" not in mode:
+        with open(filename, "rb") as f:
+            return _read(f, False, max_header_size, mode, filename)
+    _check_version(version)
+    dt = descriptor(dtype)
+    if dt.hasobject:
+        raise ValueError("object arrays cannot be memory mapped")
+    shape = normalize_shape(shape)
+    with open(filename, "wb") as f:
+        _write_array_header(
+            f,
+            dict(
+                shape=shape, fortran_order=bool(fortran_order), descr=dtype_to_descr(dt)
+            ),
+            version,
+        )
+        start = f.tell()
+    return memmap(filename, dt, "r+", start, shape, "F" if fortran_order else "C")
+
+
+# numpy/lib/_format_impl.py
+def header_data_from_array_1_0(array):
+    """Get the dictionary of header metadata from a numpy.ndarray."""
+    d = {"shape": array.shape}
+    if array.flags.c_contiguous:
+        d["fortran_order"] = False
+    elif array.flags.f_contiguous:
+        d["fortran_order"] = True
+    else:
+        d["fortran_order"] = False
+    d["descr"] = dtype_to_descr(array.dtype)
+    return d
+
+
+def read_array_header_1_0(fp, max_header_size=_MAX_HEADER_SIZE):
+    """Read an array header from a filelike object using the 1.0 file format"""
+    return _read_array_header(fp, version=(1, 0), max_header_size=max_header_size)
+
+
+def read_array_header_2_0(fp, max_header_size=_MAX_HEADER_SIZE):
+    """Read an array header from a filelike object using the 2.0 file format"""
+    return _read_array_header(fp, version=(2, 0), max_header_size=max_header_size)

@@ -100,3 +100,83 @@ def ndpointer(dtype=None, ndim=None, shape=None, flags=None):
             return as_ctypes(obj)
 
     return ArrayPointer
+
+
+def load_library(libname, loader_path):
+    """Resolve an explicitly requested library relative to a file or directory."""
+    from pathlib import Path
+    from importlib.machinery import EXTENSION_SUFFIXES
+    import os
+
+    base = Path(os.fsdecode(loader_path)).resolve()
+    if not base.is_dir():
+        base = base.parent
+    name = os.fsdecode(libname)
+    for ext in ("", *EXTENSION_SUFFIXES, ".so", ".dylib", ".dll"):
+        target = base / (name + ext)
+        if target.is_file():
+            return ctypes.CDLL(str(target))
+    raise OSError(f"no file with expected extension for {name}")
+
+
+class _ArrayCTypes:
+    def __init__(self, a):
+        self._array = a
+        self.shape = self.shape_as(c_intp)
+        self.strides = self.strides_as(c_intp)
+
+    @property
+    def data(self):
+        a = self._array
+        if not a.size:
+            return 0
+        if a.dtype.hasobject:
+            raise TypeError("object arrays have no C pointer table")
+        buf = a._data.raw
+        if memoryview(buf).readonly:
+
+            class PyBuffer(ctypes.Structure):
+                _fields_ = [
+                    ("buf", ctypes.c_void_p),
+                    ("obj", ctypes.c_void_p),
+                    ("len", ctypes.c_ssize_t),
+                    ("itemsize", ctypes.c_ssize_t),
+                    ("readonly", ctypes.c_int),
+                    ("ndim", ctypes.c_int),
+                    ("format", ctypes.c_void_p),
+                    ("shape", ctypes.c_void_p),
+                    ("strides", ctypes.c_void_p),
+                    ("suboffsets", ctypes.c_void_p),
+                    ("internal", ctypes.c_void_p),
+                ]
+
+            info = PyBuffer()
+            ctypes.pythonapi.PyObject_GetBuffer(
+                ctypes.py_object(buf), ctypes.byref(info), 0
+            )
+            try:
+                start = info.buf
+            finally:
+                ctypes.pythonapi.PyBuffer_Release(ctypes.byref(info))
+        else:
+            start = ctypes.addressof(ctypes.c_char.from_buffer(buf))
+        return start + a._data.offset + a._offset * a._data.pitch
+
+    def data_as(self, obj):
+        p = ctypes.cast(self.data, obj)
+        p._array = self._array
+        return p
+
+    def shape_as(self, obj):
+        return (
+            (obj * self._array.ndim)(*self._array.shape) if self._array.ndim else None
+        )
+
+    def strides_as(self, obj):
+        return (
+            (obj * self._array.ndim)(*self._array.strides) if self._array.ndim else None
+        )
+
+    @property
+    def _as_parameter_(self):
+        return self.data_as(ctypes.c_void_p)

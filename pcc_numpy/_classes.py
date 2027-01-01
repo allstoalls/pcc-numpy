@@ -8,6 +8,7 @@ import sys
 from ._array import array, asarray, ndarray
 from ._dtype import dtype as descriptor
 from ._layout import c_strides
+from ._scalars import generic
 from ._join import concatenate
 from ._products import dot
 from .linalg import LinAlgError
@@ -159,7 +160,7 @@ def bmat(obj, ldict=None, gdict=None):
     )
 
 
-class record:
+class record(generic):
     """A writable scalar reference to a member of a structured array."""
 
     def __init__(self, owner, index):
@@ -169,6 +170,12 @@ class record:
     @property
     def dtype(self):
         return self._owner.dtype
+
+    def _array_view(self):
+        return self._owner._view((), (), self._index)
+
+    def pprint(self):
+        return str(dict(zip(self.dtype.names, self.item())))
 
     def __getitem__(self, name):
         if not isinstance(name, str):
@@ -249,6 +256,14 @@ class recarray(ndarray):
             ):
                 raise ValueError("strides exceed the supplied buffer")
             self._strides = steps
+
+    def field(self, attr, val=None):
+        if not isinstance(attr, str):
+            attr = self.dtype.names[attr]
+        if val is not None:
+            self[attr] = val
+            return
+        return self[attr]
 
     def _scalar(self, i):
         return record(self, i) if self.dtype.names else super()._scalar(i)

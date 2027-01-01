@@ -85,3 +85,14 @@ def asarray(obj, itemsize=None, unicode=None, order=None):
 __all__ = [
     k for k in _s.__all__ if k != "slice"
 ] + "join split rsplit splitlines compare_chararrays chararray array asarray".split()
+
+
+def _comparison(name):
+    def compare(x1, x2):
+        return getattr(_s, name)(_s.rstrip(x1), _s.rstrip(x2))
+
+    return compare
+
+
+for _name in "equal not_equal greater greater_equal less less_equal".split():
+    globals()[_name] = _comparison(_name)

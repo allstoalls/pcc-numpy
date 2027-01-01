@@ -1,0 +1,393 @@
+"""Differential checks for the NumPy 2.4.4 submodule inventory."""
+
+import io
+import unittest
+import warnings
+
+import numpy as ref
+import pcc_numpy as np
+from tools.numpy_inventory import public_rows
+
+
+class ModuleComparison(unittest.TestCase):
+    def same(self, a, b, tol=2.0e-10):
+        if isinstance(b, tuple):
+            self.assertEqual(len(a), len(b))
+            for x, y in zip(a, b):
+                self.same(x, y, tol)
+            return
+        a, b = np.asarray(a), ref.asarray(b)
+        self.assertEqual(a.shape, b.shape)
+        self.assertEqual(a.dtype.str, b.dtype.str)
+        if b.dtype.kind in "fc":
+            ref.testing.assert_allclose(a.tolist(), b.tolist(), rtol=tol, atol=tol)
+        else:
+            self.assertEqual(a.dtype.descr, b.dtype.descr)
+            self.assertEqual(a.tolist(), b.tolist())
+
+    def test_public_interfaces(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", PendingDeprecationWarning)
+            rows = list(public_rows())
+        self.assertFalse([(g, k, u, l) for g, k, u, l, _ in rows if u != l])
+        self.assertGreater(len(rows), 1900)
+        for name in (
+            "fft",
+            "linalg",
+            "ma",
+            "random",
+            "testing",
+            "rec",
+            "polynomial",
+            "strings",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    set(getattr(np, name).__all__), set(getattr(ref, name).__all__)
+                )
+
+    def test_fft(self):
+        for n in (1, 2, 5, 8, 15, 29, 37):
+            for norm in (None, "ortho", "forward"):
+                with self.subTest(n=n, norm=norm):
+                    x = [1.0, 2.0, -4.0, 0.25, 2.5]
+                    for fn in ("fft", "ifft", "rfft", "irfft", "hfft", "ihfft"):
+                        self.same(
+                            getattr(np.fft, fn)(x, n, norm=norm),
+                            getattr(ref.fft, fn)(x, n, norm=norm),
+                        )
+        for fn in (
+            "fft2",
+            "ifft2",
+            "fftn",
+            "ifftn",
+            "rfftn",
+            "irfftn",
+            "rfft2",
+            "irfft2",
+            "fftshift",
+            "ifftshift",
+        ):
+
+            def call(m):
+                a = m.arange(24, dtype="f4").reshape(2, 3, 4)[:, :, ::-1]
+                return getattr(m.fft, fn)(a, axes=(2, 1))
+
+            with self.subTest(fn=fn):
+                self.same(call(np), call(ref), 1e-5)
+
+    def test_factorizations(self):
+        for dt in ("f4", "f8", "c16"):
+            for shape in ((3, 4), (4, 3), (3, 3), (2, 3, 4)):
+                with self.subTest(dtype=dt, shape=shape):
+                    a = np.arange(int(ref.prod(shape)), dtype=dt).reshape(shape)
+                    a = (a % 7 if dt != "c16" else a + 1j * (a.real % 5)).astype(dt)
+                    b = ref.array(a.tolist(), dtype=dt)
+                    tol = 2.0e-5 if dt == "f4" else 2.0e-10
+                    for full in (True, False):
+                        u, s, vh = np.linalg.svd(a, full_matrices=full)
+                        k = s.shape[-1]
+                        self.same(s, ref.linalg.svdvals(b), tol)
+                        self.same(
+                            (u[..., :k] * s[..., None, :]) @ vh[..., :k, :], b, tol
+                        )
+                        self.same(
+                            u.conj().mT @ u,
+                            ref.broadcast_to(
+                                ref.eye(u.shape[-1], dtype=dt),
+                                shape[:-2] + (u.shape[-1],) * 2,
+                            ),
+                            tol,
+                        )
+                    q, r = np.linalg.qr(a)
+                    self.same(q @ r, b, tol)
+                    self.same(np.linalg.matrix_rank(a), ref.linalg.matrix_rank(b))
+                    self.same(
+                        np.linalg.pinv(a, rtol=1.0e-5),
+                        ref.linalg.pinv(b, rtol=1.0e-5),
+                        tol,
+                    )
+
+    def test_solve_and_norm(self):
+        def cases(m):
+            a = m.array([[[3.0, 1.0], [1.0, 4.0]], [[5.0, 2.0], [2.0, 7.0]]])
+            l = m.linalg
+            return {
+                "det": lambda: l.det(a),
+                "slogdet": lambda: l.slogdet(a),
+                "solve": lambda: l.solve(a, [1, 3]),
+                "inv": lambda: l.inv(a),
+                "power": lambda: l.matrix_power(a, -2),
+                "cholesky": lambda: l.cholesky(a, upper=True),
+                "eigvalsh": lambda: l.eigvalsh(a),
+                "cond": lambda: l.cond(a),
+                "cond_inf": lambda: l.cond(a, m.inf),
+                "norm": lambda: l.norm(a, axis=(0, 2), ord=1, keepdims=True),
+                "vector": lambda: l.vector_norm(a, axis=(2, 0), keepdims=True),
+                "matrix": lambda: l.matrix_norm(a, ord="nuc"),
+                "cross": lambda: l.cross(m.arange(3), m.arange(3, 6)),
+                "lstsq": lambda: l.lstsq(
+                    [[1.0, 2.0], [3.0, 7.0], [4.0, 6.0]], [1.0, 2.0, 4.0]
+                ),
+                "tensorinv": lambda: l.tensorinv(m.eye(4).reshape(2, 2, 2, 2)),
+                "tensorsolve": lambda: l.tensorsolve(
+                    m.eye(4).reshape(2, 2, 2, 2), a[0]
+                ),
+            }
+
+        left, right = cases(np), cases(ref)
+        for name, call in left.items():
+            with self.subTest(operation=name):
+                self.same(call(), right[name]())
+
+    def test_eigen_residuals(self):
+        for values in (
+            [[1.0, 2.0], [3.0, 4.0]],
+            [[0.0, -1.0], [1.0, 0.0]],
+            [[1 + 2j, 3], [0.0, -1j]],
+            [[1.0, 2j], [-2j, 3.0]],
+            [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [0.0, 7.0, 8.0]],
+        ):
+            with self.subTest(values=values):
+                a = np.asarray(values)
+                w, v = np.linalg.eig(a)
+                self.same(a @ v, v * w)
+                # The order of conjugate pairs is not prescribed.
+                remaining = list(ref.linalg.eigvals(values))
+                for root in w.tolist():
+                    nearest = min(remaining, key=lambda value: abs(value - root))
+                    self.assertAlmostEqual(abs(nearest - root), 0, places=10)
+                    remaining.remove(nearest)
+                if np.array_equal(a, a.conj().T):
+                    w, v = np.linalg.eigh(a)
+                    self.same(a @ v, v * w)
+                    self.same(w, ref.linalg.eigvalsh(values))
+
+    def test_polynomial_families(self):
+        for module, prefix, cls in (
+            ("polynomial", "poly", "Polynomial"),
+            ("legendre", "leg", "Legendre"),
+            ("chebyshev", "cheb", "Chebyshev"),
+            ("laguerre", "lag", "Laguerre"),
+            ("hermite", "herm", "Hermite"),
+            ("hermite_e", "herme", "HermiteE"),
+        ):
+
+            def cases(m):
+                sub = getattr(m.polynomial, module)
+                series = getattr(sub, cls)
+                x = m.array([0.1, 0.2, 0.4])
+                c = [2.0, 1.0, 3.0]
+                args = {
+                    "add": (c, c),
+                    "sub": (c, c),
+                    "mul": (c, c),
+                    "mulx": (c,),
+                    "pow": (c, 3),
+                    "div": (c, [1, 2]),
+                    "fromroots": ([1.0, 2.0, 4.0],),
+                    "companion": (c,),
+                    "line": (1, 2),
+                    "val": (x, c),
+                    "vander": (x, 3),
+                    "der": (c,),
+                    "int": (c,),
+                    "trim": (c + [0],),
+                    "fit": (x, [3.0, 4.0, 7.0], 1),
+                    "roots": ([-2.0, 1.0, 1.0],),
+                    "val2d": (x, x, m.arange(6).reshape(2, 3)),
+                    "grid2d": (x, x, m.arange(6).reshape(2, 3)),
+                    "val3d": (x, x, x, m.arange(8).reshape(2, 2, 2)),
+                    "grid3d": (x, x, x, m.arange(8).reshape(2, 2, 2)),
+                    "vander2d": (x, x, [2, 3]),
+                    "vander3d": (x, x, x, [1, 2, 1]),
+                }
+                if prefix != "poly":
+                    args.update(gauss=(5,), weight=(x,), **{"2poly": (c,)})
+                else:
+                    args.update(valfromroots=(x, [2.0, -1.0]))
+                if prefix == "cheb":
+                    args.update(
+                        pts1=(6,), pts2=(6,), interpolate=(lambda x: x**3 + 2, 4)
+                    )
+                calls = {
+                    key: lambda k=key: getattr(sub, prefix + k)(*args[k])
+                    for key in args
+                }
+                calls.update(
+                    value=lambda: series(c)(x),
+                    deriv=lambda: series(c).deriv().coef,
+                    convert=lambda: (
+                        series(c).convert(kind=m.polynomial.Polynomial).coef
+                    ),
+                    fit_class=lambda: series.fit(x, [1.0, 3.0, 5.0], 2)(x),
+                    roots_class=lambda: series.fromroots([1.0, 2.0]).coef,
+                )
+                if prefix != "poly":
+                    calls["from_poly"] = lambda: getattr(sub, "poly2" + prefix)(c)
+                return calls
+
+            left, right = cases(np), cases(ref)
+            for name, call in left.items():
+                with self.subTest(family=prefix, op=name):
+                    self.same(call(), right[name](), 2.0e-8)
+
+    def test_random_streams(self):
+        for name in ("PCG64", "PCG64DXSM", "MT19937", "Philox", "SFC64"):
+            for seed in (0, 42, 2**71):
+                with self.subTest(name=name, seed=seed):
+                    a, b = (getattr(m.random, name)(seed) for m in (np, ref))
+                    self.same(a.random_raw(33), b.random_raw(33))
+                    g, h = np.random.Generator(a), ref.random.Generator(b)
+                    self.same(g.random((3, 4)), h.random((3, 4)), 0)
+                    self.same(g.integers(-5, 20, size=9), h.integers(-5, 20, size=9))
+                    if name != "SFC64":
+                        self.same(a.jumped().random_raw(6), b.jumped().random_raw(6))
+        for seed in (1, 23, 2500):
+            a, b = (m.random.RandomState(seed) for m in (np, ref))
+            self.same(a.standard_normal(12), b.standard_normal(12))
+            self.same(a.bytes(9), b.bytes(9))
+
+    def test_seeded_distributions(self):
+        for method in ("standard_normal", "standard_exponential"):
+            for dtype in ("f", "d"):
+                with self.subTest(method=method, dtype=dtype):
+
+                    def call(m):
+                        return getattr(m.random.default_rng(42), method)(
+                            128, dtype=dtype
+                        )
+
+                    self.same(call(np), call(ref), 0)
+        for method, args in (
+            ("normal", (1.0, 2.0)),
+            ("gamma", (0.7,)),
+            ("beta", (2.0, 4.0)),
+            ("power", (2.0,)),
+            ("chisquare", (3.0,)),
+            ("weibull", (2.0,)),
+            ("geometric", (0.2,)),
+            ("poisson", (42.0,)),
+        ):
+            with self.subTest(method=method):
+
+                def call(m):
+                    return getattr(m.random.default_rng(42), method)(*args, size=128)
+
+                self.same(call(np), call(ref), 2e-13)
+
+    def test_masked_arrays(self):
+        def cases(m):
+            ma = m.ma
+            x = ma.array(
+                [[1.0, 3.0, 5.0], [4.0, 8.0, 6.0]], mask=[[0, 1, 0], [1, 1, 0]]
+            )
+            return {
+                "sum": lambda: x.sum(axis=0),
+                "mean": lambda: x.mean(axis=1),
+                "count": lambda: x.count(axis=1),
+                "var": lambda: x.var(axis=1),
+                "median": lambda: ma.median(x, axis=0),
+                "average": lambda: ma.average(x, axis=1, weights=[1, 2, 3]),
+                "sum_all": lambda: x.sum(),
+                "concat": lambda: ma.concatenate((x, x.T[:2, :].T[:, 0:2]), axis=1),
+                "where": lambda: ma.where(x > 2, x, -1),
+                "masked_invalid": lambda: ma.masked_invalid([1.0, m.nan, m.inf]),
+                "masked_inside": lambda: ma.masked_inside(x, 3, 6),
+                "sqrt": lambda: ma.sqrt([-1.0, 0.0, 1.0]),
+                "divide": lambda: ma.divide([2.0, -1.0], [0.0, 2.0]),
+                "dot": lambda: ma.dot(x, x.T),
+                "diff": lambda: ma.diff(x),
+                "sort": lambda: ma.sort(x),
+                "cumsum": lambda: ma.cumsum(x, axis=1),
+                "compress": lambda: ma.compress_cols(x),
+                "expand": lambda: ma.expand_dims(x, axis=1),
+                "diag": lambda: ma.diag(x),
+                "stack": lambda: ma.stack((x, -x)),
+                "masked_all": lambda: ma.masked_all_like(x),
+                "apply": lambda: ma.apply_along_axis(ma.sum, 1, x),
+                "filled": lambda: x.filled(-10),
+                "compressed": lambda: x.compressed(),
+                "cov": lambda: ma.cov(
+                    ma.array(
+                        [[1.0, 2.0, 3.0], [2.0, 3.0, 1.0]], mask=[[0, 1, 0], [0, 1, 0]]
+                    )
+                ),
+                "count_masked": lambda: ma.count_masked(x, axis=0),
+            }
+
+        left, right = cases(np), cases(ref)
+        for name, call in left.items():
+            with self.subTest(name=name), warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                a, b = call(), right[name]()
+                self.same(np.ma.getmaskarray(a), ref.ma.getmaskarray(b))
+                self.same(np.ma.filled(a, 0), ref.ma.filled(b, 0))
+
+    def test_records(self):
+        def cases(m):
+            from importlib import import_module
+
+            rf = import_module(m.__name__ + ".lib.recfunctions")
+            a = m.rec.fromarrays(([3, 2, 3], [4.0, 2.0, 7.0]), names="id,x")
+            b = m.rec.fromrecords([(1, 5.0), (3, 8.0)], names="id,y")
+            return {
+                "fromarrays": lambda: a,
+                "fromrecords": lambda: b,
+                "append": lambda: rf.append_fields(a, "q", [1, 2, 3], usemask=False),
+                "drop": lambda: rf.drop_fields(a, "id", usemask=False),
+                "merge": lambda: rf.merge_arrays(([1, 2], [3.0, 5.0])),
+                "rename": lambda: rf.rename_fields(a, {"id": "key"}),
+                "require": lambda: rf.require_fields(
+                    a, [("x", "f8"), ("missing", "i4")]
+                ),
+                "structured": lambda: rf.unstructured_to_structured(
+                    m.arange(6).reshape(3, 2), names=["x", "y"]
+                ),
+                "unstructured": lambda: rf.structured_to_unstructured(a),
+                "apply": lambda: rf.apply_along_fields(m.sum, a),
+                "duplicates": lambda: rf.find_duplicates(m.ma.array(a), key="id"),
+                "join": lambda: rf.join_by("id", a[:2], b, usemask=False),
+                "stack": lambda: rf.stack_arrays([a, b], usemask=False),
+            }
+
+        left, right = cases(np), cases(ref)
+        for name, call in left.items():
+            with self.subTest(name=name):
+                self.same(call(), right[name]())
+
+    def test_text_masks_and_npy(self):
+        for m, other in ((np, ref), (ref, np)):
+            with self.subTest(module=m.__name__):
+                stream = io.BytesIO()
+                a = m.asfortranarray(m.arange(15, dtype=">i2").reshape(3, 5))
+                m.lib.format.write_array(stream, a, version=(2, 0))
+                stream.seek(0)
+                b = other.lib.format.read_array(stream)
+                self.assertEqual(a.tolist(), b.tolist())
+                self.assertEqual(a.strides, b.strides)
+                text = io.StringIO("1,2,\n3,,4\n")
+                x = m.genfromtxt(text, delimiter=",", usemask=True)
+                self.assertEqual(x.tolist(), [[1.0, 2.0, None], [3.0, None, 4.0]])
+
+    def test_strings(self):
+        for name in (
+            "isalpha",
+            "isdecimal",
+            "isnumeric",
+            "isspace",
+            "islower",
+            "isupper",
+            "str_len",
+            "isdigit",
+            "isalnum",
+            "istitle",
+            "upper",
+            "lower",
+            "capitalize",
+        ):
+            with self.subTest(name=name):
+                args = ["ab", "123", " ", "Hello"]
+                self.same(
+                    getattr(np.strings, name)(args), getattr(ref.strings, name)(args)
+                )

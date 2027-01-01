@@ -5,7 +5,6 @@ Copyright (c) 2005-2025, NumPy Developers. All rights reserved.
 SPDX-License-Identifier: BSD-3-Clause. See licenses/NUMPY.txt.
 """
 
-import ast
 import mmap
 import operator
 import os
@@ -203,18 +202,17 @@ def _from_descr(desc):
     return descriptor(dict(names=names, formats=types, offsets=starts, itemsize=offset))
 
 
-def _write(f, a, allow_pickle):
+def _write(f, a, allow_pickle, version=None, pickle_kwargs=None):
     a = asarray(a)
-    fortran = a.flags.f_contiguous and not a.flags.c_contiguous
-    fmt._write_array_header(
-        f, dict(shape=a.shape, fortran_order=fortran, descr=_descr(a.dtype))
-    )
+    header = fmt.header_data_from_array_1_0(a)
+    fortran = header["fortran_order"]
+    fmt._write_array_header(f, header, version)
     if a.dtype.hasobject:
         if not allow_pickle:
             raise ValueError("object arrays require allow_pickle")
         import pickle
 
-        pickle.dump(a, f, protocol=4)
+        pickle.dump(a, f, protocol=4, **(pickle_kwargs or {}))
     else:
         f.write(a.tobytes("F" if fortran else "C"))
 
@@ -249,29 +247,14 @@ def savez_compressed(file, *args, allow_pickle=True, **kwds):
     _savez(file, args, kwds, True, allow_pickle)
 
 
-def _read(f, allow_pickle, max_header_size, mmap_mode=None, source=None):
+def _read(
+    f, allow_pickle, max_header_size, mmap_mode=None, source=None, pickle_kwargs=None
+):
     version = fmt.read_magic(f)
-    if version not in fmt._header_size_info:
-        raise ValueError("unsupported NPY version")
-    width = 2 if version == (1, 0) else 4
-    length = int.from_bytes(fmt._read_bytes(f, width), "little")
-    if length > max_header_size and not allow_pickle:
-        raise ValueError("NPY header exceeds max_header_size")
-    header = ast.literal_eval(
-        fmt._read_bytes(f, length).decode(fmt._header_size_info[version][1])
+    shape, fortran, dt = fmt._read_array_header(
+        f, version, 2**32 if allow_pickle else max_header_size
     )
-    if not isinstance(header, dict) or set(header) != {
-        "shape",
-        "descr",
-        "fortran_order",
-    }:
-        raise ValueError("invalid array header")
-    shape = header["shape"]
-    if not isinstance(shape, tuple) or not isinstance(header["fortran_order"], bool):
-        raise ValueError("invalid shape or layout")
-    shape = normalize_shape(shape)
-    dt = _from_descr(header["descr"])
-    order = "F" if header["fortran_order"] else "C"
+    order = "F" if fortran else "C"
     if dt.hasobject:
         if not allow_pickle or mmap_mode is not None:
             raise ValueError(
@@ -279,7 +262,7 @@ def _read(f, allow_pickle, max_header_size, mmap_mode=None, source=None):
             )
         import pickle
 
-        return pickle.load(f)
+        return pickle.load(f, **(pickle_kwargs or {}))
     if mmap_mode is not None:
         if mmap_mode == "w+":
             raise ValueError("cannot truncate an array while loading it")

@@ -49,7 +49,7 @@ results. Examples include the following.
 | [Time](../pcc_numpy/_calendar.py) and [record fields](../pcc_numpy/_classes.py) | Holidays, offsets, reversed business-day counts and field writeback | Time zones, extreme dates, nested fields and matrix subclasses have partial coverage. |
 | [Binary](../pcc_numpy/_io.py) and [text](../pcc_numpy/_text.py) files | Both directions for numeric NPY and NPZ files, byte order, memory maps, text columns and missing values | Object pickles are implementation-dependent. Loading pickles requires explicit opt-in and trusted input. Full masked-array semantics remain open. |
 | [Printing](../pcc_numpy/_printing.py) | Precision, layout, scoped settings and short round-trip decimals for 16-, 32- and 64-bit floats | Legacy modes, line wrapping and scalar formatting have partial coverage. |
-| [Random sampling](../pcc_numpy/random.py) | Seeded PCG64 uniform and integer draws and legacy MT19937 uniform draws | Other distributions can use different sampling algorithms. Exact sequences depend on the distribution and draw order. |
+| [Random sampling](../pcc_numpy/random.py) | Five bit generators, seeded standard normals and exponentials, uniform and integer draws | Other distributions can use different sampling algorithms. Exact sequences depend on the distribution and draw order. |
 
 ## Package boundaries
 
@@ -65,5 +65,5 @@ results. Examples include the following.
   directories document the current boundary. No NumPy C API headers or
   compatible slots are shipped.
 - The top-level count gives no performance or native compiler guarantee.
-  FFT transforms, general linear solvers and the NumPy extension ABI remain
-  separate work items. See the [migration guide](migration.md).
+  See the [submodule guide](submodules.md) for transform, solver and
+  random stream tests. The [migration guide](migration.md) tracks ABI work.

@@ -63,6 +63,15 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(len({(r["namespace"], r["name"]) for r in api}), len(api))
         top = {r["name"]: r for r in api if r["namespace"] == "numpy"}
         self.assertEqual(len(top), 497)
+        self.assertGreater(len(api) - len(top), 1380)
+        self.assertEqual(
+            [
+                (r["namespace"], r["name"])
+                for r in api
+                if r["local_kind"] != r["upstream_kind"]
+            ],
+            [],
+        )
         self.assertEqual(top["add"]["upstream_kind"], "ufunc")
         self.assertEqual(top["add"]["local_kind"], "ufunc")
         self.assertEqual(

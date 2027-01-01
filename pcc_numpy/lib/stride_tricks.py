@@ -1,0 +1,71 @@
+# Adapted from NumPy 2.4.4. See licenses/NUMPY.txt.
+# Copyright (c) 2005-2025, NumPy Developers. All rights reserved.
+# SPDX-License-Identifier: BSD-3-Clause
+import sys
+import operator
+from .._axes import normalize_axis_tuple
+from .._layout import normalize_shape
+from .._overlap import _bounds
+
+np = sys.modules[__package__.rpartition(".")[0]]
+__all__ = ["as_strided", "sliding_window_view"]
+
+
+def as_strided(x, shape=None, strides=None, subok=False, writeable=True):
+    """Make a checked strided view. The address range must stay within storage."""
+    a = np.array(x, copy=None, subok=subok)
+    shape = a.shape if shape is None else normalize_shape(shape)
+    strides = (
+        a.strides if strides is None else tuple(operator.index(s) for s in strides)
+    )
+    pitch = a._data.pitch
+    if len(shape) != len(strides):
+        raise ValueError("stride vector and shape must have equal rank")
+    if any(s % pitch for s in strides):
+        raise ValueError("strides must align to the element grid")
+    view = a._view(shape, tuple(s // pitch for s in strides), a._offset)
+    lo, hi = _bounds(view)
+    limit = len(a._data.raw) * (pitch if a.dtype.hasobject else 1)
+    if view.size and (lo < 0 or hi > limit):
+        raise ValueError("view would exceed the array buffer")
+    if not writeable:
+        view._data = view._data.toreadonly()
+    return view
+
+
+# numpy/lib/_stride_tricks_impl.py
+def sliding_window_view(x, window_shape, axis=None, *, subok=False, writeable=False):
+    """Create a sliding window view into the array with the given window shape."""
+    window_shape = tuple(window_shape) if np.iterable(window_shape) else (window_shape,)
+    x = np.array(x, copy=None, subok=subok)
+    window_shape_array = np.array(window_shape)
+    if np.any(window_shape_array < 0):
+        raise ValueError("`window_shape` cannot contain negative values")
+    if axis is None:
+        axis = tuple(range(x.ndim))
+        if len(window_shape) != len(axis):
+            raise ValueError(
+                f"Since axis is `None`, must provide window_shape for all dimensions of `x`; got {len(window_shape)} window_shape elements and `x.ndim` is {x.ndim}."
+            )
+    else:
+        axis = normalize_axis_tuple(axis, x.ndim, allow_duplicate=True)
+        if len(window_shape) != len(axis):
+            raise ValueError(
+                f"Must provide matching length window_shape and axis; got {len(window_shape)} window_shape elements and {len(axis)} axes elements."
+            )
+    out_strides = x.strides + tuple((x.strides[ax] for ax in axis))
+    x_shape_trimmed = list(x.shape)
+    for ax, dim in zip(axis, window_shape):
+        if x_shape_trimmed[ax] < dim:
+            raise ValueError("window shape cannot be larger than input array shape")
+        x_shape_trimmed[ax] -= dim - 1
+    out_shape = tuple(x_shape_trimmed) + window_shape
+    return as_strided(
+        x, strides=out_strides, shape=out_shape, subok=subok, writeable=writeable
+    )
+
+
+# NumPy 2.4.4 array-function protocol exports.
+from .._dispatch import install as _install_dispatch
+
+_install_dispatch(globals(), ["sliding_window_view"])

@@ -99,3 +99,12 @@ def arctanh(x):
     """Compute the inverse hyperbolic tangent of `x`."""
     x = _fix_real_abs_gt_1(x)
     return nx.arctanh(x)
+
+
+# NumPy 2.4.4 array-function protocol exports.
+from ._dispatch import install as _install_dispatch
+
+_install_dispatch(
+    globals(),
+    ["arccos", "arcsin", "arctanh", "log", "log10", "log2", "logn", "power", "sqrt"],
+)

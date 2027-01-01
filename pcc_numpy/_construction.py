@@ -32,6 +32,8 @@ class Flags:
 
     @property
     def aligned(self):
+        if getattr(self._a, "_aligned", True) is False:
+            return False
         alignment = self._a.dtype.alignment
         return not self._a._data.offset % alignment and all(
             not s % alignment for s in self._a.strides
@@ -40,6 +42,19 @@ class Flags:
     @property
     def writeable(self):
         return not self._a._data.readonly
+
+    @writeable.setter
+    def writeable(self, value):
+        self._a.setflags(write=value)
+
+    def __setitem__(self, key, value):
+        name = _flags.get(key.upper(), key.lower())
+        if name == "writeable":
+            self._a.setflags(write=value)
+        elif name == "aligned":
+            self._a.setflags(align=value)
+        else:
+            raise KeyError(key)
 
     contiguous = c_contiguous
     fortran = f_contiguous

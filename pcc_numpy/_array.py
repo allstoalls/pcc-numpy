@@ -1,5 +1,6 @@
 """Array ownership, indexing and constructors."""
 
+from ._array_methods import ArrayMethods
 from ._advanced import Selection, is_advanced
 from ._axes import normalize_axis_index, normalize_axis_tuple
 from ._dtype import can_cast, infer_scalar, promote_types
@@ -20,6 +21,11 @@ from .lib.mixins import NDArrayOperatorsMixin
 
 class flatiter:
     """Iterate in logical C order, including views with negative strides."""
+
+    __slots__ = ("base", "index", "_indices")
+
+    def copy(self):
+        return self.base.flatten()
 
     def __init__(self, array):
         self.base = array
@@ -61,8 +67,13 @@ class flatiter:
         return tuple(reversed(result))
 
 
-class ndarray(NDArrayOperatorsMixin):
+class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     """A typed buffer with a shape, an origin and a stride per axis."""
+
+    def __class_getitem__(cls, key):
+        from types import GenericAlias
+
+        return GenericAlias(cls, key)
 
     def __init__(self, shape, dtype=float):
         self._shape = normalize_shape(shape)
@@ -126,7 +137,19 @@ class ndarray(NDArrayOperatorsMixin):
     def _scalar(self, i):
         return self.dtype.scalar(self._data[i])
 
-    def view(self, dtype=None):
+    def view(self, dtype=None, type=None):
+        import builtins
+
+        if isinstance(dtype, builtins.type) and issubclass(dtype, ndarray):
+            type, dtype = dtype, None
+        if type is not None:
+            if not issubclass(type, ndarray):
+                raise TypeError("expected ndarray subclass")
+            result = object.__new__(type)
+            result.__dict__.update(self.view(dtype).__dict__)
+            if hasattr(result, "__array_finalize__"):
+                result.__array_finalize__(self)
+            return result
         if dtype is None:
             return self._view(self.shape, self._strides, self._offset)
         dt = _dtype(dtype)
@@ -155,6 +178,24 @@ class ndarray(NDArrayOperatorsMixin):
         return result
 
     def _field(self, dt, offset):
+        if dt.subdtype:
+            result = self._view(
+                self.shape + dt.shape,
+                tuple(s * self._data.pitch // dt.base.itemsize for s in self._strides)
+                + c_strides(dt.shape),
+                self._offset * self._data.pitch // dt.base.itemsize,
+            )
+            result._dtype = dt.base
+            from ._storage import Buffer
+
+            result._data = Buffer(
+                dt.base,
+                0,
+                self._data.raw,
+                self._data.offset + offset,
+                readonly=self._data.readonly,
+            )
+            return result
         result = self._view(self.shape, self._strides, self._offset)
         result._dtype = dt
         result._data = self._data.field(dt, offset)

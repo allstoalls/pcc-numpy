@@ -117,8 +117,57 @@ def _subarray_string(spec):
     return (prefix + base, shape)
 
 
+def _metadata_field(name):
+    def get(self):
+        return self.__dict__[name]
+
+    def set_field(self, value):
+        self.__dict__[name] = value
+
+    return property(get, set_field)
+
+
 class dtype:
     """Describe one array element, including byte order and optional fields."""
+
+    alignment = _metadata_field("alignment")
+    byteorder = _metadata_field("byteorder")
+    char = _metadata_field("char")
+    fields = _metadata_field("fields")
+    isalignedstruct = _metadata_field("isalignedstruct")
+    itemsize = _metadata_field("itemsize")
+    kind = _metadata_field("kind")
+    metadata = _metadata_field("metadata")
+    name = _metadata_field("name")
+    names = _metadata_field("names")
+    num = _metadata_field("num")
+    shape = _metadata_field("shape")
+    subdtype = _metadata_field("subdtype")
+
+    type = None
+
+    @property
+    def flags(self):
+        if self.fields is not None:
+            return 16 | sum({int(t.hasobject) * 63 for t, _ in self.fields.values()})
+        if self.kind == "U":
+            return 8
+        return 63 if self.kind == "O" else 0
+
+    @property
+    def isbuiltin(self):
+        return int(
+            self.isnative
+            and not self.fields
+            and not self.metadata
+            and self.kind not in "Mm"
+            and (self.kind not in "SUV" or self.itemsize == 0)
+        )
+
+    def __class_getitem__(cls, key):
+        from types import GenericAlias
+
+        return GenericAlias(cls, key)
 
     def __new__(cls, spec=None, align=False, copy=False, metadata=None):
         if cls is dtype:

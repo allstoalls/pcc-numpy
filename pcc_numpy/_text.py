@@ -252,8 +252,7 @@ def _read_text(
             mask = asarray(
                 [tuple(row) for row in mask.tolist()], [(n, bool) for n in names]
             )
-        x.mask = mask.reshape(x.shape)
-        x.data = x._view(x.shape, x._strides, x._offset)
+        x = np.ma.array(x, mask=mask.reshape(x.shape))
     if unpack and names:
         return [x[name] for name in names]
     return x.T if unpack else x

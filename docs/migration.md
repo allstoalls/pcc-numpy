@@ -26,7 +26,9 @@ All shipped implementations run as Python source.
 - [api.tsv](numpy-2.4.4/api.tsv) compares NumPy's top-level `__all__`,
   exported namespaces and selected submodules and classes. The exact scopes
   are in `public_rows`. For objects without `__all__` we use public names
-  from `dir`. Aliases count in each scope. A dash in the last column means
+  from `dir`. The explicit exceptions for `lib.format`, `matlib` and
+  `typing.mypy_plugin` are documented in the [submodule guide](submodules.md).
+  Aliases count in each scope. A dash in the last column means
   no Python function location was identified. Compare the two kind columns.
   For example, `add` is a ufunc in both packages. Test its loops separately.
 - [c-api.tsv](numpy-2.4.4/c-api.tsv) combines the named slots in
@@ -87,12 +89,16 @@ The remaining top-level exports include window functions, padding, histogram
 estimators and polynomial operations from NumPy's Python sources. The
 [reuse record](numpy-2.4.4/reuse.tsv) includes internal helpers and class
 definitions, so its counts differ from the public API counts. Random sampling
-uses Python implementations of the SeedSequence, PCG64 and MT19937 algorithms.
-See [the notices](../licenses/NUMPY-RANDOM.txt) for the seed and PCG algorithms.
+uses Python implementations of SeedSequence and five bit generators.
+The tool verifies the MT19937 jump coefficients and Ziggurat lookup tables
+against numerical data in the source archive. The
+[random notices](../licenses/NUMPY-RANDOM.txt) accompany both distributions.
 
-The frequency helpers calculate bins without calling an FFT implementation.
-The masked-array namespace currently contains exceptions and sequence helpers.
-The typing namespace has precision markers. Neither namespace is complete.
+The [submodule guide](submodules.md) covers FFTs, dense factorizations,
+masked arrays, structured fields, typing and the polynomial families. Module
+coverage and the Python source checklist use different units. An upstream
+file may contain private helpers or code already covered by a different
+local implementation.
 
 For another transfer, preserve its upstream notices and record it in
 `COPIES`, `RELOCATIONS` or `SELECTION`. Add a test using only Python, then

@@ -79,3 +79,41 @@ __all__ = (
     _methods
     + "equal not_equal less greater less_equal greater_equal multiply add mod str_len slice".split()
 )
+
+from . import _ops
+from ._ufunc import ufunc
+
+
+class _StringPredicate(ufunc):
+    def __init__(self, name):
+        super().__init__(name, 1)
+
+    @property
+    def types(self):
+        target = "l" if self.__name__ == "str_len" else "?"
+        return [c + "->" + target for c in "SUT"]
+
+    def __call__(self, x, out=None, *, where=True, **kwargs):
+        from ._selection import copyto
+
+        a = asarray(x)
+        if a.dtype.kind not in "SUT":
+            raise TypeError("expected string dtype")
+        name = self.__name__
+        result = asarray(
+            _string_op(len, a, dtype=int) if name == "str_len" else _method(name)(a)
+        )
+        if isinstance(out, tuple):
+            out = out[0]
+        if out is None and where is True:
+            return result[()]
+        if out is None:
+            out = ndarray(result.shape, result.dtype)
+        copyto(out, result, where=where)
+        return out
+
+
+for _name in "isalnum isalpha isdecimal isdigit islower isnumeric isspace istitle isupper str_len".split():
+    globals()[_name] = _StringPredicate(_name)
+for _name in "equal not_equal greater greater_equal less less_equal add".split():
+    globals()[_name] = getattr(_ops, _name)
