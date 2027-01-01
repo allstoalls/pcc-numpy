@@ -1,4 +1,4 @@
-import pickle
+import pcc_numpy._pickle as pickle
 from functools import reduce
 
 import pytest

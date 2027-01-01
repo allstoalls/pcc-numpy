@@ -279,10 +279,10 @@ lib/_npyio_impl.py:1120	loadtxt	adapted	pcc_numpy/_text.py:458
 lib/_npyio_impl.py:1402	savetxt	adapted	pcc_numpy/_text.py:561
 lib/_npyio_impl.py:1634	fromregex	adapted	pcc_numpy/_text.py:610
 lib/_npyio_impl.py:1737	genfromtxt	adapted	pcc_numpy/_text.py:505
-lib/_npyio_impl.py:312	load	adapted	pcc_numpy/_io.py:396
-lib/_npyio_impl.py:505	save	adapted	pcc_numpy/_io.py:296
-lib/_npyio_impl.py:581	savez	adapted	pcc_numpy/_io.py:318
-lib/_npyio_impl.py:682	savez_compressed	adapted	pcc_numpy/_io.py:322
+lib/_npyio_impl.py:312	load	adapted	pcc_numpy/_io.py:400
+lib/_npyio_impl.py:505	save	adapted	pcc_numpy/_io.py:300
+lib/_npyio_impl.py:581	savez	adapted	pcc_numpy/_io.py:322
+lib/_npyio_impl.py:682	savez_compressed	adapted	pcc_numpy/_io.py:326
 lib/_npyio_impl.py:793	_ensure_ndmin_ndarray_check_param	same-body	pcc_numpy/_text.py:282
 lib/_npyio_impl.py:803	_ensure_ndmin_ndarray	same-body	pcc_numpy/_text.py:289
 lib/_npyio_impl.py:830	_check_nonneg_int	same-body	pcc_numpy/_text.py:306

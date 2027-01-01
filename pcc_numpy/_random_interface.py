@@ -4,7 +4,7 @@ import ctypes as c
 import sys
 from collections import namedtuple
 
-InterfaceView = namedtuple(
+interface = InterfaceView = namedtuple(
     "interface", "state_address state next_uint64 next_uint32 next_double bit_generator"
 )
 U64 = c.CFUNCTYPE(c.c_uint64, c.c_void_p)

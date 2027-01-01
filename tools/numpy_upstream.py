@@ -47,6 +47,10 @@ GROUPS = {
         _core/umath_accuracy _core/umath_complex _core/indexing _core/hashtable
         _core/numerictypes lib/stride_tricks package/warnings
     """.split(),
+    "sampling": """
+        random/direct random/regression random/randomstate_regression
+        random/generator_mt19937_regressions random/smoke
+    """.split(),
     "scalars": """
         _core/nep50_promotions _core/protocols _core/scalar_ctors ma/regression
         package/_all__ lib/regression typing/runtime
@@ -65,6 +69,7 @@ def selected_tests():
 # Paths moved in the Python implementation. These are module substitutions,
 # never per-test rewrites.
 MODULES = {
+    "numpy.random._common": "pcc_numpy._random_interface",
     "numpy._core.tests._locales": "tests.upstream._core._locales",
     "numpy._core.tests._natype": "tests.upstream._core._natype",
     "numpy._core.tests.test_stringdtype": "tests.upstream._core.case_stringdtype",
@@ -119,19 +124,7 @@ def relocate(data):
             )
 
     for node in ast.walk(ast.parse(data)):
-        if (
-            isinstance(node, ast.Constant)
-            and isinstance(node.value, bytes)
-            and node.value.startswith(b"cnumpy\ndtype\n")
-        ):
-            # Protocol 0 starts with a GLOBAL instruction importing numpy.dtype.
-            # Change just its module, leaving the entire descriptor state intact.
-            start = starts[node.lineno - 1] + node.col_offset
-            stop = starts[node.end_lineno - 1] + node.end_col_offset
-            pos = data.find(rb"cnumpy\ndtype\n", start, stop)
-            if pos != -1:
-                edits.append((pos + 1, pos + 1, b"pcc_"))
-        elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+        if isinstance(node, ast.ImportFrom) and not node.level and node.module:
             start = starts[node.lineno - 1] + node.col_offset
             if not (node.module == "numpy" or node.module.startswith("numpy.")):
                 continue
@@ -178,6 +171,15 @@ def relocate(data):
             module_identity(node.args[0], node.args[1:2])
         elif isinstance(node, ast.Import):
             for alias in node.names:
+                if alias.name == "pickle":
+                    start = starts[alias.lineno - 1] + alias.col_offset
+                    replacement = (
+                        b"pcc_numpy._pickle"
+                        if alias.asname
+                        else b"pcc_numpy._pickle as pickle"
+                    )
+                    edits.append((start, start + len(alias.name), replacement))
+                    continue
                 if not (alias.name == "numpy" or alias.name.startswith("numpy.")):
                     continue
                 start = starts[alias.lineno - 1] + alias.col_offset

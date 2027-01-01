@@ -1,4 +1,4 @@
-import pickle
+import pcc_numpy._pickle as pickle
 from dataclasses import dataclass
 from functools import partial
 

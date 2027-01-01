@@ -53,10 +53,10 @@ class InventoryTests(unittest.TestCase):
         )
 
     def test_pickle_import_relocation(self):
-        source = rb'dt = b"cnumpy\ndtype\np0\n(S\'M8\'\nnumpy\n"'
+        source = rb'import pickle; dt = b"cnumpy\ndtype\np0\n(S\'M8\'\nnumpy\n"'
         self.assertEqual(
             inventory.numpy_upstream.relocate(source),
-            source.replace(b"cnumpy", b"cpcc_numpy"),
+            source.replace(b"import pickle", b"import pcc_numpy._pickle as pickle"),
         )
 
     def test_module_relocation(self):

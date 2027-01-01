@@ -4,7 +4,7 @@
 :contact: pierregm_at_uga_dot_edu
 
 """
-import pickle
+import pcc_numpy._pickle as pickle
 
 import pcc_numpy as np
 import pcc_numpy.ma as ma

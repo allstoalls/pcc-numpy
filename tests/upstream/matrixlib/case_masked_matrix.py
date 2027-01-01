@@ -1,4 +1,4 @@
-import pickle
+import pcc_numpy._pickle as pickle
 
 import pcc_numpy as np
 from pcc_numpy.ma.core import (

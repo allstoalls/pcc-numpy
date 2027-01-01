@@ -378,7 +378,7 @@ class TestSFloat:
 )
 def test_type_pickle():
     # can't actually unpickle, but we can pickle (if in namespace)
-    import pickle
+    import pcc_numpy._pickle as pickle
 
     np._ScaledFloatTestDType = SF
 

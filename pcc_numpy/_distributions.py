@@ -1,4 +1,8 @@
-"""Sampling algorithms shared by modern and legacy Python streams."""
+"""Sampling algorithms shared by modern and legacy Python streams.
+
+The distribution algorithms follow NumPy 2.4.4 random/src/distributions
+and random/src/legacy. See licenses/NUMPY-RANDOM.txt and licenses/NUMPY.txt.
+"""
 
 import operator
 import sys
@@ -9,8 +13,14 @@ np = sys.modules[__package__]
 
 
 def _sample(fn, size, dt, *params):
-    if size is None and all(np.ndim(x) == 0 for x in params):
-        return fn(*(x.item() if hasattr(x, "item") else x for x in params))
+    if all(np.ndim(x) == 0 for x in params):
+        scalars = tuple(x.item() if hasattr(x, "item") else x for x in params)
+        if size is None:
+            return fn(*scalars)
+        out = np.empty(size, dt)
+        for i in range(out.size):
+            out._storage[i] = out.dtype.convert(fn(*scalars))
+        return out
     args = [np.asarray(p) for p in params]
     shape = (
         np.broadcast_shapes(*(a.shape for a in args))
@@ -24,7 +34,28 @@ def _sample(fn, size, dt, *params):
     return out
 
 
+def _check_out(dtype, out, size):
+    dt = np.dtype(dtype)
+    if dt.char not in "fd":
+        raise TypeError("expected float32 or float64")
+    if out is None:
+        return size
+    if not isinstance(out, np.ndarray) or dt != out.dtype:
+        raise TypeError("out dtype mismatch")
+    if not (
+        (out.flags.c_contiguous or out.flags.f_contiguous)
+        and out.flags.aligned
+        and out.flags.writeable
+    ):
+        raise ValueError("output must be contiguous, writable and aligned")
+    if size is not None and normalize_shape(size) != out.shape:
+        raise ValueError("size must match out.shape")
+    return out.shape
+
+
 class Distributions:
+    _legacy_stream = False
+
     def bytes(self, length):
         n = operator.index(length)
         if n < 0:
@@ -65,9 +96,10 @@ class Distributions:
                 return d * v
 
     def standard_gamma(self, shape, size=None, dtype=float, out=None):
+        size = _check_out(dtype, out, size)
         result = _sample(
             self._gamma,
-            out.shape if out is not None and size is None else size,
+            size,
             dtype,
             shape,
         )
@@ -88,9 +120,23 @@ class Distributions:
         def draw(a, b):
             if a <= 0 or b <= 0:
                 raise ValueError("shape must be positive")
+            if max(a, b) <= 1:
+                if max(a, b) < 3e-103 and not self._legacy_stream:
+                    return float(self._unit() * (a + b) < a)
+                # Johnk's algorithm. If either power underflows, normalize
+                # their logarithms by the larger one before taking the ratio.
+                while True:
+                    u, v = self._unit(), self._unit()
+                    x, y = u ** (1 / a), v ** (1 / b)
+                    if x + y > 1 or not u and not v:
+                        continue
+                    if x and y or self._legacy_stream and x + y:
+                        return x / (x + y)
+                    delta = log(u) / a - log(v) / b
+                    if delta > 0:
+                        return exp(-log1p(exp(-delta)))
+                    return exp(delta - log1p(exp(delta)))
             x, y = self._gamma(a), self._gamma(b)
-            if x + y == 0:
-                return float(self._unit() < a / (a + b))
             return x / (x + y)
 
         return _sample(draw, size, float, a, b)
@@ -151,22 +197,88 @@ class Distributions:
         return _sample(draw, size, int, p)
 
     def binomial(self, n, p, size=None):
-        def draw(n, p):
-            if n < 0 or not 0 <= p <= 1:
+        def draw(trials, prob):
+            if trials < 0 or not 0 <= prob <= 1:
                 raise ValueError("invalid binomial parameters")
-            n = int(n)
-            if p > 0.5:
-                return n - draw(n, 1 - p)
-            if not p:
+            trials = int(trials)
+            if not self._legacy_stream and (not trials or not prob):
                 return 0
-            count = 0
-            while n > 0:
-                n -= self.geometric(p)
-                if n >= 0:
-                    count += 1
-            return count
+            r = min(prob, 1 - prob)
+            q = 1 - r
+            mean = trials * r
+            if mean <= 30:
+                # Invert the CDF using the ratio of neighboring probabilities.
+                # RandomState consumes a uniform even for zero-trial draws.
+                start = exp(trials * log(q))
+                upper = min(trials, int(mean + 10 * sqrt(1 + mean * q)))
+                while True:
+                    u = self._unit()
+                    mass = start
+                    for k in range(upper + 1):
+                        if u <= mass:
+                            return trials - k if prob > 0.5 else k
+                        u -= mass
+                        mass *= ((trials - k) * r) / ((k + 1) * q)
+            k = self._binomial_btpe(trials, r)
+            return trials - k if prob > 0.5 else k
 
         return _sample(draw, size, int, n, p)
+
+    def _binomial_btpe(self, n, p):
+        """Binomial triangle, parallelogram and exponential tail proposals."""
+        q = 1 - p
+        center = (n + 1) * p
+        m = int(center)
+        half = int(2.195 * sqrt(n * p * q) - 4.6 * q) + 0.5
+        mid = m + 0.5
+        left, right = mid - half, mid + half
+        height = 0.134 + 20.5 / (15.3 + m)
+        a = (center - left) / (center - left * p)
+        b = (right - center) / (right * q)
+        lrate = a * (1 + a / 2)
+        rrate = b * (1 + b / 2)
+        shoulder = half * (1 + 2 * height)
+        tail = shoulder + height / lrate
+        area = tail + height / rrate
+        while True:
+            u, v = area * self._unit(), self._unit()
+            if u <= half:
+                return int(mid + u - half * v)
+            if u <= shoulder:
+                x = left + (u - half) / height
+                v = v * height + 1 - abs(mid - x) / half
+                if v > 1:
+                    continue
+                k = int(x)
+            elif not v:
+                continue
+            elif u <= tail:
+                x = left + log(v) / lrate
+                if x < 0:
+                    continue
+                k = int(x)
+                v *= lrate * (u - shoulder)
+            else:
+                k = int(right - log(v) / rrate)
+                if k > n:
+                    continue
+                v *= rrate * (u - tail)
+            if abs(k - m) <= 20:
+                ratio = 1.0
+                for j in range(min(k, m) + 1, max(k, m) + 1):
+                    ratio *= (n - j + 1) * p / (j * q)
+                if v <= (ratio if k >= m else 1 / ratio):
+                    return k
+            else:
+                log_ratio = (
+                    _log_factorial(m)
+                    - _log_factorial(k)
+                    + _log_factorial(n - m)
+                    - _log_factorial(n - k)
+                    + (k - m) * log(p / q)
+                )
+                if v == 0 or log(v) <= log_ratio:
+                    return k
 
     def negative_binomial(self, n, p, size=None):
         return _sample(
@@ -213,15 +325,78 @@ class Distributions:
 
     def hypergeometric(self, ngood, nbad, nsample, size=None):
         def draw(g, b, n):
+            g, b, n = int(g), int(b), int(n)
             if min(g, b, n) < 0 or n > g + b:
                 raise ValueError("invalid population or draw count")
-            initial = g
-            for _ in range(int(n)):
-                if self._unit() * (g + b) < g:
-                    g -= 1
-                else:
-                    b -= 1
-            return initial - g
+            if not self._legacy_stream and max(g, b) >= 10**9:
+                raise ValueError("ngood and nbad must be less than 1000000000")
+            if not n or not g:
+                return 0
+            total = g + b
+            take = min(n, total - n)
+            if self._legacy_stream and n <= 10:
+                minority = min(g, b)
+                picked = 0
+                for i in range(n):
+                    if picked == minority:
+                        break
+                    picked += int(self._unit() + (minority - picked) / (total - i))
+                return n - picked if g > b else picked
+            if not self._legacy_stream and take < 10:
+                remain = g
+                for j in range(take):
+                    count = total - j
+                    if not remain:
+                        break
+                    if remain == count:
+                        remain -= take - j
+                        break
+                    mask = (1 << (count - 1).bit_length()) - 1
+                    while True:
+                        word = self.bit_generator._u32() & mask
+                        if word < count:
+                            break
+                    remain -= word < remain
+                return remain if n > take else g - remain
+            if not take or not b:
+                return min(n, g)
+            # Stadlober ratio-of-uniforms sampler. Reduce both symmetries,
+            # then express acceptance relative to the mode in log space.
+            small, large = sorted((g, b))
+            p = small / total
+            mu = take * p + 0.5
+            variance = (
+                (total - take)
+                * (n if self._legacy_stream else take)
+                * p
+                * (1 - p)
+                / (total - 1)
+            )
+            scale = sqrt(variance + 0.5)
+            width = 1.7155277699214135 * scale + 0.8989161620588988
+            bound = min(take + 1, small + 1, int(mu + 16 * scale))
+
+            def denominator(k):
+                return (
+                    _log_factorial(k)
+                    + _log_factorial(small - k)
+                    + _log_factorial(take - k)
+                    + _log_factorial(large - take + k)
+                )
+
+            peak = denominator((take + 1) * (small + 1) // (total + 2))
+            while True:
+                u, v = self._unit(), self._unit()
+                if not u:
+                    continue
+                x = mu + width * (v - 0.5) / u
+                if 0 <= x < bound:
+                    k = int(x)
+                    if 2 * log(u) <= peak - denominator(k):
+                        break
+            if g > b:
+                k = take - k
+            return g - k if take != n else k
 
         return _sample(draw, size, int, ngood, nbad, nsample)
 
@@ -229,11 +404,26 @@ class Distributions:
         def draw(a):
             if a <= 1:
                 raise ValueError("exponent must exceed one")
-            b = 2 ** (a - 1)
+            if a >= 1025:
+                return 1
+            exponent = a - 1
+            b = 2.0**exponent
+            # The inverse transform outside this interval cannot fit int64.
+            low = (2**63 - 1) ** (-exponent)
             while True:
-                x = int((1 - self._unit()) ** (-1 / (a - 1)))
-                t = (1 + 1 / x) ** (a - 1)
-                if self._unit() * x * (t - 1) / (b - 1) <= t / b:
+                u, v = self._unit(), self._unit()
+                # Avoid double rounding the reduced interval near 1 on
+                # platforms which fuse this multiply-add in the reference.
+                t = (
+                    1 - u * (1 - low)
+                    if sys.platform == "darwin" and low >= 0.5
+                    else u * low + (1 - u)
+                )
+                x = int(t ** (-1 / exponent))
+                if not 1 <= x < 2**63:
+                    continue
+                t = (1 + 1 / x) ** exponent
+                if v * x * (t - 1) / (b - 1) <= t / b:
                     return x
 
         return _sample(draw, size, int, a)
@@ -256,15 +446,14 @@ class Distributions:
         if method not in ("zig", "inv"):
             raise ValueError("invalid method")
         dt = np.dtype(dtype)
-        if dt.char not in "fd":
-            raise TypeError("expected float32 or float64")
+        size = _check_out(dt, out, size)
         result = _sample(
             lambda: (
                 -log1p(-self._unit())
                 if method == "inv"
                 else self._ziggurat(False, dt.char == "f")
             ),
-            out.shape if size is None and out is not None else size,
+            size,
             dtype,
         )
         if out is None:
@@ -380,10 +569,10 @@ class Distributions:
     def multinomial(self, n, pvals, size=None):
         p = np.asarray(pvals, float)
         n = np.asarray(n)
+        if not p.ndim or self._legacy_stream and p.ndim != 1:
+            raise TypeError("pvals must be a 1-d sequence")
         if (
-            not p.ndim
-            or not p.shape[-1]
-            or np.any(p < 0)
+            np.any(p < 0)
             or np.any(p > 1)
             or np.any(p[..., :-1].sum(axis=-1) > 1.0 + 1.0e-12)
         ):
@@ -398,6 +587,8 @@ class Distributions:
         p = np.broadcast_to(p, shape + (p.shape[-1],))
         n = np.broadcast_to(n, shape)
         result = np.empty(p.shape, int)
+        if not p.shape[-1]:
+            return result
         for idx in np.ndindex(shape):
             total = int(n[idx])
             remaining = 1.0

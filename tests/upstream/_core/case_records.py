@@ -1,5 +1,5 @@
 import collections.abc
-import pickle
+import pcc_numpy._pickle as pickle
 import textwrap
 from io import BytesIO
 from os import path

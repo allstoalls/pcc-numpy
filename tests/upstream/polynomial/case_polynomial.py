@@ -1,7 +1,7 @@
 """Tests for polynomial module.
 
 """
-import pickle
+import pcc_numpy._pickle as pickle
 from copy import deepcopy
 from fractions import Fraction
 from functools import reduce

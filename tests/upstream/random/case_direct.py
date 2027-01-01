@@ -16,7 +16,7 @@ from pcc_numpy.random import (
     SeedSequence,
     default_rng,
 )
-from pcc_numpy.random._common import interface
+from pcc_numpy._random_interface import interface
 from pcc_numpy.testing import (
     assert_allclose,
     assert_array_equal,
@@ -295,7 +295,7 @@ class Base:
         assert f'{id(rs):#x}'.upper().replace('X', 'x') not in str(rs)
 
     def test_pickle(self):
-        import pickle
+        import pcc_numpy._pickle as pickle
 
         bit_generator = self.bit_generator(*self.data1['seed'])
         state = bit_generator.state
@@ -314,7 +314,7 @@ class Base:
     def test_pickle_preserves_seed_sequence(self):
         # GH 26234
         # Add explicit test that bit generators preserve seed sequences
-        import pickle
+        import pcc_numpy._pickle as pickle
 
         bit_generator = self.bit_generator(*self.data1['seed'])
         ss = bit_generator.seed_seq
@@ -537,7 +537,7 @@ class TestSFC64(Base):
     def test_legacy_pickle(self):
         # Pickling format was changed in 2.0.x
         import gzip
-        import pickle
+        import pcc_numpy._pickle as pickle
 
         expected_state = np.array(
             [

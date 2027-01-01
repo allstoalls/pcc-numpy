@@ -3,7 +3,7 @@ import ctypes
 import gc
 import inspect
 import operator
-import pickle
+import pcc_numpy._pickle as pickle
 import sys
 import types
 from itertools import permutations

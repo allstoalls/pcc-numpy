@@ -1,4 +1,4 @@
-import pickle
+import pcc_numpy._pickle as pickle
 import subprocess
 import sys
 import textwrap

@@ -9,7 +9,7 @@ import copy
 import inspect
 import itertools
 import operator
-import pickle
+import pcc_numpy._pickle as pickle
 import sys
 import textwrap
 import warnings

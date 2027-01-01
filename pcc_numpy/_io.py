@@ -252,6 +252,10 @@ def _load_pickle(file, **kwargs):
 
     class ArrayUnpickler(pickle.Unpickler):
         def find_class(self, module, name):
+            if module == "numpy.random._pickle" and name == "__bit_generator_ctor":
+                from .random import _restore_bit_generator
+
+                return _restore_bit_generator
             if module == "numpy" and name == "ndarray":
                 return ndarray
             if module == "numpy" and name == "dtype":

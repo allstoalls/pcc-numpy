@@ -1,7 +1,7 @@
 import copy
 import itertools
 import os
-import pickle
+import pcc_numpy._pickle as pickle
 import string
 import sys
 import tempfile

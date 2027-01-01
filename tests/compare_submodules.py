@@ -293,6 +293,50 @@ class ModuleComparison(unittest.TestCase):
                 with self.subTest(family=prefix, op=name):
                     self.same(call(), right[name](), 2.0e-8)
 
+    def test_integer_words_and_distribution_streams(self):
+        def make(m, kind):
+            if kind == "legacy":
+                return m.random.RandomState(147)
+            if kind == "mt":
+                return m.random.Generator(m.random.MT19937(147))
+            return m.random.default_rng(147)
+
+        for kind in ("mt", "default", "legacy"):
+            for method, params in (
+                ("binomial", (0, 0.25)),
+                ("binomial", (8, 0.25)),
+                ("binomial", (321, 0.34)),
+                ("binomial", (1123, 0.73)),
+                ("multinomial", (58, [0.4, 0.3, 0.3])),
+                ("hypergeometric", (5, 7, 4)),
+                ("hypergeometric", (152, 231, 48)),
+                ("hypergeometric", (546, 1371, 1654)),
+                ("hypergeometric", (12, 55, 61)),
+                ("logseries", (0.8,)),
+                ("beta", (0.0025, 0.0025)),
+                ("beta", (0.3, 0.6)),
+                ("zipf", (2.1,)),
+            ):
+                with self.subTest(kind=kind, method=method, params=params):
+                    rng, reference = make(np, kind), make(ref, kind)
+                    a = getattr(rng, method)(*params, size=128)
+                    b = getattr(reference, method)(*params, size=128)
+                    if method == "beta":
+                        ref.testing.assert_allclose(a.tolist(), b, atol=0, rtol=2e-12)
+                    else:
+                        self.same(a, b)
+                    self.assertEqual(rng.random(), reference.random())
+        for code in ("?", "B", "b", "H", "h", "I", "i", "l", "L"):
+            with self.subTest(code=code):
+
+                def draws(m):
+                    upper = 2 if code == "?" else int(m.iinfo(code).max) + 1
+                    return m.random.default_rng(42).integers(
+                        0, [upper, upper // 2], size=(24, 2), dtype=code
+                    )
+
+                self.same(draws(np), draws(ref))
+
     def test_random_streams(self):
         for name in ("PCG64", "PCG64DXSM", "MT19937", "Philox", "SFC64"):
             for seed in (0, 42, 2**71):

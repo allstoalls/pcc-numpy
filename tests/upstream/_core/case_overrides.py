@@ -1,6 +1,6 @@
 import inspect
 import os
-import pickle
+import pcc_numpy._pickle as pickle
 import sys
 import tempfile
 from io import StringIO

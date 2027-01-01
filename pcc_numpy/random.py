@@ -5,13 +5,22 @@ random/bit_generator.pyx and random/src/pcg64. See licenses/NUMPY-RANDOM.txt.
 """
 
 import builtins
+from abc import ABC, abstractmethod
+import sys
+from types import ModuleType
 import operator
 import threading
-from ._distributions import Distributions, _sample as _broadcast_draw, _scale
+from ._distributions import (
+    Distributions,
+    _sample as _broadcast_draw,
+    _scale,
+    _check_out,
+)
 import os
 from ._array import asarray, arange, ndarray
 from ._layout import normalize_shape
 from ._dtype import dtype as descriptor
+from ._scalars import int64
 from ._elementary import log, sqrt
 
 
@@ -36,7 +45,29 @@ def _words(values):
     return result
 
 
-class SeedSequence:
+class ISeedSequence(ABC):
+    @abstractmethod
+    def generate_state(self, n_words, dtype="u4"):
+        """Produce a deterministic vector of words."""
+
+
+class ISpawnableSeedSequence(ISeedSequence):
+    @abstractmethod
+    def spawn(self, n_children):
+        """Spawn child streams."""
+
+
+class SeedlessSeedSequence(ISpawnableSeedSequence):
+    """Null seed provider for generators with no initial state."""
+
+    def generate_state(self, n_words, dtype="u4"):
+        raise NotImplementedError("seedless SeedSequences cannot generate state")
+
+    def spawn(self, n_children):
+        return [self] * operator.index(n_children)
+
+
+class SeedSequence(ISpawnableSeedSequence):
     __slots__ = ("entropy", "pool", "pool_size", "spawn_key", "n_children_spawned")
 
     def __init__(
@@ -126,7 +157,35 @@ class BitGenerator:
     __slots__ = ("lock", "seed_seq", "_interface", "__dict__")
 
     def spawn(self, n_children):
+        if not hasattr(self.seed_seq, "spawn"):
+            raise TypeError("The underlying SeedSequence does not implement spawning")
         return [type(self)(seed) for seed in self.seed_seq.spawn(n_children)]
+
+    def __getstate__(self):
+        return self.state, self.seed_seq
+
+    def __setstate__(self, state):
+        self.lock = threading.Lock()
+        if isinstance(state, dict):
+            # NumPy 1.x pickled the state without a seed sequence.
+            from ._io import _PickledArray
+
+            self.seed_seq = SeedlessSeedSequence()
+            for key, value in state.get("state", {}).items():
+                if isinstance(value, _PickledArray):
+                    state["state"][key] = value.value
+            self.state = state
+        else:
+            current, self.seed_seq = state
+            self.state = current
+
+    def _benchmark(self, cnt, method="uint64"):
+        if method not in ("uint64", "double"):
+            raise ValueError("expected uint64 or double")
+        draw = self._next_uint64 if method == "uint64" else self._double
+        with self.lock:
+            for _ in range(operator.index(cnt)):
+                draw()
 
     def _next_uint64(self):
         return self._raw()
@@ -173,7 +232,7 @@ class BitGenerator:
             raise NotImplementedError("instantiate a concrete bit generator")
         self.lock = threading.Lock()
         self._half = None
-        self.seed_seq = seed if isinstance(seed, SeedSequence) else SeedSequence(seed)
+        self.seed_seq = seed if isinstance(seed, ISeedSequence) else SeedSequence(seed)
 
     def random_raw(self, size=None, output=True):
         x = _sample(self._raw, size, "u8")
@@ -197,7 +256,8 @@ class PCG64(BitGenerator):
         self._inc = (((c << 64) | d) * 2 + 1) & _MASK128
         self._state = ((a << 64) + b + self._inc) & _MASK128
         self._half = None
-        PCG64._raw(self)
+        # Both variants seed with the original PCG multiplier.
+        self._state = (self._state * PCG64._multiplier + self._inc) & _MASK128
 
     @property
     def state(self):
@@ -250,18 +310,18 @@ class Generator(Distributions):
     def __init__(self, bit_generator):
         self.bit_generator = bit_generator
 
+    def __str__(self):
+        return f"Generator({type(self.bit_generator).__name__})"
+
+    def __repr__(self):
+        return f"{self} at 0x{id(self):X}"
+
     def _unit(self):
         return self.bit_generator._double()
 
     def random(self, size=None, dtype=float, out=None):
         dt = descriptor(dtype)
-        if dt.char not in ("d", "f"):
-            raise TypeError("expected float32 or float64")
-        if out is not None:
-            if dt != out.dtype:
-                raise TypeError("out dtype mismatch")
-            if size is None:
-                size = out.shape
+        size = _check_out(dt, out, size)
         draw = (
             self._unit
             if dt.char == "d"
@@ -273,36 +333,65 @@ class Generator(Distributions):
             return out
         return result
 
-    def integers(self, low, high=None, size=None, dtype=int, endpoint=False):
+    def integers(self, low, high=None, size=None, dtype=int64, endpoint=False):
         if high is None:
             low, high = 0, low
-        low = operator.index(low)
-        length = operator.index(high) - low + int(endpoint)
-        if length <= 0:
-            raise ValueError("low must be less than high")
         dt = descriptor(dtype)
         if dt.kind not in "iub":
             raise TypeError("expected integer dtype")
-        dt.convert(low)
-        dt.convert(low + length - 1)
-        bits = 32 if length <= 1 << 32 else 64
-        raw = self.bit_generator._u32 if bits == 32 else self.bit_generator._next_uint64
-        threshold = (1 << bits) % length
+        if not dt.isnative:
+            raise ValueError("non-native byteorder is not supported")
+        bits = 1 if dt.kind == "b" else 8 * dt.itemsize
+        minimum = -(1 << (bits - 1)) if dt.kind == "i" else 0
+        limit = minimum + (1 << bits)
+        buffer = available = 0
 
-        def draw():
+        def draw(lo, hi):
+            nonlocal buffer, available
+            lo, hi = int(lo), int(hi) + bool(endpoint)
+            if lo < minimum or hi > limit:
+                raise ValueError(f"bounds are out of range for {dt}")
+            length = hi - lo
+            if length <= 0:
+                raise ValueError("low must be less than high")
             if length == 1:
-                return low
+                return lo
+            width = min(bits, 32) if length <= 1 << 32 else 64
+            mask = (1 << width) - 1
+            threshold = (mask + 1) % length
             while True:
-                x = raw() * length
-                if x & ((1 << bits) - 1) >= threshold:
-                    return low + (x >> bits)
+                if width < 32:
+                    if not available:
+                        buffer = self.bit_generator._u32()
+                        available = 32
+                    word = buffer & mask
+                    buffer >>= width
+                    available -= width
+                elif width == 32:
+                    word = self.bit_generator._u32()
+                else:
+                    word = self.bit_generator._next_uint64()
+                # Lemire's bounded integer algorithm, with rejection of the
+                # short low-end interval to keep the result unbiased.
+                product = word * length
+                if product & mask >= threshold:
+                    return lo + (product >> width)
 
-        return _sample(draw, size, dt) if size is not None else dt.scalar(draw())
+        result = _broadcast_draw(draw, size, dt, low, high)
+        if isinstance(result, ndarray):
+            return result
+        return dtype(result) if dtype is int or dtype is bool else dt.scalar(result)
 
     def uniform(self, low=0.0, high=1.0, size=None):
-        if high < low:
-            raise ValueError("negative range")
-        return _sample(lambda: low + (high - low) * self._unit(), size, float)
+        def draw(lo, hi):
+            width = hi - lo
+            if not 0 <= width < float("inf"):
+                if width < 0:
+                    raise ValueError("negative range")
+                raise OverflowError("range exceeds valid bounds")
+            return lo + width * self._unit()
+
+        return _broadcast_draw(draw, size, float, low, high)
 
     def _ziggurat(self, normal, single=False):
         from ._sampling import draw
@@ -316,13 +405,7 @@ class Generator(Distributions):
 
     def standard_normal(self, size=None, dtype=float, out=None):
         dt = descriptor(dtype)
-        if dt.char not in "df":
-            raise TypeError("expected float32 or float64")
-        if out is not None:
-            if out.dtype != dt:
-                raise TypeError("mismatched output dtype")
-            if size is None:
-                size = out.shape
+        size = _check_out(dt, out, size)
         result = _sample(lambda: self._ziggurat(True, dt.char == "f"), size, dt)
         if out is None:
             return result
@@ -385,11 +468,19 @@ class Generator(Distributions):
         a = arange(a) if isinstance(a, int) else asarray(a)
         n = a.shape[axis]
         pool = list(range(n))
-        weights = None if p is None else asarray(p, float).tolist()
-        if weights is not None and (
-            len(weights) != n or min(weights) < 0 or abs(sum(weights) - 1) > 1e-8
-        ):
-            raise ValueError("invalid probability vector")
+        weights = None
+        if p is not None:
+            from ._dtype import finfo
+
+            probs = asarray(p)
+            tol = sqrt(
+                max(finfo(probs.dtype).eps if probs.dtype.kind == "f" else 0, 2.0**-52)
+            )
+            if probs.ndim != 1 or probs.size != n:
+                raise ValueError("invalid probability vector")
+            weights = asarray(probs, float).tolist()
+            if any(not w >= 0 for w in weights) or abs(sum(weights) - 1) > tol:
+                raise ValueError("invalid probability vector")
 
         def draw():
             if not pool:
@@ -415,6 +506,8 @@ class Generator(Distributions):
 
 
 def default_rng(seed=None):
+    if isinstance(seed, RandomState):
+        return Generator(seed.bit_generator)
     if isinstance(seed, Generator):
         return seed
     return Generator(seed if isinstance(seed, BitGenerator) else PCG64(seed))
@@ -424,7 +517,17 @@ class RandomState(Generator):
     """Legacy MT19937 stream for single words or sequences of 32-bit words."""
 
     def __init__(self, seed=None):
-        self.seed(seed)
+        if isinstance(seed, BitGenerator):
+            self.bit_generator = seed
+            self._gauss = None
+        else:
+            self.seed(seed)
+
+    @property
+    def _bit_generator(self):
+        return self.bit_generator
+
+    _legacy_stream = True
 
     def seed(self, seed=None):
         words = None
@@ -445,49 +548,43 @@ class RandomState(Generator):
         if not 0 <= seed <= _MASK32:
             raise ValueError("seed must be a 32-bit unsigned integer")
         self._gauss = None
-        self._mt = [seed]
+        engine = getattr(self, "bit_generator", None)
+        if not isinstance(engine, MT19937):
+            engine = object.__new__(MT19937)
+            BitGenerator.__init__(engine, words if words is not None else seed)
+            self.bit_generator = engine
+        else:
+            engine.seed_seq = SeedSequence(words if words is not None else seed)
+        engine._mt = [seed]
         for i in range(1, 624):
-            last = self._mt[-1]
-            self._mt.append((1812433253 * (last ^ (last >> 30)) + i) & _MASK32)
+            last = engine._mt[-1]
+            engine._mt.append((1812433253 * (last ^ (last >> 30)) + i) & _MASK32)
         if words is not None:
             # MT19937 init_by_array, with modulo 2**32 updates in each pass.
             i = 1
             for factor, count in ((1664525, max(len(words), 624)), (1566083941, 623)):
                 for k in range(count):
-                    prev = self._mt[i - 1]
+                    prev = engine._mt[i - 1]
                     j = k % len(words)
                     delta = words[j] + j if factor == 1664525 else -i
-                    self._mt[i] = (
-                        (self._mt[i] ^ ((prev ^ (prev >> 30)) * factor)) + delta
+                    engine._mt[i] = (
+                        (engine._mt[i] ^ ((prev ^ (prev >> 30)) * factor)) + delta
                     ) & _MASK32
                     i += 1
                     if i == 624:
-                        self._mt[0] = self._mt[-1]
+                        engine._mt[0] = engine._mt[-1]
                         i = 1
-            self._mt[0] = 1 << 31
-        self._pos = 624
-        self.bit_generator = self
+            engine._mt[0] = 1 << 31
+        engine._pos = 624
 
     def _u32(self):
-        if self._pos == 624:
-            for i in range(624):
-                x = (self._mt[i] & 0x80000000) | (self._mt[(i + 1) % 624] & 0x7FFFFFFF)
-                self._mt[i] = (
-                    self._mt[(i + 397) % 624] ^ (x >> 1) ^ (0x9908B0DF if x & 1 else 0)
-                )
-            self._pos = 0
-        v = self._mt[self._pos]
-        self._pos += 1
-        v ^= v >> 11
-        v ^= (v << 7) & 0x9D2C5680
-        v ^= (v << 15) & 0xEFC60000
-        return v ^ (v >> 18)
+        return self.bit_generator._u32()
 
     def _raw(self):
-        return (self._u32() << 32) | self._u32()
+        return self.bit_generator._next_uint64()
 
     def _unit(self):
-        return ((self._u32() >> 5) * (1 << 26) + (self._u32() >> 6)) * 2.0**-53
+        return self.bit_generator._double()
 
     def rand(self, *shape):
         return self.random(shape or None)
@@ -502,6 +599,15 @@ class RandomState(Generator):
         dt = descriptor(dtype)
         if dt.kind not in "iub":
             raise TypeError("expected integer dtype")
+        if not dt.isnative:
+            import warnings
+
+            warnings.warn(
+                "Providing a dtype with a non-native byteorder is not supported",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            dt = dt.newbyteorder("=")
         if high <= low:
             raise ValueError("low must be less than high")
         dt.convert(low)
@@ -523,36 +629,19 @@ class RandomState(Generator):
     _next_uint64 = _raw
 
     def get_state(self, legacy=True):
-        key = asarray(self._mt, "u4")
-        if legacy:
-            return (
-                "MT19937",
-                key,
-                self._pos,
-                int(self._gauss is not None),
-                self._gauss or 0.0,
-            )
-        return dict(
-            bit_generator="MT19937",
-            state=dict(key=key, pos=self._pos),
-            has_gauss=int(self._gauss is not None),
-            gauss=self._gauss or 0.0,
-        )
+        state = self.bit_generator.state
+        has = int(self._gauss is not None)
+        gauss = self._gauss if has else 0.0
+        if legacy and isinstance(self.bit_generator, MT19937):
+            return "MT19937", state["state"]["key"], state["state"]["pos"], has, gauss
+        return dict(state, has_gauss=has, gauss=gauss)
 
     def set_state(self, state):
+        self.bit_generator.state = state
         if isinstance(state, dict):
-            state = (
-                state["bit_generator"],
-                state["state"]["key"],
-                state["state"]["pos"],
-                state.get("has_gauss", 0),
-                state.get("gauss", 0.0),
-            )
-        if state[0] != "MT19937" or len(state[1]) != 624 or not 0 <= state[2] <= 624:
-            raise ValueError("invalid MT19937 state")
-        self._mt = asarray(state[1], "u4").tolist()
-        self._pos = operator.index(state[2])
-        self._gauss = state[4] if len(state) > 3 and state[3] else None
+            self._gauss = state.get("gauss", 0.0) if state.get("has_gauss") else None
+        else:
+            self._gauss = state[4] if len(state) > 3 and state[3] else None
 
     def random_integers(self, low, high=None, size=None):
         if high is None:
@@ -587,26 +676,9 @@ class RandomState(Generator):
         return _sample(draw, size, float)
 
 
-_legacy = RandomState()
-seed = _legacy.seed
-rand = _legacy.rand
-randn = _legacy.randn
-randint = _legacy.randint
-random = random_sample = sample = ranf = _legacy.random
-choice = _legacy.choice
-normal = _legacy.normal
-standard_normal = _legacy.standard_normal
-uniform = _legacy.uniform
-shuffle = _legacy.shuffle
-permutation = _legacy.permutation
-exponential = _legacy.exponential
-
-
 # Algorithms from NumPy 2.4.4 random/src. See licenses/NUMPY-RANDOM.txt.
 class PCG64DXSM(PCG64):
-    def __init__(self, seed=None):
-        super().__init__(seed)
-        self._multiplier = 0xDA942042E4DD58B5
+    _multiplier = 0xDA942042E4DD58B5
 
     def _raw(self):
         hi, lo = self._state >> 64, self._state & _MASK64
@@ -634,10 +706,28 @@ class MT19937(BitGenerator):
         self._mt[0] = 1 << 31
         self._pos = 623
 
-    _u32 = RandomState._u32
+    def _u32(self):
+        if self._pos == 624:
+            for i in range(624):
+                x = (self._mt[i] & 0x80000000) | (self._mt[(i + 1) % 624] & 0x7FFFFFFF)
+                self._mt[i] = (
+                    self._mt[(i + 397) % 624] ^ (x >> 1) ^ (0x9908B0DF if x & 1 else 0)
+                )
+            self._pos = 0
+        v = self._mt[self._pos]
+        self._pos += 1
+        v ^= v >> 11
+        v ^= (v << 7) & 0x9D2C5680
+        v ^= (v << 15) & 0xEFC60000
+        return v ^ (v >> 18)
+
+    def _next_uint64(self):
+        return (self._u32() << 32) | self._u32()
+
+    def _double(self):
+        return ((self._u32() >> 5) * (1 << 26) + (self._u32() >> 6)) * 2.0**-53
+
     _raw = _u32
-    _next_uint64 = RandomState._raw
-    _double = RandomState._unit
 
     @property
     def state(self):
@@ -648,7 +738,20 @@ class MT19937(BitGenerator):
 
     @state.setter
     def state(self, value):
-        RandomState.set_state(self, value)
+        if isinstance(value, dict):
+            if value["bit_generator"] != "MT19937":
+                raise ValueError("expected MT19937 state")
+            key, pos = value["state"]["key"], value["state"]["pos"]
+        elif (
+            isinstance(value, tuple) and len(value) in (3, 5) and value[0] == "MT19937"
+        ):
+            key, pos = value[1:3]
+        else:
+            raise TypeError("expected MT19937 state tuple or dictionary")
+        if len(key) != 624 or not 0 <= pos <= 624:
+            raise ValueError("invalid MT19937 state")
+        self._mt = asarray(key, "u4").tolist()
+        self._pos = operator.index(pos)
 
 
 class SFC64(BitGenerator):
@@ -756,6 +859,39 @@ class Philox(BitGenerator):
         self._pos = value["buffer_pos"]
 
 
+def _restore_bit_generator(name="MT19937"):
+    for engine in (MT19937, PCG64, PCG64DXSM, SFC64, Philox):
+        if name == engine.__name__:
+            return engine(0)
+    raise ValueError("unknown bit generator")
+
+
+def get_bit_generator():
+    return _legacy.bit_generator
+
+
+def set_bit_generator(bitgen):
+    if not isinstance(bitgen, BitGenerator):
+        raise TypeError("expected a bit generator")
+    _legacy.bit_generator = bitgen
+    _legacy._gauss = None
+
+
+_legacy = RandomState()
+seed = _legacy.seed
+rand = _legacy.rand
+randn = _legacy.randn
+randint = _legacy.randint
+random = random_sample = sample = ranf = _legacy.random
+choice = _legacy.choice
+normal = _legacy.normal
+standard_normal = _legacy.standard_normal
+uniform = _legacy.uniform
+shuffle = _legacy.shuffle
+permutation = _legacy.permutation
+exponential = _legacy.exponential
+
+
 __all__ = [
     "BitGenerator",
     "Generator",
@@ -853,3 +989,22 @@ vonmises = _legacy.vonmises
 wald = _legacy.wald
 weibull = _legacy.weibull
 zipf = _legacy.zipf
+
+
+bit_generator = ModuleType(__name__ + ".bit_generator")
+bit_generator.BitGenerator = BitGenerator
+bit_generator.SeedSequence = SeedSequence
+bit_generator.ISeedSequence = ISeedSequence
+bit_generator.ISpawnableSeedSequence = ISpawnableSeedSequence
+bit_generator.SeedlessSeedSequence = SeedlessSeedSequence
+sys.modules[bit_generator.__name__] = bit_generator
+
+# The legacy module and package functions share a single stream.
+mtrand = ModuleType(__name__ + ".mtrand")
+mtrand._rand = _legacy
+mtrand.RandomState = RandomState
+for _name in __all__:
+    _method = globals()[_name]
+    if getattr(_method, "__self__", None) is _legacy:
+        setattr(mtrand, _name, _method)
+sys.modules[mtrand.__name__] = mtrand

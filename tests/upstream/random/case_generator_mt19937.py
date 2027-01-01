@@ -2790,7 +2790,7 @@ def test_generator_ctor_old_style_pickle():
 def test_pickle_preserves_seed_sequence():
     # GH 26234
     # Add explicit test that bit generators preserve seed sequences
-    import pickle
+    import pcc_numpy._pickle as pickle
 
     rg = np.random.Generator(np.random.PCG64DXSM(20240411))
     ss = rg.bit_generator.seed_seq
@@ -2809,7 +2809,7 @@ def test_pickle_preserves_seed_sequence():
 def test_legacy_pickle(version):
     # Pickling format was changes in 1.22.x and in 2.0.x
     import gzip
-    import pickle
+    import pcc_numpy._pickle as pickle
 
     base_path = os.path.split(os.path.abspath(__file__))[0]
     pkl_file = os.path.join(

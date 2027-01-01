@@ -8,7 +8,7 @@ files. Parametrization changes the number of cases that pytest runs.
 ## What runs
 
 Each group runs whole files. The [group list](../tools/numpy_upstream.py)
-and the `group` column in the inventory identify the 91 files enabled in CI.
+and the `group` column in the inventory identify the 96 files enabled in CI.
 Run one group at a time in a fresh interpreter. The runner requires an
 environment without NumPy and disables automatic pytest plugin loading.
 Python 3.14 provides the Python-level buffer protocol used by the Unicode tests.
@@ -18,7 +18,7 @@ tests read historical NumPy object arrays from the verified archive. Object
 loading requires explicit pickle permission. Only enable it for trusted data.
 
 ```sh
-for group in transforms arrays numeric scalars storage strings precision
+for group in transforms arrays numeric scalars storage strings precision sampling
 do
     uv run --no-project --isolated --python 3.14 --with pytest==9.2.0 --with hypothesis==6.179.0 python tools/numpy_upstream.py "$group" || exit 1
 done
@@ -34,12 +34,15 @@ python -S -m unittest tests.test_reference_vectors tests.test_inventory
 | storage | 14 | DLPack, loadtxt, NPY and NPZ, memory maps, formatting, masked subclasses, casts, NaN statistics and index grids |
 | scalars | 15 | NEP 50 promotions, constructors, array protocols, typing, records, masks, shared memory and einsum |
 | precision | 7 | Unary half-precision loops, complex special values, indexing, identity tables, numeric types, strides and warnings |
+| sampling | 5 | Seeded distributions, output buffers, broadcast bounds, state restoration and legacy random streams |
 
 Each test retains its assertions, tolerance, parameters and pytest marks.
 The generator redirects imports and qualified package names in checks of
-`__module__` and in pytest warning filters. For embedded protocol 0 dtype
-pickles the leading GLOBAL import changes from `numpy.dtype` to
-`pcc_numpy.dtype`. The serialized state and all other literals stay unchanged.
+`__module__` and in pytest warning filters. Imports of `pickle` use
+[pcc_numpy._pickle](../pcc_numpy/_pickle.py), which resolves NumPy globals
+through the same unpickler as `load(..., allow_pickle=True)`. Serialization
+uses the standard library. Embedded pickle bytes and all other literals
+stay unchanged. Independent tests also use the standard library directly.
 The runner reports skips, expected failures and unexpected passes separately.
 The [independent vector checks](../tests/test_reference_vectors.py) read
 20 floating-point datasets. They compare IEEE encodings against the error
@@ -62,7 +65,7 @@ but the exported snapshot cannot reflect those updates.
 
 ## Scope of the mirror
 
-- `pending` marks the other 53 mirrored test modules. Their behavior remains
+- `pending` marks the other 48 mirrored test modules. Their behavior remains
   unverified. The `native_imports` column flags 25 of these files with
   explicit imports of native NumPy modules such as `_multiarray_tests`.
   This includes function-local imports. Dynamic imports and indirect

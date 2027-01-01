@@ -1,6 +1,6 @@
 import copy
 import gc
-import pickle
+import pcc_numpy._pickle as pickle
 import sys
 import tempfile
 import warnings

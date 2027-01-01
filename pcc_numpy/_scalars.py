@@ -213,7 +213,11 @@ class _Value:
     """Scalar types that are distinct from Python int, float and complex."""
 
     def __new__(cls, value=0):
-        if isinstance(value, (tuple, list)):
+        if (
+            isinstance(value, (tuple, list))
+            or getattr(value, "ndim", 0)
+            and hasattr(value, "_storage")
+        ):
             from ._array import array
 
             return array(value, dtype=cls)
@@ -592,7 +596,11 @@ class float64(floating, float):
         return f"np.float64({self!s})"
 
     def __new__(cls, value=0):
-        if isinstance(value, (tuple, list)):
+        if (
+            isinstance(value, (tuple, list))
+            or getattr(value, "ndim", 0)
+            and hasattr(value, "_storage")
+        ):
             from ._array import array
 
             return array(value, dtype=cls)
@@ -612,7 +620,11 @@ class complex128(complexfloating, complex):
 
     def __new__(cls, value=0, imag=_UNSET):
         value = _complex_parts(value, imag)
-        if isinstance(value, (tuple, list)):
+        if (
+            isinstance(value, (tuple, list))
+            or getattr(value, "ndim", 0)
+            and hasattr(value, "_storage")
+        ):
             from ._array import array
 
             return array(value, dtype=cls)

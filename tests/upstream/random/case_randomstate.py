@@ -1,5 +1,5 @@
 import hashlib
-import pickle
+import pcc_numpy._pickle as pickle
 import sys
 import warnings
 

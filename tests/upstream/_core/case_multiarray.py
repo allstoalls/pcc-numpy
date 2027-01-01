@@ -11,7 +11,7 @@ import mmap
 import operator
 import os
 import pathlib
-import pickle
+import pcc_numpy._pickle as pickle
 import re
 import subprocess
 import sys
@@ -181,7 +181,7 @@ class TestFlags:
 
     @pytest.mark.skipif(IS_PYPY, reason="PyPy always copies")
     def test_writeable_pickle(self):
-        import pickle
+        import pcc_numpy._pickle as pickle
         # Small arrays will be copied without setting base.
         # See condition for using PyArray_SetBaseObject in
         # array_setstate.

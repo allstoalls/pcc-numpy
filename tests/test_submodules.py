@@ -261,6 +261,49 @@ class Modules(unittest.TestCase):
         self.assertEqual(np.int16(12).tobytes(), np.array(12, dtype="i2").tobytes())
         self.assertEqual(np.complex128(2 - 3j).imag, -3.0)
 
+    def test_distribution_boundaries(self):
+        rng = np.random.default_rng(123)
+        result = rng.integers([0, 100, 20], [2, 101, 90], size=(4, 3), dtype="B")
+        self.assertTrue((result[:, 1] == 100).all())
+        self.assertTrue((result[:, 0] < 2).all())
+        self.assertRaises(ValueError, rng.integers, 0, [256, 257], dtype="B")
+        self.assertRaises(ValueError, rng.standard_gamma, 2, out=np.zeros(8)[::2])
+        self.assertEqual(rng.zipf(1025), 1)
+        self.assertEqual(rng.multinomial(3, [], size=(7, 2)).shape, (7, 2, 0))
+        legacy = np.random.RandomState(42)
+        modern = np.random.default_rng(legacy)
+        self.assertIs(legacy._bit_generator, modern.bit_generator)
+        expected = np.random.RandomState(42)
+        self.assertEqual(modern.random(), expected.random())
+        self.assertEqual(legacy.random(), expected.random())
+
+    def test_pickled_generator_continuation(self):
+        for engine in (
+            np.random.PCG64,
+            np.random.PCG64DXSM,
+            np.random.MT19937,
+            np.random.Philox,
+            np.random.SFC64,
+        ):
+            bg = engine(133)
+            bg.spawn(2)
+            rng = np.random.Generator(bg)
+            rng.integers(0, 128, 7)
+            restored = pickle.loads(pickle.dumps(bg))
+            self.assertIsNot(restored.lock, bg.lock)
+            self.assertEqual(restored.seed_seq.state, bg.seed_seq.state)
+            self.assertEqual(
+                restored.random_raw(24).tolist(), bg.random_raw(24).tolist()
+            )
+        import gzip
+
+        with gzip.open(
+            Path(__file__).parent / "upstream/random/data/sfc64_np126.pkl.gz"
+        ) as f:
+            saved = np.load(f, allow_pickle=True)
+        self.assertIsInstance(saved, np.random.SFC64)
+        self.assertEqual(saved.state["state"]["state"][-1], 13)
+
     def test_random_state(self):
         for name in ("PCG64", "PCG64DXSM", "SFC64", "Philox", "MT19937"):
             gen = getattr(np.random, name)(123)
