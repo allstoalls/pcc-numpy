@@ -39,7 +39,9 @@ def _layout(arrays, terms):
         steps = {}
         for label, length, stride in zip(term, a.shape, a._strides, strict=True):
             if label in local and local[label] != length:
-                raise ValueError("repeated subscript dimensions do not match")
+                raise ValueError(
+                    f"dimensions for collapsing index {label!r} do not match ({local[label]} != {length})"
+                )
             local[label] = length
             steps[label] = steps.get(label, 0) + stride
         for label, length in local.items():
@@ -135,10 +137,36 @@ def _contract(arrays, terms, output, dt, order="C", *, conjugate=False, einsum=F
     narrow = (dt.kind == "c" and dt.itemsize == 8) or (
         einsum and dt.kind == "f" and dt.itemsize == 4
     )
+    # NumPy limits the inner reduction to the current iterator buffer size.
+    # Keep this boundary for broadcast inputs too, where a single unbounded
+    # running sum would lose low bits even though no buffer needs copying.
+    chunk_size = 0
+    if einsum and dt.kind in "fc":
+        from ._configuration import getbufsize
+
+        chunk_size = getbufsize()
+
+    def merge(totals):
+        while len(totals) > 1:
+            totals = [
+                dt.convert(totals[k] + totals[k + 1], casting=True)
+                for k in range(0, len(totals), 2)
+            ]
+        return totals[0]
+
     for dest, origin in zip(offsets(shape, result._strides, 0), starts, strict=True):
+        partial = None
         totals = [0] * lanes
         positions_for_sum = _walk(layouts, summed, reduced, origin)
         for index, positions in enumerate(positions_for_sum):
+            if chunk_size and index and index % chunk_size == 0:
+                block = merge(totals)
+                partial = (
+                    block
+                    if partial is None
+                    else dt.convert(partial + block, casting=True)
+                )
+                totals = [0] * lanes
             for i, pos in enumerate(positions):
                 value = buffers[i][pos]
                 if convert[i]:
@@ -157,12 +185,10 @@ def _contract(arrays, terms, output, dt, order="C", *, conjugate=False, einsum=F
             else:
                 total = totals[lane] + product
             totals[lane] = dt.convert(total, casting=True) if narrow else total
-        while len(totals) > 1:
-            totals = [
-                dt.convert(totals[i] + totals[i + 1], casting=True)
-                for i in range(0, len(totals), 2)
-            ]
-        result._storage[dest] = dt.convert(totals[0], casting=True)
+        final = merge(totals)
+        result._storage[dest] = dt.convert(
+            final if partial is None else partial + final, casting=True
+        )
     return result
 
 

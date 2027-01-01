@@ -254,6 +254,13 @@ class NumericComparison(unittest.TestCase):
                         isinstance(expected, ref.ndarray),
                     )
 
+    def test_buffered_einsum(self):
+        def reduce(m):
+            x = m.broadcast_to(m.array(1.0 + 8196 * 2**-52), 100000)
+            return float(m.einsum("i->", x))
+
+        self.assertEqual(reduce(np), reduce(ref))
+
     def test_einsum_expressions(self):
         cases = [
             ("ii", (3, 3)),

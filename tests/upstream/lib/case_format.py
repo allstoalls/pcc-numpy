@@ -563,7 +563,7 @@ def test_python2_python3_interoperability():
 
 
 @pytest.mark.filterwarnings(
-    "ignore:.*align should be passed:numpy.exceptions.VisibleDeprecationWarning")
+    "ignore:.*align should be passed:pcc_numpy.exceptions.VisibleDeprecationWarning")
 def test_pickle_python2_python3():
     # Test that loading object arrays saved on Python 2 works both on
     # Python 2 and Python 3 and vice versa

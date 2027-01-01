@@ -38,6 +38,13 @@ class InventoryTests(unittest.TestCase):
             },
         )
 
+    def test_warning_filter_relocation_with_message(self):
+        source = b'@pytest.mark.filterwarnings("ignore:legacy:numpy.exceptions.VisibleDeprecationWarning")\ndef check(): pass'
+        self.assertEqual(
+            inventory.numpy_upstream.relocate(source),
+            source.replace(b":numpy.", b":pcc_numpy."),
+        )
+
     def test_module_relocation(self):
         source = b'import numpy as np\nassert f.__module__ == "numpy.ma.extras"\nassert s == "numpy.ma.extras"'
         expected = b'import pcc_numpy as np\nassert f.__module__ == "pcc_numpy.ma.extras"\nassert s == "numpy.ma.extras"'

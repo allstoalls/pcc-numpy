@@ -162,6 +162,19 @@ class Modules(unittest.TestCase):
         m.val[1] = np.ma.masked
         self.assertEqual(m.tolist(), [(None, 3.0), (2, None)])
 
+    def test_nested_npy_and_truncated_data(self):
+        dt = np.dtype([("points", (">i4", (3,)), (2,)), ("label", "S2")])
+        a = np.zeros(2, dtype=dt)
+        a["points"][:] = np.arange(12).reshape(2, 2, 3)
+        data = io.BytesIO()
+        np.save(data, a)
+        data.seek(0)
+        restored = np.load(data)
+        self.assertEqual(restored.dtype, dt)
+        self.assertEqual(restored.tobytes(), a.tobytes())
+        with self.assertRaisesRegex(ValueError, "could only read 1 elements"):
+            np.load(io.BytesIO(data.getvalue()[:-1]))
+
     def test_binary_formats(self):
         with TemporaryDirectory() as tmp:
             f = Path(tmp) / "array.npy"

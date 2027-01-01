@@ -8,12 +8,14 @@ files. Parametrization changes the number of cases that pytest runs.
 ## What runs
 
 Each group runs whole files. The [group list](../tools/numpy_upstream.py)
-and the `group` column in the inventory identify the 78 files enabled in CI.
+and the `group` column in the inventory identify the 80 files enabled in CI.
 Run one group at a time in a fresh interpreter. The runner requires an
 environment without NumPy and disables automatic pytest plugin loading.
 Python 3.14 provides the Python-level buffer protocol used by the Unicode tests.
 CI sets `NPY_AVAILABLE_MEM=2GiB` for NumPy’s memory guard. Four string cases
-that request about 4.3 GB each require a larger test environment.
+that request about 4.3 GB each require a larger test environment. The format
+tests read historical NumPy object arrays from the verified archive. Object
+loading requires explicit pickle permission. Only enable it for trusted data.
 
 ```sh
 for group in transforms arrays numeric scalars storage strings
@@ -29,8 +31,8 @@ python -S -m unittest tests.test_reference_vectors tests.test_inventory
 | arrays | 18 | Indexing, padding, bit packing, scalar methods, matrix views and error handling |
 | numeric | 14 | Limits, binary16 conversions and rounding, scalar inheritance, Unicode, set operations, histograms and matrix interactions |
 | strings | 3 | Fixed-width strings, chararray and variable-length UTF-8 storage |
-| storage | 12 | DLPack, memory maps, formatting, masked subclasses, casts, NaN statistics and index grids |
-| scalars | 12 | NEP 50 promotions, constructors, array protocols, typing, records and masked arrays |
+| storage | 13 | DLPack, NPY and NPZ, memory maps, formatting, masked subclasses, casts, NaN statistics and index grids |
+| scalars | 13 | NEP 50 promotions, constructors, array protocols, typing, records, masked arrays and einsum |
 
 Each test retains its assertions, tolerance, parameters and pytest marks.
 The generator redirects imports and qualified package names in checks of
@@ -44,7 +46,7 @@ Comparisons with an installed NumPy wheel run in a separate step.
 
 ## Scope of the mirror
 
-- `pending` marks the other 66 mirrored test modules. Their behavior remains
+- `pending` marks the other 64 mirrored test modules. Their behavior remains
   unverified. The `native_imports` column flags 31 of these files with
   explicit imports of native NumPy modules such as `_multiarray_tests`.
   This includes function-local imports. Dynamic imports and indirect

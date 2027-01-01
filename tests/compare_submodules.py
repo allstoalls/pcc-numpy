@@ -391,6 +391,31 @@ class ModuleComparison(unittest.TestCase):
             with self.subTest(name=name):
                 self.same(call(), right[name]())
 
+    def test_read_reference_object_containers(self):
+        a = ref.array([None, {"item": 12}, b"bytes", "文字"], dtype=object)
+        for archive in (False, True):
+            with self.subTest(archive=archive):
+                buf = io.BytesIO()
+                if archive:
+                    ref.savez_compressed(buf, items=a)
+                else:
+                    ref.save(buf, a)
+                buf.seek(0)
+                with self.assertRaises(ValueError):
+                    if archive:
+                        with np.load(buf) as z:
+                            z["items"]
+                    else:
+                        np.load(buf)
+                buf.seek(0)
+                if archive:
+                    with np.load(buf, allow_pickle=True) as z:
+                        restored = z["items"]
+                else:
+                    restored = np.load(buf, allow_pickle=True)
+                self.assertEqual(restored.tolist(), a.tolist())
+                self.assertEqual(restored.dtype, np.dtype(object))
+
     def test_text_masks_and_npy(self):
         for m, other in ((np, ref), (ref, np)):
             with self.subTest(module=m.__name__):

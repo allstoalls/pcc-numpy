@@ -168,16 +168,97 @@ EXPECTED_KEYS = {"shape", "fortran_order", "descr"}
 _MAX_HEADER_SIZE = 10000
 
 
-def dtype_to_descr(dtype):
-    from .._io import _descr
+from .._dtype import dtype as descriptor
+from .._scalars import void
 
-    return _descr(dtype)
+
+def dtype_to_descr(dtype):
+
+    # NOTE: that drop_metadata may not return the right dtype e.g. for user
+    #       dtypes.  In that case our code below would fail the same, though.
+    new_dtype = drop_metadata(dtype)
+    if new_dtype is not dtype:
+        warnings.warn(
+            "metadata on a dtype is not saved to an npy/npz. "
+            "Use another format (such as pickle) to store it.",
+            UserWarning,
+            stacklevel=2,
+        )
+    dtype = new_dtype
+
+    if dtype.names is not None:
+        # This is a record array. The .descr is fine.  XXX: parts of the
+        # record array with an empty name, like padding bytes, still get
+        # fiddled with. This needs to be fixed in the C implementation of
+        # dtype().
+        return dtype.descr
+    elif dtype.kind == "T":
+        # this must be a user-defined dtype since numpy does not yet expose any
+        # non-legacy dtypes in the public API
+        #
+        # non-legacy dtypes don't yet have __array_interface__
+        # support. Instead, as a hack, we use pickle to save the array, and lie
+        # that the dtype is object. When the array is loaded, the descriptor is
+        # unpickled with the array and the object dtype in the header is
+        # discarded.
+        #
+        # a future NEP should define a way to serialize user-defined
+        # descriptors and ideally work out the possible security implications
+        warnings.warn(
+            "Custom dtypes are saved as python objects using the "
+            "pickle protocol. Loading this file requires "
+            "allow_pickle=True to be set.",
+            UserWarning,
+            stacklevel=2,
+        )
+        return "|O"
+    else:
+        return dtype.str
 
 
 def descr_to_dtype(descr):
-    from .._io import _from_descr
 
-    return _from_descr(descr)
+    if isinstance(descr, str):
+        # No padding removal needed
+        return descriptor(descr)
+    elif isinstance(descr, tuple):
+        # subtype, will always have a shape descr[1]
+        dt = descr_to_dtype(descr[0])
+        return descriptor((dt, descr[1]))
+
+    titles = []
+    names = []
+    formats = []
+    offsets = []
+    offset = 0
+    for field in descr:
+        if len(field) == 2:
+            name, descr_str = field
+            dt = descr_to_dtype(descr_str)
+        else:
+            name, descr_str, shape = field
+            dt = descriptor((descr_to_dtype(descr_str), shape))
+
+        # Ignore padding bytes, which will be void bytes with '' as name
+        # Once support for blank names is removed, only "if name == ''" needed)
+        is_pad = name == "" and dt.type is void and dt.names is None
+        if not is_pad:
+            title, name = name if isinstance(name, tuple) else (None, name)
+            titles.append(title)
+            names.append(name)
+            formats.append(dt)
+            offsets.append(offset)
+        offset += dt.itemsize
+
+    return descriptor(
+        {
+            "names": names,
+            "formats": formats,
+            "titles": titles,
+            "offsets": offsets,
+            "itemsize": offset,
+        }
+    )
 
 
 def drop_metadata(dtype, /):
@@ -211,8 +292,10 @@ def _read_array_header(fp, version, max_header_size=_MAX_HEADER_SIZE):
     width = 2 if version == (1, 0) else 4
     n = int.from_bytes(_read_bytes(fp, width), "little")
     if n > max_header_size:
-        raise ValueError("NPY header exceeds max_header_size")
-    info = ast.literal_eval(_read_bytes(fp, n).decode(_header_size_info[version][1]))
+        raise ValueError("Header is too large for max_header_size")
+    info = ast.literal_eval(
+        _read_bytes(fp, n, "array header").decode(_header_size_info[version][1])
+    )
     if not isinstance(info, dict) or set(info) != EXPECTED_KEYS:
         raise ValueError("invalid array header")
     if not isinstance(info["shape"], tuple) or not isinstance(

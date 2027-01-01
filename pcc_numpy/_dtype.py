@@ -443,7 +443,13 @@ class dtype:
                 )
             if offset > end:
                 fields.append(("", f"|V{offset - end}"))
-            fmt = field.base.descr if field.base.fields is not None else field.base.str
+
+            def describe(dt):
+                if dt.subdtype:
+                    return describe(dt.base), dt.shape
+                return dt.descr if dt.fields is not None else dt.str
+
+            fmt = describe(field.base)
             fields.append((key, fmt, field.shape) if field.shape else (key, fmt))
             end = offset + field.itemsize
         if self.itemsize > end:
@@ -467,6 +473,8 @@ class dtype:
         return self.fields[key][0]
 
     def __repr__(self):
+        if self.names is not None:
+            return f"dtype({self.descr!r})"
         return f"dtype({str(self)!r})"
 
     def __str__(self):

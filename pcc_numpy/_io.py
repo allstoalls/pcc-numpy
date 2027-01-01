@@ -188,39 +188,91 @@ class memmap(ndarray):
             self._mmap.flush()
 
 
-def _descr(dt):
-    if dt.fields is None:
-        return dt.str
-    fields = []
-    end = 0
-    for name, (t, start) in dt.fields.items():
-        if start < end:
-            raise ValueError("overlapping or out-of-order fields cannot be saved")
-        if start > end:
-            fields.append(("", f"|V{start - end}"))
-        fields.append((name, _descr(t.base), t.shape) if t.shape else (name, _descr(t)))
-        end = start + t.itemsize
-    if end < dt.itemsize:
-        fields.append(("", f"|V{dt.itemsize - end}"))
-    return fields
+def _pickle_text(value):
+    return value.decode("ascii") if isinstance(value, bytes) else value
 
 
-def _from_descr(desc):
-    if not isinstance(desc, list):
-        return descriptor(desc)
-    names, types, starts = [], [], []
-    offset = 0
-    for field in desc:
-        name, base = field[:2]
-        t = _from_descr(base)
-        if len(field) > 2:
-            t = descriptor((t, field[2]))
-        if name or t.kind != "V":
-            names.append(name)
-            types.append(t)
-            starts.append(offset)
-        offset += t.itemsize
-    return descriptor(dict(names=names, formats=types, offsets=starts, itemsize=offset))
+class _PickledDType:
+    """Decode a descriptor stored in a legacy NumPy object pickle."""
+
+    def __init__(self, spec, align=False, copy=False):
+        self.value = descriptor(_pickle_text(spec), align=align)
+
+    def __setstate__(self, state):
+        version, byteorder, sub, names, fields, size, alignment, *rest = state
+        if names is not None:
+            self.value = descriptor(
+                dict(
+                    names=[_pickle_text(k) for k in names],
+                    formats=[fields[k][0].value for k in names],
+                    offsets=[fields[k][1] for k in names],
+                    itemsize=size,
+                )
+            )
+        elif sub is not None:
+            self.value = descriptor((sub[0].value, sub[1]))
+        elif self.value.kind in "SUV" and size >= 0:
+            self.value = descriptor(
+                self.value.kind + str(size // (4 if self.value.kind == "U" else 1))
+            )
+        order = _pickle_text(byteorder)
+        if order in ("<", ">"):
+            self.value = self.value.newbyteorder(order)
+
+
+class _PickledArray:
+    def __setstate__(self, state):
+        version, shape, dtype, fortran, data = state
+        shape = normalize_shape(shape)
+        dt = dtype.value
+        order = "F" if fortran else "C"
+        if isinstance(data, list):
+            if len(data) != size_of(shape):
+                raise ValueError("incorrect object count in array pickle")
+            a = ndarray(shape, dt, order=order)
+            for i, value in enumerate(data):
+                a._storage[i] = dt.convert(value)
+            self.value = a
+        else:
+            if dt.hasobject or len(data) != dt.itemsize * size_of(shape):
+                raise ValueError("invalid raw data in array pickle")
+            self.value = ndarray(shape, dt, buffer=bytearray(data), order=order)
+
+
+def _reconstruct(subtype, shape, dtype):
+    return _PickledArray()
+
+
+def _load_pickle(file, **kwargs):
+    """Only called after the caller explicitly opted into pickle loading."""
+    import pickle
+
+    class ArrayUnpickler(pickle.Unpickler):
+        def find_class(self, module, name):
+            if module == "numpy" and name == "ndarray":
+                return ndarray
+            if module == "numpy" and name == "dtype":
+                return _PickledDType
+            if (
+                module
+                in (
+                    "numpy.core.multiarray",
+                    "numpy._core.multiarray",
+                    "numpy.core._internal",
+                )
+                and name == "_reconstruct"
+            ):
+                return _reconstruct
+            if module == "numpy" or module.startswith("numpy."):
+                raise pickle.UnpicklingError(
+                    f"unsupported array pickle type {module}.{name}"
+                )
+            return super().find_class(module, name)
+
+    result = ArrayUnpickler(file, **kwargs).load()
+    if isinstance(result, (_PickledArray, _PickledDType)):
+        return result.value
+    return result
 
 
 def _write(f, a, allow_pickle, version=None, pickle_kwargs=None):
@@ -281,20 +333,28 @@ def _read(
             raise ValueError(
                 "object arrays require explicit pickle permission and cannot be memory mapped"
             )
-        import pickle
-
-        return pickle.load(f, **(pickle_kwargs or {}))
+        return _load_pickle(f, **(pickle_kwargs or {}))
     if mmap_mode is not None:
         if mmap_mode == "w+":
             raise ValueError("cannot truncate an array while loading it")
         return memmap(source, dt, mmap_mode, f.tell(), shape, order)
     length = size_of(shape) * dt.itemsize
-    raw = bytearray(fmt._read_bytes(f, length))
+    raw = bytearray()
+    while len(raw) < length:
+        block = f.read(min(1 << 20, length - len(raw)))
+        if not block:
+            raise ValueError(
+                f"Failed to read all data for array. Expected {shape} = {size_of(shape)} elements, could only read {len(raw) // dt.itemsize} elements. (file seems not fully written?)"
+            )
+        raw.extend(block)
     return _external(object.__new__(ndarray), raw, shape, dt, False, order)
 
 
 class NpzFile(Mapping):
-    def __init__(self, file, allow_pickle=False, *, max_header_size=10000):
+    def __init__(
+        self, file, allow_pickle=False, *, max_header_size=10000, pickle_kwargs=None
+    ):
+        self.pickle_kwargs = pickle_kwargs
         self.zip = zipfile.ZipFile(file, "r")
         self.files = [k[:-4] if k.endswith(".npy") else k for k in self.zip.namelist()]
         self.allow_pickle = allow_pickle
@@ -307,7 +367,12 @@ class NpzFile(Mapping):
         with self.zip.open(name) as f:
             if not name.endswith(".npy"):
                 return f.read()
-            return _read(f, self.allow_pickle, self.max_header_size)
+            return _read(
+                f,
+                self.allow_pickle,
+                self.max_header_size,
+                pickle_kwargs=self.pickle_kwargs,
+            )
 
     def __len__(self):
         return len(self.files)
@@ -340,12 +405,16 @@ def load(
         f.seek(start)
         if not magic:
             raise EOFError("no data left in file")
+        kwargs = dict(fix_imports=fix_imports, encoding=encoding)
         if magic.startswith(b"PK"):
-            return NpzFile(file, allow_pickle, max_header_size=max_header_size)
+            return NpzFile(
+                file,
+                allow_pickle,
+                max_header_size=max_header_size,
+                pickle_kwargs=kwargs,
+            )
         if magic == fmt.MAGIC_PREFIX:
-            return _read(f, allow_pickle, max_header_size, mmap_mode, file)
+            return _read(f, allow_pickle, max_header_size, mmap_mode, file, kwargs)
         if not allow_pickle:
             raise ValueError("unrecognized data, pickle loading disabled")
-        import pickle
-
-        return pickle.load(f, fix_imports=fix_imports, encoding=encoding)
+        return _load_pickle(f, **kwargs)

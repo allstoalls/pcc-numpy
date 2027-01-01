@@ -292,6 +292,16 @@ class Products(unittest.TestCase):
         with self.assertRaises(ValueError):
             np.trace(np.ones((3, 4)), axis1=1, axis2=-1)
 
+    def test_zero_stride_reduction(self):
+        value = 1.0 + 8196 * 2**-52
+        data = np.broadcast_to(np.array(value), 100000)
+        self.assertLess(abs(np.einsum("i->", data) / data.size - value), 1.5e-15)
+        nulls = np.ndarray(2, dtype=object, buffer=bytes(2 * np.dtype(object).itemsize))
+        self.assertIsNone(nulls[0])
+        self.assertFalse(nulls.flags.writeable)
+        with self.assertRaises(TypeError):
+            np.ndarray(1, dtype=object, buffer=b"x" * np.dtype(object).itemsize)
+
     def test_contraction_precision(self):
         # The direct float32 loop rounds before adding the next term.
         small = np.array([2**24, 1, -(2**24)], "f4")

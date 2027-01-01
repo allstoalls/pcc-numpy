@@ -136,15 +136,29 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         else:
             from ._storage import Buffer
 
-            if self.dtype.hasobject:
-                raise TypeError("cannot interpret raw memory as Python objects")
             raw = memoryview(
                 buffer.data if isinstance(buffer, ndarray) else buffer
             ).cast("B")
             length = len(raw)
             if offset < 0 or offset > length:
                 raise ValueError("invalid buffer offset")
-            self._storage = Buffer(self.dtype, 0, raw, offset, readonly=raw.readonly)
+            if self.dtype.hasobject:
+                # An immutable, all-zero pointer table contains only NULL
+                # slots. Never dereference bytes supplied by a caller.
+                if (
+                    self.dtype.kind != "O"
+                    or not raw.readonly
+                    or strides is not None
+                    or any(raw[offset : offset + self.nbytes])
+                ):
+                    raise TypeError("cannot interpret raw memory as Python objects")
+                if self.nbytes > length - offset:
+                    raise ValueError("object array exceeds the supplied buffer")
+                self._storage = Buffer(self.dtype, 0, [None] * self.size, readonly=True)
+            else:
+                self._storage = Buffer(
+                    self.dtype, 0, raw, offset, readonly=raw.readonly
+                )
         if (strides is not None or buffer is not None) and self.size:
             spans = [
                 (d - 1) * s * self.itemsize for d, s in zip(self.shape, self._strides)

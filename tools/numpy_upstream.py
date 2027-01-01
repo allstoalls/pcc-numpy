@@ -41,12 +41,12 @@ GROUPS = {
     "storage": """
         _core/print _core/longdouble _core/memmap _core/scalarprint _core/dlpack
         lib/_datasource matrixlib/defmatrix matrixlib/masked_matrix ma/subclassing
-        _core/casting_floatingpoint_errors lib/nanfunctions lib/index_tricks
+        _core/casting_floatingpoint_errors lib/nanfunctions lib/index_tricks lib/format
     """.split(),
     "scalars": """
         _core/nep50_promotions _core/protocols _core/scalar_ctors ma/regression
         package/_all__ lib/regression typing/runtime
-        _core/records lib/recfunctions ma/mrecords ma/old_ma ma/extras
+        _core/records lib/recfunctions ma/mrecords ma/old_ma ma/extras _core/einsum
     """.split(),
 }
 
@@ -118,7 +118,7 @@ def relocate(data):
                 if (
                     isinstance(arg, ast.Constant)
                     and isinstance(arg.value, str)
-                    and "::numpy.exceptions." in arg.value
+                    and ":numpy.exceptions." in arg.value
                 ):
                     start = starts[arg.lineno - 1] + arg.col_offset
                     stop = starts[arg.end_lineno - 1] + arg.end_col_offset
@@ -127,7 +127,7 @@ def relocate(data):
                             start,
                             stop,
                             data[start:stop].replace(
-                                b"::numpy.exceptions.", b"::pcc_numpy.exceptions."
+                                b":numpy.exceptions.", b":pcc_numpy.exceptions."
                             ),
                         )
                     )
