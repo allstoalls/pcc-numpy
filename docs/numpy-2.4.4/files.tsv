@@ -110,7 +110,7 @@ _core/numeric.pyi	type-contract	array	31713
 _core/numerictypes.py	selected	dtype	15967
 _core/numerictypes.pyi	type-contract	dtype	3503
 _core/numpy.pc.in	support	array	195
-_core/overrides.py	python-port	array	7480
+_core/overrides.py	selected	array	7480
 _core/overrides.pyi	type-contract	array	1730
 _core/printoptions.py	copied	array	1056
 _core/printoptions.pyi	type-contract	array	594

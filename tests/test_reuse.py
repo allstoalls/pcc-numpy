@@ -58,7 +58,8 @@ class PythonReuse(unittest.TestCase):
         self.assertEqual(asunicode(asbytes("café")), "café")
         self.assertEqual(_string_helpers.english_upper("aäz"), "AäZ")
         self.assertLess(_pep440.Version("2.4.4rc1"), _pep440.Version("2.4.4"))
-        self.assertTrue(_inspect.isfunction(np.ndim))
+        self.assertFalse(_inspect.isfunction(np.ndim))
+        self.assertTrue(_inspect.isfunction(np.ndim.__wrapped__))
         self.assertEqual(_internal._lcm(6, 8), 24)
         self.assertEqual(
             str(np.exceptions.AxisError(2, 1)),

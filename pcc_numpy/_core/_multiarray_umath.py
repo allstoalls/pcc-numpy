@@ -6,6 +6,7 @@ import operator
 import re
 
 from .._array import asarray, empty
+from .._dispatch import _ArrayFunctionDispatcher as _ArrayFunctionDispatcher
 from .._dtype import dtype as descriptor
 from .._layout import size_of
 

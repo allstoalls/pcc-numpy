@@ -84,6 +84,8 @@ _core/numeric.py:726	correlate	adapted	pcc_numpy/_functions.py:219
 _core/numeric.py:806	convolve	adapted	pcc_numpy/_functions.py:215
 _core/numeric.py:910	outer	adapted	pcc_numpy/_grid.py:42
 _core/numerictypes.py:294	issubclass_	same-body	pcc_numpy/_core/numerictypes.py:7
+_core/overrides.py:108	array_function_dispatch	adapted	pcc_numpy/_dispatch.py:125
+_core/overrides.py:86	verify_matching_signatures	same-body	pcc_numpy/_dispatch.py:98
 _core/printoptions.py	*	copied	pcc_numpy/_core/printoptions.py
 _core/records.py:196	record	adapted	pcc_numpy/_classes.py:243
 _core/records.py:280	recarray	adapted	pcc_numpy/_classes.py:343

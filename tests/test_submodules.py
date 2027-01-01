@@ -319,6 +319,25 @@ class Modules(unittest.TestCase):
         self.assertRaises(ValueError, g.zipf, 1.0)
         self.assertRaises(ValueError, g.geometric, 0.0)
 
+    def test_dispatch_subclass_priority(self):
+        calls = []
+
+        class Base:
+            def __array_function__(self, func, types, args, kwargs):
+                calls.append((type(self), types))
+                return NotImplemented
+
+        class Child(Base):
+            pass
+
+        with self.assertRaises(TypeError):
+            np.concatenate([Base(), Child(), Base()])
+        self.assertEqual(calls, [(Child, (Child, Base)), (Base, (Child, Base))])
+        calls.clear()
+        with self.assertRaises(TypeError):
+            np.array(1, unknown=True, like=Child())
+        self.assertEqual(calls, [])
+
     def test_override_protocol(self):
         class Foreign:
             def __array_function__(self, func, types, args, kw):

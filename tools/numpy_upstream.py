@@ -46,7 +46,7 @@ GROUPS = {
     "scalars": """
         _core/nep50_promotions _core/protocols _core/scalar_ctors ma/regression
         package/_all__ lib/regression typing/runtime
-        _core/records lib/recfunctions ma/mrecords ma/old_ma ma/extras _core/einsum
+        _core/records lib/recfunctions ma/mrecords ma/old_ma ma/extras _core/einsum _core/overrides _core/multiprocessing
     """.split(),
 }
 
@@ -94,6 +94,26 @@ def relocate(data):
     for line in data.splitlines(keepends=True):
         starts.append(starts[-1] + len(line))
     edits = []
+
+    def module_identity(target, values):
+        if not isinstance(target, ast.Attribute) or target.attr != "__module__":
+            return
+        for rhs in values:
+            if not isinstance(rhs, ast.Constant) or not isinstance(rhs.value, str):
+                continue
+            if rhs.value != "numpy" and not rhs.value.startswith("numpy."):
+                continue
+            start = starts[rhs.lineno - 1] + rhs.col_offset
+            stop = starts[rhs.end_lineno - 1] + rhs.end_col_offset
+            replacement = MODULES.get(rhs.value, "pcc_" + rhs.value)
+            edits.append(
+                (
+                    start,
+                    stop,
+                    data[start:stop].replace(rhs.value.encode(), replacement.encode()),
+                )
+            )
+
     for node in ast.walk(ast.parse(data)):
         if isinstance(node, ast.ImportFrom) and not node.level and node.module:
             start = starts[node.lineno - 1] + node.col_offset
@@ -131,30 +151,15 @@ def relocate(data):
                             ),
                         )
                     )
+        elif isinstance(node, ast.Compare):
+            module_identity(node.left, node.comparators)
         elif (
-            isinstance(node, ast.Compare)
-            and isinstance(node.left, ast.Attribute)
-            and node.left.attr == "__module__"
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "assert_equal"
+            and len(node.args) >= 2
         ):
-            # Keep module identity checks relative to the relocated package.
-            for rhs in node.comparators:
-                if (
-                    isinstance(rhs, ast.Constant)
-                    and isinstance(rhs.value, str)
-                    and (rhs.value == "numpy" or rhs.value.startswith("numpy."))
-                ):
-                    start = starts[rhs.lineno - 1] + rhs.col_offset
-                    stop = starts[rhs.end_lineno - 1] + rhs.end_col_offset
-                    replacement = MODULES.get(rhs.value, "pcc_" + rhs.value)
-                    edits.append(
-                        (
-                            start,
-                            stop,
-                            data[start:stop].replace(
-                                rhs.value.encode(), replacement.encode()
-                            ),
-                        )
-                    )
+            module_identity(node.args[0], node.args[1:2])
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 if not (alias.name == "numpy" or alias.name.startswith("numpy.")):

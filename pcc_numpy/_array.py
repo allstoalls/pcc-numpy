@@ -198,10 +198,26 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     def __array_function__(self, func, types, args, kwargs):
         from ._dispatch import ARRAY_FUNCTIONS
 
-        if func not in ARRAY_FUNCTIONS or not all(
-            issubclass(t, ndarray) for t in types
-        ):
+        if not isinstance(args, tuple):
+            raise TypeError("args must be a tuple")
+        if not isinstance(kwargs, dict):
+            raise TypeError("kwargs must be a dict")
+        if not all(issubclass(t, ndarray) for t in types):
             return NotImplemented
+        if func not in ARRAY_FUNCTIONS:
+            return func(*args, **kwargs)
+        if (
+            func.__name__ == "sum"
+            and args
+            and args[0] is self
+            and type(self).sum is not ndarray.sum
+        ):
+            options = dict(kwargs)
+            if len(args) < 2:
+                options.setdefault("axis", None)
+            if len(args) < 4:
+                options.setdefault("out", None)
+            return self.sum(*args[1:], **options)
         return func.__wrapped__(*args, **kwargs)
 
     def __bytes__(self):

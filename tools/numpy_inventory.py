@@ -87,6 +87,11 @@ RELOCATIONS["ma/testutils.py"] = {
 SELECTION = [
     ("_typing/_array_like", "_typing/__init__", "_SupportsArray _SupportsArrayFunc"),
     ("lib/_nanfunctions_impl", "_reductions", "_nan_mask _replace_nan"),
+    (
+        "_core/overrides",
+        "_dispatch",
+        "verify_matching_signatures array_function_dispatch",
+    ),
     ("_core/numeric", "_comparison", "allclose isclose array_equal"),
     (
         "_core/einsumfunc",

@@ -116,6 +116,17 @@ class ReuseComparison(unittest.TestCase):
             self.assertEqual(np.binary_repr(n, 8), ref.binary_repr(n, 8))
             self.assertEqual(np.base_repr(n, 17, 2), ref.base_repr(n, 17, 2))
 
+    def test_array_function_wrapper(self):
+        import inspect
+
+        for func, other in [(np.ndim, ref.ndim), (np.mean, ref.mean)]:
+            self.assertEqual(type(func).__name__, type(other).__name__)
+            self.assertEqual(inspect.isfunction(func), inspect.isfunction(other))
+            self.assertEqual(
+                inspect.isfunction(func.__wrapped__),
+                inspect.isfunction(other.__wrapped__),
+            )
+
     def test_python_helpers(self):
         for delimiter in (2, [1, 3, 2], None, ","):
             text = "ab, cd # ignore"

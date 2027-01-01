@@ -45,6 +45,13 @@ class InventoryTests(unittest.TestCase):
             source.replace(b":numpy.", b":pcc_numpy."),
         )
 
+    def test_module_assertion_relocation(self):
+        source = b"assert_equal(np.fft.fft.__module__, 'numpy.fft')"
+        self.assertEqual(
+            inventory.numpy_upstream.relocate(source),
+            source.replace(b"'numpy.fft'", b"'pcc_numpy.fft'"),
+        )
+
     def test_module_relocation(self):
         source = b'import numpy as np\nassert f.__module__ == "numpy.ma.extras"\nassert s == "numpy.ma.extras"'
         expected = b'import pcc_numpy as np\nassert f.__module__ == "pcc_numpy.ma.extras"\nassert s == "numpy.ma.extras"'
