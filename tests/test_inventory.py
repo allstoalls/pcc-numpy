@@ -80,6 +80,21 @@ class InventoryTests(unittest.TestCase):
         expected = b'import pcc_numpy as np\nassert f.__module__ == "pcc_numpy.ma.extras"\nassert s == "numpy.ma.extras"'
         self.assertEqual(inventory.numpy_upstream.relocate(source), expected)
 
+    def test_linear_algebra_partition_coverage(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from tools.numpy_upstream import LinalgPartition
+
+        names = ("TestCond", "TestSVD", "TestEig", "TestEig", "TestOther", None)
+        nodes = [SimpleNamespace(cls=type(n, (), {}) if n else None) for n in names]
+        seen = []
+        for part in ("condition", "solve", "eigen", "other"):
+            selected = list(nodes)
+            LinalgPartition(part).pytest_collection_modifyitems(Mock(), selected)
+            self.assertTrue(selected)
+            seen.extend(selected)
+        self.assertCountEqual(seen, nodes)
+
     def test_upstream_tests(self):
         import hashlib
         from collections import Counter

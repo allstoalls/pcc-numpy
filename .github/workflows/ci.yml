@@ -42,11 +42,16 @@ jobs:
 
   upstream:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: ${{ matrix.group == 'linalg' && 25 || 10 }}
     strategy:
       fail-fast: false
       matrix:
         group: [transforms, arrays, numeric, scalars, storage, strings, precision, sampling, casting, display, scalarmath, statistics, assertions, operations, descriptors]
+        include:
+          - {group: linalg, part: condition}
+          - {group: linalg, part: eigen}
+          - {group: linalg, part: solve}
+          - {group: linalg, part: other}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,4 +64,4 @@ jobs:
           NPY_AVAILABLE_MEM: 2GiB
         run: |
           python -m pip install pytest==9.2.0 hypothesis==6.179.0
-          python tools/numpy_upstream.py ${{ matrix.group }}
+          python tools/numpy_upstream.py ${{ matrix.group }} ${{ matrix.part }}

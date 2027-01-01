@@ -408,6 +408,20 @@ class Reductions(unittest.TestCase):
 
 
 class Products(unittest.TestCase):
+    def test_two_component_transform_and_mask(self):
+        points = np.arange(12.0, dtype="d").reshape(2, 6).T[::-1]
+        transform = np.array([[0, -1, 2], [1, 0, 1]])
+        actual = points @ transform
+        expected = np.array([[11.0 - j, j - 5.0, 21.0 - 3 * j] for j in range(6)])
+        self.assertEqual(actual.tolist(), expected.tolist())
+        self.assertEqual((~np.isclose(actual, expected)).sum(), 0)
+        expected[0, 0] = np.nan
+        self.assertEqual((~np.isclose(actual, expected)).sum(), 1)
+        raw = np.array([0, 255, 2, 1, 0], dtype="u1").view("?")
+        self.assertEqual(raw.sum(initial=10), 13)
+        self.assertEqual((~raw[1:]).tolist(), [False, False, False, True])
+        self.assertEqual(np.vecdot(points, points).shape, (6,))
+
     def test_diagonal_and_transpose_views(self):
         base = np.arange(9).reshape(3, 3)
         flip = base[:, ::-1]

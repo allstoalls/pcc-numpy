@@ -222,6 +222,25 @@ def reduce(f, array, axis, dtype, out, keepdims, initial, where):
         raise ValueError(
             f"output shape does not match reduction operation {f.__name__}"
         )
+    if (
+        f is ops.add
+        and a.dtype.kind == "b"
+        and dt.kind in "iu"
+        and where is True
+        and a._storage.typed is not None
+        and len(axes) == a.ndim
+        and (a.flags.c_contiguous or a.flags.f_contiguous)
+        and start is not _MISSING
+    ):
+        # The truth of a bool view depends on all eight bits of its byte.
+        raw = a._storage.raw[a._offset : a._offset + count]
+        value = start + builtins.sum(1 for v in raw if v)
+        result._storage[0] = dt.convert(value, casting=True)
+        if out is Ellipsis and (
+            type(array) is ndarray or not isinstance(array, ndarray)
+        ):
+            return result
+        return _finish_reduction(array, result, axis, dest)
     flags = set()
     pairwise = (
         f is ops.add

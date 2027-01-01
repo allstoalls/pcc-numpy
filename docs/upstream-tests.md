@@ -8,7 +8,7 @@ files. Parametrization changes the number of cases that pytest runs.
 ## What runs
 
 Each group runs whole files. The [group list](../tools/numpy_upstream.py)
-and the `group` column in the inventory identify the 112 files enabled in CI.
+and the `group` column in the inventory identify the 114 files enabled in CI.
 Run one group at a time in a fresh interpreter. The runner requires an
 environment without NumPy and disables automatic pytest plugin loading.
 For `display`, `scalarmath`, `statistics`, `operations` and `descriptors`, Hypothesis imports
@@ -23,7 +23,7 @@ tests read historical NumPy object arrays from the verified archive. Object
 loading requires explicit pickle permission. Only enable it for trusted data.
 
 ```sh
-for group in transforms arrays numeric scalars storage strings precision sampling casting display scalarmath statistics assertions operations descriptors
+for group in transforms arrays numeric scalars storage strings precision sampling casting display scalarmath statistics assertions operations descriptors linalg
 do
     uv run --no-project --isolated --python 3.14 --with pytest==9.2.0 --with hypothesis==6.179.0 python tools/numpy_upstream.py "$group" || exit 1
 done
@@ -41,12 +41,19 @@ python -S -m unittest tests.test_reference_vectors tests.test_inventory
 | precision | 7 | Unary half-precision loops, complex special values, indexing, identity tables, numeric types, strides and warnings |
 | sampling | 5 | Seeded distributions, output buffers, broadcast bounds, state restoration and legacy random streams |
 | descriptors | 2 | Structured fields, nested shapes, dtype classes, metadata, promotion, pickling, ctypes layouts and scaled float loops |
+| linalg | 2 | Solvers, matrix rank, factorizations, condition numbers, norms, batched and strided operands, and large matrix products |
 | operations | 2 | Type promotion and metadata, clipping, broadcasting, masked statistics, array construction, floating point exceptions and matrix factorizations |
 | assertions | 1 | Numerical comparisons, precision diagnostics, warning filters and cycle detection |
 | statistics | 1 | Quantiles, weighted averages, interpolation, array editing, filter windows, vectorize and gradients |
 | scalarmath | 1 | Scalar operators, comparison dispatch, overflow, signed zeros and integer and floating point division |
 | display | 1 | Scalar and array formatting, thread and task isolation, and Hypothesis string strategies |
 | casting | 8 | Lazy import, nested arrays, array construction, casting methods, exact-value checks, extended integers and argument conversion |
+
+Run `python tools/numpy_upstream.py linalg` to run both linear algebra files.
+CI distributes the same collection across four jobs by test class. The
+`condition`, `eigen` and `solve` jobs take the most expensive classes. All
+remaining classes and standalone functions run in `other`. Pytest reports
+tests assigned to the other three jobs as deselected in each job.
 
 Each test retains its assertions, tolerance, parameters and pytest marks.
 The generator redirects imports and qualified package names in checks of
@@ -82,13 +89,13 @@ but the exported snapshot cannot reflect those updates.
 
 ## Scope of the mirror
 
-- `pending` marks the other 32 mirrored test modules. These files have not
+- `pending` marks the other 30 mirrored test modules. These files have not
   passed as a group. The `native_imports` column flags 13 of these files with
   explicit imports of native NumPy modules such as `_multiarray_tests`.
   This includes function-local imports. Dynamic imports and indirect
   dependencies can impose additional requirements.
   Others include large allocations or numerical paths still to be qualified,
-  such as linear algebra, random distributions and file I/O.
+  such as masked arrays, random distributions and file I/O.
   One known failure in `_core/case_shape_base.py` is
   `TestConcatenate.test_operator_concat`. CPython falls back to arithmetic
   addition for these Python sequence objects. NumPy can reject sequence

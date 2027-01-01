@@ -30,6 +30,35 @@ def isclose(a, b, rtol=1.0e-5, atol=1.0e-8, equal_nan=False):
         for a in (a, b, atol, rtol)
     )
 
+    if (
+        type(x) is np.ndarray
+        and type(y) is np.ndarray
+        and x.ndim == 2
+        and x.shape == y.shape
+        and x.size
+        and x.flags.c_contiguous
+        and x.dtype.char == y.dtype.char == "d"
+        and x._storage.typed is not None
+        and y._storage.typed is not None
+        and type(equal_nan) is bool
+        and type(rtol) is type(atol) is float
+        and 0 <= rtol <= 1
+        and 0 <= atol <= 1
+        and np.geterr()["under"] == "ignore"
+    ):
+        # Identical double matrices need no floating-point temporaries.
+        # Compare numeric values, so signed zeros agree and NaNs still
+        # go through the full comparison below.
+        a_data, b_data = x._storage.typed, y._storage.typed
+        rows, cols = x.shape
+        dy, dx = y._strides
+        if dy and builtins.all(
+            a_data[x._offset + j :: cols][:rows]
+            == b_data[y._offset + j * dx :: dy][:rows]
+            for j in range(cols)
+        ):
+            return np.ones(x.shape, dtype=bool)
+
     # Make sure y is an inexact type to avoid bad behavior on abs(MIN_INT).
     # This will cause casting of x later. Also, make sure to allow subclasses
     # (e.g., for numpy.ma).

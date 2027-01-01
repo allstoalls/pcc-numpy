@@ -22,6 +22,7 @@ GROUPS = {
     "statistics": ["lib/function_base"],
     "operations": ["_core/numeric", "matrixlib/matrix_linalg"],
     "descriptors": ["_core/dtype", "_core/custom_dtypes"],
+    "linalg": ["linalg/linalg", "linalg/regression"],
     "assertions": ["testing/utils"],
     "transforms": """
         polynomial/chebyshev polynomial/classes polynomial/hermite
@@ -370,6 +371,33 @@ def inventory(files, write=False):
     return table.getvalue()
 
 
+# Each slow test iterates over many different batch shapes and strides.
+# Assign by class after collection so every parameter, standalone function
+# and newly added class belongs to exactly one part.
+_LINALG_CLASSES = {
+    "TestCond": "condition",
+    "TestEig": "eigen",
+    "TestEigvals": "eigen",
+    "TestInv": "solve",
+    "TestDet": "solve",
+    "TestSolve": "solve",
+    "TestSVD": "solve",
+}
+
+
+class LinalgPartition:
+    def __init__(self, part):
+        self.part = part
+
+    def pytest_collection_modifyitems(self, config, items):
+        selected, other = [], []
+        for item in items:
+            group = _LINALG_CLASSES.get(getattr(item.cls, "__name__", None), "other")
+            (selected if group == self.part else other).append(item)
+        config.hook.pytest_deselected(items=other)
+        items[:] = selected
+
+
 def main():
     import argparse
     import importlib.util
@@ -380,7 +408,12 @@ def main():
         description="Run complete groups of Python tests without NumPy"
     )
     parser.add_argument("group", choices=GROUPS)
+    parser.add_argument(
+        "part", nargs="?", choices=sorted(set(_LINALG_CLASSES.values()) | {"other"})
+    )
     args = parser.parse_args()
+    if args.part and args.group != "linalg":
+        parser.error("Only linalg runs in parts")
     sys.path.insert(0, str(ROOT))
     if importlib.util.find_spec("numpy") is not None:
         parser.error("Use an isolated Python environment without NumPy")
@@ -413,7 +446,8 @@ def main():
         sys.modules.update(aliases)
     try:
         status = pytest.main(
-            ["--import-mode=importlib", "--tb=short", "-q", "-ra", *files]
+            ["--import-mode=importlib", "--tb=short", "-q", "-ra", *files],
+            plugins=[LinalgPartition(args.part)] if args.part else [],
         )
     finally:
         for name, module in aliases.items():

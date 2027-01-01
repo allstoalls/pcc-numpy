@@ -244,7 +244,13 @@ def _complete(cols, m):
     for j in range(m):
         if len(cols) == m:
             break
-        col = [float(i == j) for i in range(m)]
+        # A coordinate axis outside the support of every existing column
+        # is already a unit vector in their orthogonal complement.
+        col = [0.0] * m
+        col[j] = 1.0
+        if all(u[j] == 0 for u in cols):
+            cols.append(col)
+            continue
         for _ in range(2):
             for u in cols:
                 dot = sum(x.conjugate() * y for x, y in zip(u, col))

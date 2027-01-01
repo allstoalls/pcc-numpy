@@ -79,6 +79,31 @@ def _matrix(name, a, b, dt):
     da = 0 if left_vec else a._strides[-2]
     db = 0 if right_vec else b._strides[-1]
     step = b._strides[-1 if right_vec else -2]
+    if (
+        name == "matmul"
+        and a.ndim == b.ndim == 2
+        and depth == 2
+        and rows
+        and cols
+        and a.dtype.char == dt.char == "d"
+        and a._storage.typed is not None
+        and result._storage.typed is not None
+        and b.dtype.kind in "biuf"
+    ):
+        # For a two-component linear transform, load the coefficients
+        # once per output column, including for transposed input views.
+        left = a._storage.typed
+        target = result._storage.typed
+        dx = a._strides[1]
+        for j in range(cols):
+            v = b._offset + j * db
+            x = dt.convert(b._storage[v], casting=True)
+            y = dt.convert(b._storage[v + step], casting=True)
+            u = a._offset
+            for k in range(j, rows * cols, cols):
+                target[k] = (0.0 + left[u] * x) + left[u + dx] * y
+                u += da
+        return result
     k = 0
     for p, q in zip(
         offsets(batch, sa, a._offset), offsets(batch, sb, b._offset), strict=True
@@ -541,6 +566,20 @@ class ufunc:
             steps = elementwise_strides(shape, layouts)
             for t in temps:
                 t._strides = steps
+        if (
+            name == "invert"
+            and dt.kind == "b"
+            and arrays[0].dtype.kind == "b"
+            and where is True
+            and arrays[0]._storage.typed is not None
+            and arrays[0].flags.c_contiguous
+            and temps[0].flags.c_contiguous
+            and shape == arrays[0].shape
+        ):
+            a = arrays[0]
+            raw = a._storage.raw[a._offset : a._offset + a.size]
+            temps[0]._storage.raw[:] = bytes(not v for v in raw)
+            return wrap(temps[0], outputs[0], 0)
         results = temps
         if dt.kind == "\0":
             # The product carries the product of the scales. Addition and

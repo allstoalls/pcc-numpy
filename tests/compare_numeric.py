@@ -428,6 +428,25 @@ class NumericComparison(unittest.TestCase):
                         isinstance(left, np.ndarray), isinstance(right, ref.ndarray)
                     )
 
+    def test_strided_transforms_and_masks(self):
+        def evaluate(xp):
+            a = xp.arange(30.0, dtype="d").reshape(2, 15).T[12:1:-2]
+            b = xp.array([[2, 3], [-4, 5], [7, 8]])[::-1].T
+            c = a @ b
+            d = xp.array(c.T, order="C").T
+            same = xp.isclose(c, d)
+            d[1, 0] = xp.nan
+            diff = ~xp.isclose(c, d)
+            return (
+                c.tolist(),
+                same.tolist(),
+                same.strides,
+                diff.tolist(),
+                int(diff.sum()),
+            )
+
+        self.assertEqual(evaluate(np), evaluate(ref))
+
     def test_product_shapes_and_strides(self):
         def results(xp):
             a = xp.arange(24, dtype="i2").reshape(2, 3, 4)[:, ::-1, :]
