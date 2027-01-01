@@ -805,6 +805,20 @@ class bytes_(bytes, character):
 
 
 class void(bytes, flexible):
+    def __len__(self):
+        return len(self.dtype.names or ())
+
+    def __bool__(self):
+        if self.dtype.names is None:
+            return any(bytes(self))
+        for name in self.dtype.names:
+            item = self[name]
+            if self.dtype[name].subdtype:
+                item = item.any()
+            if item:
+                return True
+        return False
+
     def __str__(self):
         if self.dtype.fields is not None:
             from ._printing import _void_scalar_to_string
@@ -832,6 +846,26 @@ class void(bytes, flexible):
         if isinstance(value, memoryview):
             return array([bytes([x]) for x in value.cast("B")], dtype or "V1")
         if dtype is None:
+            if isinstance(value, (tuple, list)):
+                from ._array import _flatten
+
+                items = []
+                _flatten(value, items, False)
+                width = None
+                for v in items:
+                    if not isinstance(v, bytes):
+                        raise TypeError(
+                            f"A bytes-like object is required, not '{type(v).__name__}'"
+                        )
+                    length = len(bytes(v))
+                    if width is not None and width != length:
+                        raise TypeError(
+                            "Invalid type promotion with void datatypes of different lengths"
+                        )
+                    width = length
+                return array(value, dtype=f"V{8 if width is None else width}")
+            if isinstance(value, ndarray) and value.dtype.fields is not None:
+                return value if value.ndim else value[()]
             if isinstance(value, ndarray) and value.ndim:
                 return value.view("V" + str(value.itemsize))
             if isinstance(value, ndarray):
@@ -938,6 +972,8 @@ class void(bytes, flexible):
         return super().__eq__(other)
 
     def __ne__(self, other):
+        if hasattr(other, "_storage"):
+            return NotImplemented
         return not self == other
 
     __hash__ = bytes.__hash__

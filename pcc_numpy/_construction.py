@@ -85,6 +85,14 @@ class Flags:
         else:
             raise KeyError(key)
 
+    @property
+    def fnc(self):
+        return self.f_contiguous and not self.c_contiguous
+
+    @property
+    def forc(self):
+        return self.f_contiguous or self.c_contiguous
+
     contiguous = c_contiguous
     fortran = f_contiguous
 
@@ -93,6 +101,8 @@ class Flags:
         if name not in (
             "c_contiguous",
             "f_contiguous",
+            "fnc",
+            "forc",
             "owndata",
             "aligned",
             "writeable",
@@ -121,7 +131,17 @@ def arranged(a, order="K", dtype=None):
             result._strides = compact_strides(a.shape, a._strides)
         elif order == "F" or order == "A" and isfortran(a):
             result._strides = c_strides(a.shape[::-1])[::-1]
-    result[...] = a
+    if (
+        result.dtype.kind == "b"
+        and a.dtype.kind in "iuf"
+        and a._storage.typed is not None
+        and a._strides == result._strides
+        and a.flags.forc
+    ):
+        values = a._storage.typed[a._offset : a._offset + a.size]
+        result._storage.raw[:] = bytes(bool(v) for v in values)
+    else:
+        result[...] = a
     return result
 
 

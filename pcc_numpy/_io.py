@@ -5,6 +5,7 @@ Copyright (c) 2005-2025, NumPy Developers. All rights reserved.
 SPDX-License-Identifier: BSD-3-Clause. See licenses/NUMPY.txt.
 """
 
+import io
 import mmap
 import operator
 import os
@@ -169,7 +170,17 @@ class memmap(ndarray):
         self.offset = offset
         _external(self, raw, shape + dt.shape, dt.base, mode == "r", order, self._mmap)
 
-    def _view(self, shape, strides, offset):
+    def __array_finalize__(self, source):
+        # Only views of the mapped storage retain the file handle.
+        if isinstance(source, memmap) and self._storage.raw is source._storage.raw:
+            self._mmap, self.filename = source._mmap, source.filename
+            self.mode, self.offset = source.mode, source.offset
+        else:
+            self._mmap = self.filename = self.mode = self.offset = None
+
+    def _view(self, shape, strides, offset, *, subok=True):
+        if not subok:
+            return super()._view(shape, strides, offset, subok=False)
         view = object.__new__(type(self))
         view.__dict__.update(self.__dict__)
         view._shape, view._strides, view._offset = shape, strides, offset
@@ -285,7 +296,9 @@ def _load_pickle(file, **kwargs):
 
 
 def _write(f, a, allow_pickle, version=None, pickle_kwargs=None):
-    a = asarray(a)
+    from ._construction import asanyarray
+
+    a = asanyarray(a)
     header = fmt.header_data_from_array_1_0(a)
     fortran = header["fortran_order"]
     fmt._write_array_header(f, header, version)
@@ -295,6 +308,8 @@ def _write(f, a, allow_pickle, version=None, pickle_kwargs=None):
         import pickle
 
         pickle.dump(a, f, protocol=4, **(pickle_kwargs or {}))
+    elif not fortran and isinstance(f, (io.BufferedWriter, io.FileIO)):
+        a.tofile(f)
     else:
         f.write(a.tobytes("F" if fortran else "C"))
 

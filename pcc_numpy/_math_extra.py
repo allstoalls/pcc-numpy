@@ -88,6 +88,8 @@ def round(a, decimals=0, out=None):
             else rounded(x)
         )
         result._storage[i] = result.dtype.convert(v, casting=True)
+    if out is not None and out.shape != result.shape and out.size == result.size:
+        result = result.reshape(out.shape)
     return finish(result, out)
 
 

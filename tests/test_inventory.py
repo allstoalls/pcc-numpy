@@ -75,6 +75,13 @@ class InventoryTests(unittest.TestCase):
             source.replace(b"import numpy ", b"import pcc_numpy "),
         )
 
+    def test_warning_category_in_format_string(self):
+        source = b'WARNING_MARK_SPEC = f"ignore:.*{msg}:numpy.ma.core.MaskedArrayFutureWarning"'
+        self.assertEqual(
+            inventory.numpy_upstream.relocate(source),
+            source.replace(b":numpy.", b":pcc_numpy."),
+        )
+
     def test_warning_source_file_relocation(self):
         source = b'assert "test_draw" in record.filename\nassert text == "test_draw"'
         self.assertEqual(

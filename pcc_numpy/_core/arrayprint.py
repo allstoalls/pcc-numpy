@@ -14,6 +14,18 @@ class BoolFormat:
         return self.truestr if x else "False"
 
 
+def dtype_is_implied(dtype):
+    from .._printing import dtype_is_implied as implied
+
+    return implied(dtype)
+
+
+def dtype_short_repr(dtype):
+    from .._printing import dtype_short_repr as short_repr
+
+    return short_repr(dtype)
+
+
 def _get_legacy_print_mode():
     from .printoptions import format_options
 

@@ -1136,7 +1136,7 @@ def array_repr(arr, max_line_width=None, precision=None, suppress_small=None):
 
 @_recursive_guard()
 def _guarded_repr_or_str(v):
-    if isinstance(v, bytes):
+    if isinstance(v, bytes) and not isinstance(v, np.void):
         return repr(v)
     return str(v)
 

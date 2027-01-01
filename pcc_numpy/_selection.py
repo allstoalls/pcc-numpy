@@ -98,10 +98,12 @@ def flatnonzero(a):
 
 
 def argwhere(a):
-    a = asarray(a)
+    from ._construction import asanyarray
+
+    a = asanyarray(a)
     if not a.ndim:
         return argwhere(a.reshape(1))[:, :0]
-    return asarray(nonzero(a), int).T
+    return asarray(a.nonzero(), int).T
 
 
 # numpy/lib/_index_tricks_impl.py
@@ -378,7 +380,9 @@ def _make_along_axis_idx(arr_shape, indices, axis):
 
 
 def take_along_axis(arr, indices, axis=-1):
-    arr = asarray(arr)
+    from ._construction import asanyarray
+
+    arr = asanyarray(arr)
     if axis is None:
         if indices.ndim != 1:
             raise ValueError("indices must be a single dimension when axis is None")

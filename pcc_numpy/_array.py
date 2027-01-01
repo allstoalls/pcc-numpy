@@ -184,7 +184,12 @@ class flatiter:
 
     def __getitem__(self, key):
         key = self._normalize(key, False)
-        value = self._view.reshape(-1)[key]
+        value = asarray(self._view).reshape(-1)[key]
+        if type(self.base) is not ndarray and isinstance(value, ndarray):
+            from ._classes import matrix
+
+            if isinstance(self.base, matrix):
+                value = value.view(type(self.base))
         return (
             value.copy()
             if isinstance(value, ndarray) and isinstance(key, slice)
@@ -345,6 +350,14 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         if func not in ARRAY_FUNCTIONS:
             return func(*args, **kwargs)
         if (
+            func.__name__ in ("trace", "all", "any", "argsort")
+            and args
+            and args[0] is self
+        ):
+            name = func.__name__
+            if getattr(type(self), name) is not getattr(ndarray, name):
+                return getattr(self, name)(*args[1:], **kwargs)
+        if (
             func.__name__ == "sum"
             and args
             and args[0] is self
@@ -409,7 +422,8 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     def dtype(self, value):
         if self.dtype == value:
             return
-        view = self.view(value)
+        plain = self._view(self.shape, self._strides, self._offset, subok=False)
+        view = plain.view(value)
         self._dtype = view.dtype
         self._shape = view.shape
         self._strides = view._strides
@@ -465,8 +479,11 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         if type is not None:
             if not issubclass(type, ndarray):
                 raise TypeError("expected ndarray subclass")
+            base = self._view(self.shape, self._strides, self._offset, subok=False)
+            if dtype is not None:
+                base = ndarray.view(base, dtype)
             result = object.__new__(type)
-            result.__dict__.update(self.view(dtype).__dict__)
+            result.__dict__.update(base.__dict__)
             if hasattr(result, "__array_finalize__"):
                 result.__array_finalize__(self)
             return result
@@ -665,7 +682,15 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             return self if subok else asarray(self)
         result = arranged(self, order, target)
         if subok and type(self) is not ndarray:
-            result = self.__array_wrap__(result)
+            result = result._finalize_as(self)
+        return result
+
+    def _finalize_as(self, source):
+        """Finalize newly allocated array storage against its original owner."""
+        result = object.__new__(type(source))
+        result.__dict__.update(self.__dict__)
+        if hasattr(result, "__array_finalize__"):
+            result.__array_finalize__(source)
         return result
 
     def tobytes(self, /, order="C"):
@@ -704,6 +729,10 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     @property
     def flat(self):
         return flatiter(self)
+
+    @flat.setter
+    def flat(self, values):
+        flatiter(self)[:] = values
 
     @property
     def real(self):
@@ -832,6 +861,14 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
                 self._shape, self._strides, self._offset, key
             )
             targets = offsets(shape, strides, start)
+        if scalar and isinstance(value, ndarray) and not value.ndim:
+            if self.dtype.kind in "iu" and type(value).__int__ is not ndarray.__int__:
+                value = int(value)
+            elif (
+                self.dtype.kind == "f"
+                and type(value).__float__ is not ndarray.__float__
+            ):
+                value = float(value)
         if isinstance(value, memoryview) and self.dtype.kind != "O":
             value = value.tolist()
         if self.dtype.char == "c" and isinstance(value, (str, bytes)) and shape:
@@ -983,7 +1020,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         result = arranged(self, order)
         if type(self) is ndarray:
             return result
-        result = self.__array_wrap__(result)
+        result = result._finalize_as(self)
         if getattr(result, "_sharedmask", False):
             result.unshare_mask()
         return result
@@ -1274,7 +1311,7 @@ def _flatten(value, flat, record, depth=0):
             ):
                 flat.append(float(value))
                 return ()
-        flat.extend(value.flat)
+        flat.extend(flatiter(value))
         return value.shape
     if (
         not isinstance(value, (tuple, list, range))
@@ -1361,6 +1398,13 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
         if dtype is _dtype:
             raise TypeError("Cannot convert np.dtype into a dtype")
         dtype = _dtype(dtype.type) if dtype._parametric and dtype._legacy else dtype()
+    if (
+        isinstance(obj, generic)
+        and hasattr(obj, "_view")
+        and obj.dtype.fields is not None
+        and (dtype is None or obj.dtype == dtype)
+    ):
+        obj = obj._view
     if isinstance(dtype, str) and dtype == "c":
 
         def split_chars(item, depth):
@@ -1375,6 +1419,8 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
             return item
 
         obj = split_chars(obj, 0)
+    if order is None:
+        order = "K"
     if order not in ("K", "C", "A", "F"):
         raise ValueError("invalid order")
     dt = (
@@ -1507,7 +1553,7 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
 
             result = arranged(obj, order, dt)
             if subok and type(obj) is not ndarray:
-                result = obj.__array_wrap__(result)
+                result = result._finalize_as(obj)
     else:
         if copy is False:
             raise ValueError(
@@ -1628,9 +1674,13 @@ def ones(shape, dtype=None, order="C", *, device=None, like=None):
     return full(shape, 1, _creation_dtype(dtype), order, device=device, like=like)
 
 
-def empty_like(a, dtype=None, order="K", subok=True, shape=None):
-    source = a
-    a = asarray(a)
+def empty_like(
+    prototype, /, dtype=None, order="K", subok=True, shape=None, *, device=None
+):
+    if device not in (None, "cpu"):
+        raise ValueError("only the cpu device is supported")
+    source = prototype
+    a = asarray(prototype)
     if order not in ("C", "K", "A", "F"):
         raise ValueError("invalid order")
     out = ndarray(
@@ -1647,7 +1697,7 @@ def empty_like(a, dtype=None, order="K", subok=True, shape=None):
 
             out._strides = compact_strides(out.shape, a._strides)
     if subok and isinstance(source, ndarray) and type(source) is not ndarray:
-        out = source.__array_wrap__(out)
+        out = out._finalize_as(source)
         if getattr(out, "_sharedmask", False):
             out.unshare_mask()
     return out

@@ -110,7 +110,7 @@ def average(a, axis=None, weights=None, returned=False, *, keepdims=False):
                 )
             w = w.transpose(tuple(sorted(range(len(axes)), key=axes.__getitem__)))
             w = w.reshape(tuple(n if i in axes else 1 for i, n in enumerate(x.shape)))
-    w = np.where(x._mask, 0.0, w)
+    w = np.where(getmaskarray(x), 0.0, w)
     total = w.sum(axis=axis, keepdims=keepdims)
     with np.errstate(all="ignore"):
         result = ma._result(
@@ -138,16 +138,7 @@ def median(a, axis=None, out=None, overwrite_input=False, keepdims=False):
     return ma._result(y, x._mask.all(axis=axis, keepdims=keepdims), out)
 
 
-def dot(a, b, strict=False, out=None):
-    val = np.dot(ma.filled(a, 0), ma.filled(b, 0))
-    valid = np.dot((~getmaskarray(a)).astype(int), (~getmaskarray(b)).astype(int))
-    flag = valid == 0
-    if strict:
-        flag = valid < np.dot(np.ones(np.shape(a), int), np.ones(np.shape(b), int))
-    return ma._result(val, flag, out)
-
-
-MaskedArray.dot = dot
+dot = ma.dot
 
 
 def _axes(a, axis):

@@ -121,7 +121,27 @@ SELECTION = [
     (
         "ma/core",
         "ma/core",
-        "MaskedArrayFutureWarning MAError MaskError is_string_or_list_of_strings",
+        "MaskedArrayFutureWarning _deprecate_argsort_axis doc_note MAError MaskError "
+        "_recursive_fill_value _get_dtype_of default_fill_value _extremum_fill_value "
+        "minimum_fill_value maximum_fill_value _recursive_set_fill_value "
+        "_check_fill_value set_fill_value get_fill_value common_fill_value filled "
+        "get_masked_subclass getdata fix_invalid is_string_or_list_of_strings "
+        "_DomainCheckInterval _DomainTan _DomainSafeDivide _DomainGreater "
+        "_DomainGreaterEqual _MaskedUFunc _MaskedUnaryOperation "
+        "_MaskedBinaryOperation _DomainedBinaryOperation "
+        "_replace_dtype_fields_recursive _replace_dtype_fields make_mask_descr "
+        "getmask getmaskarray is_mask _shrink_mask make_mask make_mask_none "
+        "_recursive_mask_or mask_or flatten_mask _check_mask_axis masked_where "
+        "masked_greater masked_greater_equal masked_less masked_less_equal "
+        "masked_not_equal masked_equal masked_inside masked_outside masked_object "
+        "masked_values masked_invalid _MaskedPrintOption _recursive_printoption "
+        "_recursive_filled flatten_structured_array _arraymethod MaskedIterator "
+        "MaskedArray _mareconstruct mvoid isMaskedArray MaskedConstant array "
+        "is_masked _extrema_operation min max ptp _frommethod take power argsort sort "
+        "compressed concatenate diag left_shift right_shift put putmask transpose "
+        "reshape resize ndim shape size diff where choose round_ _mask_propagate dot "
+        "inner outer _convolve_or_correlate correlate convolve allequal allclose "
+        "asarray asanyarray fromfile fromflex _convert2ma append",
     ),
     ("ma/extras", "ma/extras", "issequence flatten_inplace _covhelper"),
     ("_core/arrayprint", "_core/arrayprint", "BoolFormat"),
@@ -317,11 +337,6 @@ SELECTION = [
         "_get_fieldspec _zip_dtype _zip_descr get_names get_names_flat get_fieldstructure flatten_descr recursive_fill_fields assign_fields_by_name apply_along_fields require_fields",
     ),
     (
-        "ma/core",
-        "ma/core",
-        "getmaskarray make_mask_none masked_greater masked_greater_equal masked_less masked_less_equal masked_not_equal masked_equal masked_inside masked_outside masked_invalid masked_object masked_values",
-    ),
-    (
         "ma/extras",
         "ma/extras",
         "_ezclump clump_masked clump_unmasked flatnotmasked_edges",
@@ -354,11 +369,6 @@ SELECTION = [
         "_core/records",
         "rec/__init__",
         "format_parser fromarrays fromrecords fromstring fromfile array",
-    ),
-    (
-        "ma/core",
-        "ma/core",
-        "default_fill_value minimum_fill_value maximum_fill_value set_fill_value common_fill_value filled getdata fix_invalid make_mask_descr getmask is_mask make_mask mask_or flatten_mask masked_where flatten_structured_array MaskedArray mvoid isMaskedArray array is_masked ptp argsort sort compressed concatenate put putmask diff where choose inner outer correlate convolve allequal allclose asarray fromflex append",
     ),
     (
         "ma/extras",

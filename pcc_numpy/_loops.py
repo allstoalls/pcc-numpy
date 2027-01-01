@@ -62,6 +62,8 @@ def loop_types(name, inputs, common, requested=None):
         return dt, (dt,)
     if name in COMPARISONS and not comparable(*inputs):
         raise TypeError("incompatible comparison operands")
+    if name in ("isfinite", "isinf", "isnan") and common.kind == "O":
+        raise TypeError(f"ufunc '{name}' not supported for the input types")
     if name in COMPARISONS + LOGICAL + PREDICATES:
         if requested is not None and dt.kind == "O" and name in COMPARISONS:
             return dt, (dt,)

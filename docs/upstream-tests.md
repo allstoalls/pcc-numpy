@@ -8,7 +8,7 @@ files. Parametrization changes the number of cases that pytest runs.
 ## What runs
 
 Each group runs whole files. The [group list](../tools/numpy_upstream.py)
-and the `group` column in the inventory identify the 116 files enabled in CI.
+and the `group` column in the inventory identify the 117 files enabled in CI.
 Run one group at a time in a fresh interpreter. The runner requires an
 environment without NumPy and disables automatic pytest plugin loading.
 For `display`, `scalarmath`, `statistics`, `operations` and `descriptors`, Hypothesis imports
@@ -23,7 +23,7 @@ tests read historical NumPy object arrays from the verified archive. Object
 loading requires explicit pickle permission. Only enable it for trusted data.
 
 ```sh
-for group in transforms arrays numeric scalars storage strings precision sampling casting display scalarmath statistics assertions operations descriptors linalg randomstate
+for group in transforms arrays numeric scalars storage strings precision sampling casting display scalarmath statistics assertions operations descriptors linalg randomstate masked
 do
     uv run --no-project --isolated --python 3.14 --with pytest==9.2.0 --with hypothesis==6.179.0 python tools/numpy_upstream.py "$group" || exit 1
 done
@@ -39,6 +39,7 @@ python -S -m unittest tests.test_reference_vectors tests.test_inventory
 | storage | 14 | DLPack, loadtxt, NPY and NPZ, memory maps, formatting, masked subclasses, casts, NaN statistics and index grids |
 | scalars | 15 | NEP 50 promotions, constructors, array protocols, typing, records, masks, shared memory and einsum |
 | precision | 7 | Unary half-precision loops, complex special values, indexing, identity tables, numeric types, strides and warnings |
+| masked | 1 | Masked scalars, shared data and masks, structured fields, filling, sorting, dtype changes and reductions |
 | randomstate | 2 | Legacy MT19937 sampling, state interchange, choice, shuffle, broadcasting and eight million-draw distribution checks |
 | sampling | 5 | Seeded distributions, output buffers, broadcast bounds, state restoration and legacy random streams |
 | descriptors | 2 | Structured fields, nested shapes, dtype classes, metadata, promotion, pickling, ctypes layouts and scaled float loops |
@@ -75,6 +76,9 @@ The two legacy random files also verify the release hashes of one million
 samples each for eight integer distributions on CPython 3.14.
 Comparisons with an installed NumPy wheel run in a separate step.
 
+The masked group includes a 10,000 by 10,000 unsigned integer mean with a
+float64 input mask. Its input arrays alone need about 1 GB of memory.
+
 The precision group tests all 65,536 binary16 encodings for each unary
 loop selected by the upstream test. The CPU feature map is empty because
 the implementation has no SIMD dispatch. The upstream AVX and SVML cases
@@ -94,13 +98,13 @@ but the exported snapshot cannot reflect those updates.
 
 ## Scope of the mirror
 
-- `pending` marks the other 28 mirrored test modules. These files have not
+- `pending` marks the other 27 mirrored test modules. These files have not
   passed as a group. The `native_imports` column flags 13 of these files with
   explicit imports of native NumPy modules such as `_multiarray_tests`.
   This includes function-local imports. Dynamic imports and indirect
   dependencies can impose additional requirements.
   Others include large allocations or numerical paths still to be qualified,
-  such as masked arrays, random distributions and file I/O.
+  such as iterator buffers, random distributions and file I/O.
   One known failure in `_core/case_shape_base.py` is
   `TestConcatenate.test_operator_concat`. CPython falls back to arithmetic
   addition for these Python sequence objects. NumPy can reject sequence

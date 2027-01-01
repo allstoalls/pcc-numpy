@@ -510,6 +510,40 @@ class ModuleComparison(unittest.TestCase):
 
         self.same(observe(np), observe(ref))
 
+    def test_masked_storage_semantics(self):
+        def results(xp):
+            a = xp.ma.array(
+                [[1, 3], [2, 5]], mask=[[0, 1], [0, 0]], dtype="i2", fill_value=-7
+            )
+            xp.add(a, 2, out=a)
+            b = a.T.astype("f8")
+            rows = xp.ma.array(
+                [(1, 3.0), (2, 5.0)], mask=[(0, 1), (0, 0)], dtype="i2,f8"
+            )
+            rows[1]["f1"] = 7.0
+            view = rows.view([("left", "i2"), ("right", "f8")])
+            return (
+                a.data.tolist(),
+                a.mask.tolist(),
+                b.tolist(),
+                b.strides,
+                b.mask.strides,
+                b.fill_value.dtype.str,
+                view.data.tolist(),
+                view.mask.tolist(),
+                view.tolist(),
+            )
+
+        self.assertEqual(results(np), results(ref))
+
+    def test_masked_boolean_assignment(self):
+        def write(xp):
+            a = xp.ma.array([1, 2, 3, 4], mask=[1, 0, 1, 0])
+            a[a >= 3] = 9
+            return a.data.tolist(), a.mask.tolist(), a.tolist()
+
+        self.assertEqual(write(np), write(ref))
+
     def test_masked_arrays(self):
         def cases(m):
             ma = m.ma

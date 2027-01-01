@@ -148,11 +148,66 @@ class Modules(unittest.TestCase):
         np.testing.assert_allclose(p.legendre.leggauss(4)[1].sum(), 2.0, atol=1e-12)
         self.assertRaises(ValueError, p.set_default_printstyle, "no-such-style")
 
+    def test_record_truth_and_memmap_copy(self):
+        raw = np.array([(0, 0), (0, 1)], dtype="i,i")
+        self.assertEqual([bool(x) for x in raw], [False, True])
+        self.assertEqual(len(np.void(b"abc")), 0)
+        self.assertTrue(np.void(b"abc"))
+        self.assertFalse(np.void(b"\x00"))
+        self.assertEqual(np.void([b"abc", b"XYZ"]).dtype, np.dtype("V3"))
+        with TemporaryDirectory() as directory:
+            a = np.memmap(
+                Path(directory) / "values", dtype=float, mode="w+", shape=(2,)
+            )
+            a[:] = [1.0, 2.0]
+            b = a.astype("f4")
+            self.assertIsInstance(b, np.memmap)
+            self.assertIsNone(b.filename)
+            b[:] = 0.0
+            b.flush()
+            self.assertEqual(a.tolist(), [1.0, 2.0])
+            del a, b
+
+    def test_masked_record_and_order(self):
+        a = np.ma.array(
+            [(1, 3.0), (2, 5.0)],
+            mask=[(0, 1), (0, 0)],
+            dtype=[("value", "i2"), ("score", "f8")],
+        )
+        a[1]["score"] = 7.0
+        self.assertEqual(a.data.tolist(), [(1, 3.0), (2, 7.0)])
+        b = a.view([("renamed", "i2"), ("rate", "f8")])
+        self.assertEqual(b.mask.dtype.names, ("renamed", "rate"))
+        self.assertEqual(b.tolist(), [(1, None), (2, 7.0)])
+        x = np.ma.array(
+            [[1, 2], [3, 4]], mask=[[0, 1], [1, 0]], dtype="i2", fill_value=-7
+        )
+        np.add(x, 2, out=x)
+        self.assertEqual(x.data.tolist(), [[3, 4], [5, 6]])
+        self.assertEqual(x.tolist(), [[3, None], [None, 6]])
+        y = pickle.loads(pickle.dumps(x.T.astype(float)))
+        self.assertTrue(y.flags.fnc and y.mask.flags.fnc)
+        self.assertEqual(y.fill_value.dtype, np.dtype(float))
+        self.assertEqual(y.tolist(), x.T.tolist())
+        prior = np.ma.core._restore_masked(type(x), x.data, x.mask, True, -3)
+        self.assertTrue(prior.hardmask)
+        self.assertEqual(prior.tolist(), x.tolist())
+
+    def test_masked_large_unsigned_sum(self):
+        # Exceed uint32 without a large fixture.
+        values = np.full((257, 257), 65535, dtype="u2")
+        flags = np.zeros(values.shape)
+        a = np.ma.array(values, mask=flags)
+        self.assertEqual(a.sum(dtype=float), 65535 * 257**2)
+        self.assertEqual(a.mean(), 65535.0)
+        a.mask[0, 0] = True
+        self.assertEqual(a.sum(dtype=float), 65535 * (257**2 - 1))
+
     def test_nested_object_and_mask_writeback(self):
         x = np.ma.array([1, 2, 3, 4], mask=[1, 0, 1, 0])
         x[x >= 3] = 9
         self.assertEqual(x.tolist(), [None, 2, None, 9])
-        self.assertEqual(x.data.tolist(), [1, 2, 3, 9])
+        self.assertEqual(x.data.tolist(), [1, 2, 9, 9])
         dtype = [("items", [("obj", object)], 2)]
         a = np.zeros(3, dtype=dtype)
         ref = object()

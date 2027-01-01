@@ -244,6 +244,7 @@ def stack_arrays(
     if not any(a.dtype.names for a in arrays):
         return np.ma.concatenate(arrays) if usemask else np.concatenate(arrays)
     fields = {}
+    labels = {}
     columns = []
     for a in arrays:
         names = a.dtype.names or ("f" + str(len(fields)),)
@@ -255,7 +256,10 @@ def stack_arrays(
                     raise TypeError("incompatible field types")
                 dt = np.promote_types(fields[k], dt)
             fields[k] = dt
-    result = np.empty(sum(len(a) for a in arrays), list(fields.items()))
+            labels.setdefault(k, a.dtype._field_name(k) if a.dtype.names else k)
+    result = np.empty(
+        sum(len(a) for a in arrays), [(labels[k], dt) for k, dt in fields.items()]
+    )
     mask = np.ones(result.shape, np.ma.make_mask_descr(result.dtype))
     _prefill(result, defaults)
     start = 0

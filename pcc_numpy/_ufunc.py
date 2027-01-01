@@ -293,7 +293,7 @@ class ufunc:
     def __init__(
         self, name, nin, identity=None, nout=1, function=None, reorderable=False
     ):
-        self.__name__ = name
+        self.__name__ = self.__qualname__ = name
         self.nin = nin
         self.nout = nout
         self.nargs = nin + nout
@@ -534,6 +534,9 @@ class ufunc:
         def wrap(t, o, i):
             if keep_array and owner is None:
                 return t
+            if o is not None and type(o).__array_wrap__ is not ndarray.__array_wrap__:
+                finish(t, asarray(o), mask)
+                return o.__array_wrap__(o, (self, args, i), False)
             if o is not None or owner is None:
                 return finish(t, o, mask)
             return owner.__array_wrap__(
@@ -715,6 +718,10 @@ class ufunc:
 
         if self.nin != 2 or self.signature:
             raise ValueError("outer requires a binary elementwise ufunc")
+        from ._classes import matrix
+
+        if isinstance(a, matrix) or isinstance(b, matrix):
+            raise TypeError("matrix operands are not supported by ufunc.outer")
         left, right = asarray(a), asarray(b)
         return self(left.reshape(left.shape + (1,) * right.ndim), right, **kwargs)
 

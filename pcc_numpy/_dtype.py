@@ -129,8 +129,12 @@ def _subarray_string(spec):
             return result
     if not isinstance(spec, str) or not spec or spec[0] not in "0123456789(<>|=":
         return spec
+    length = re.fullmatch(r"([<>=|]?)([0-9]+)([SUV])", spec)
+    if length:
+        prefix, size, kind = length.groups()
+        return prefix + kind + size
     match = re.fullmatch(
-        r"([<>=|]?)(?:([0-9]+)|\(([0-9, ]+)\))([<>=|]?[a-zA-Z?].*)", spec
+        r"([<>=|]?)(?:([0-9]+)|\(([0-9, ]+)\))([<>=|]?[a-zA-Z?0-9].*)", spec
     )
     if match is None:
         return spec
@@ -798,6 +802,12 @@ class dtype(metaclass=_DTypeMeta):
             fields.append(("", f"|V{self.itemsize - end}"))
         return fields
 
+    def __len__(self):
+        return len(self.names or ())
+
+    def __bool__(self):
+        return True
+
     def __getitem__(self, key):
         if self.fields is None:
             raise KeyError(key)
@@ -926,6 +936,9 @@ class dtype(metaclass=_DTypeMeta):
             value = value.item()
             casting = True
         if self.fields is not None:
+            if hasattr(value, "_storage") and value.ndim == 0:
+                value = value.item()
+                casting = True
             if isinstance(value, s.generic) and value.dtype.fields is not None:
                 value = value.item()
             if not isinstance(value, tuple):
@@ -935,6 +948,9 @@ class dtype(metaclass=_DTypeMeta):
                 for (t, _), x in zip(self._field_layout(), value, strict=True)
             )
         if self.subdtype:
+            if hasattr(value, "_storage"):
+                value = value.tolist()
+                casting = True
             if isinstance(value, (str, bytes)) or not hasattr(value, "__len__"):
                 value = (value,) * _product(self.shape)
             if (
@@ -1075,8 +1091,19 @@ def check_same_value(value, target):
 
 def cast_for_write(dt, value, flags, *, casting=False):
     """Cast one assigned element and accumulate IEEE exceptions for the write."""
+    if dt.kind in "SUV" and hasattr(value, "_storage") and not value.ndim:
+        value = value.item()
+        casting = True
     if dt.kind not in "iufc":
         return dt.convert(value, casting)
+    if dt.kind == "i" and type(value) is float and not -(1 << 63) <= value < 1 << 63:
+        if not casting:
+            if value != value:
+                raise ValueError("cannot convert float NaN to integer")
+            raise OverflowError("integer out of range")
+        if -_INF < value < _INF:
+            flags.add("invalid")
+            return dt.convert(-(1 << 63), True)
     if dt.kind == "c" and isinstance(value, bytes):
         value = value.decode("ascii")
     scalar = isinstance(value, s.generic)

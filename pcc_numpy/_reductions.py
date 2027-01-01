@@ -223,18 +223,41 @@ def reduce(f, array, axis, dtype, out, keepdims, initial, where):
             f"output shape does not match reduction operation {f.__name__}"
         )
     if (
-        f is ops.add
-        and a.dtype.kind == "b"
-        and dt.kind in "iu"
-        and where is True
+        where is True
         and a._storage.typed is not None
         and len(axes) == a.ndim
         and (a.flags.c_contiguous or a.flags.f_contiguous)
         and start is not _MISSING
+        and (
+            a.dtype.kind == "b"
+            and (
+                f is ops.add
+                and dt.kind in "iu"
+                or f in (ops.logical_and, ops.logical_or)
+                and dt.kind == "b"
+            )
+            or f is ops.add
+            and a.dtype.kind in "iu"
+            and dt.char == "d"
+            and start == 0
+            and count > 0
+            and count * ((1 << (8 * a.itemsize)) - 1) <= 2**53
+        )
     ):
-        # The truth of a bool view depends on all eight bits of its byte.
-        raw = a._storage.raw[a._offset : a._offset + count]
-        value = start + builtins.sum(1 for v in raw if v)
+        if a.dtype.kind == "b":
+            # The truth of a bool view depends on all eight bits of its byte.
+            raw = memoryview(a._storage.raw)[a._offset : a._offset + count]
+            if f is ops.logical_and:
+                value = start and builtins.all(raw)
+            elif f is ops.logical_or:
+                value = start or builtins.any(raw)
+            else:
+                value = start + builtins.sum(1 for v in raw if v)
+        else:
+            # The bound above guarantees every partial sum is exactly
+            # representable in binary64, independent of reduction order.
+            values = a._storage.typed[a._offset : a._offset + count]
+            value = builtins.sum(values)
         result._storage[0] = dt.convert(value, casting=True)
         if out is Ellipsis and (
             type(array) is ndarray or not isinstance(array, ndarray)
@@ -632,11 +655,19 @@ def nancumprod(a, axis=None, dtype=None, out=None):
     return cumprod(_without_nan(a, 1), axis, dtype, out)
 
 
+def _contains_nan(result):
+    # Object arrays do not have an isnan loop. Match _replace_nan's
+    # comparison rule without copying or filling the reduction output.
+    if isinstance(result, ndarray) and result.dtype.kind == "O":
+        return any(ops.not_equal(result, result, dtype=bool))
+    return any(ops.isnan(result))
+
+
 def nanmin(a, axis=None, out=None, keepdims=False, initial=_MISSING, where=True):
     result = ops.fmin.reduce(
         a, axis, out=out, keepdims=keepdims, initial=initial, where=where
     )
-    if any(ops.isnan(result)):
+    if _contains_nan(result):
         warnings.warn("All-NaN slice encountered", RuntimeWarning, stacklevel=2)
     return result
 
@@ -645,7 +676,7 @@ def nanmax(a, axis=None, out=None, keepdims=False, initial=_MISSING, where=True)
     result = ops.fmax.reduce(
         a, axis, out=out, keepdims=keepdims, initial=initial, where=where
     )
-    if any(ops.isnan(result)):
+    if _contains_nan(result):
         warnings.warn("All-NaN slice encountered", RuntimeWarning, stacklevel=2)
     return result
 

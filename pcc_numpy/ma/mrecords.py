@@ -10,7 +10,7 @@ from .. import rec, genfromtxt
 
 
 class MaskedRecords(MaskedArray):
-    def __init__(self, data, mask=nomask, dtype=None, **options):
+    def __new__(cls, data, mask=nomask, dtype=None, **options):
         if isinstance(data, (int, tuple)) and (
             dtype is not None or "formats" in options
         ):
@@ -21,7 +21,12 @@ class MaskedRecords(MaskedArray):
                 data, dtype=dtype, formats=formats, names=options.pop("names", None)
             )
             dtype = None
-        super().__init__(data, mask=mask, dtype=dtype, **options)
+        self = super().__new__(cls, data, mask=mask, dtype=dtype, **options)
+        self._baseclass = rec.recarray
+        return self
+
+    def __array_finalize__(self, source):
+        super().__array_finalize__(source)
         self._baseclass = rec.recarray
 
     @property
@@ -46,10 +51,13 @@ class MaskedRecords(MaskedArray):
 
     def __getitem__(self, key):
         if isinstance(key, str):
-            value = super().__getitem__(key)
-            if not self.ndim and isinstance(value, np.ndarray) and not value.ndim:
-                return value[()]
-            return value
+            raw = np.asarray(self)[key]
+            flags = self._mask[key] if self._mask is not nomask else nomask
+            fill = None if self._fill_value is None else self._fill_value[key]
+            value = MaskedArray(
+                raw, mask=flags, fill_value=fill, hard_mask=self.hardmask
+            )
+            return value[()] if not value.ndim else value
         if isinstance(key, (int, np.integer)) and self.ndim == 1:
             key = (key, ...)
         return super().__getitem__(key)
@@ -61,6 +69,8 @@ class MaskedRecords(MaskedArray):
             )
         if isinstance(key, str) and value is masked:
             self.data[key] = self.fill_value[self.dtype.names.index(key)]
+            self._mask[key] = True
+            return
         super().__setitem__(key, value)
 
     def __getattr__(self, k):

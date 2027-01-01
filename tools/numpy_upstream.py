@@ -18,6 +18,7 @@ DEST = ROOT / "tests" / "upstream"
 # Each group runs entire release test files. Never suppress a failing node.
 GROUPS = {
     "display": ["_core/arrayprint"],
+    "masked": ["ma/core"],
     "scalarmath": ["_core/scalarmath"],
     "statistics": ["lib/function_base"],
     "operations": ["_core/numeric", "matrixlib/matrix_linalg"],
@@ -219,6 +220,19 @@ def relocate(data, source_stem=None):
             ):
                 replacement = "pcc_numpy._axes"
             edits.append((start, start + len(name), replacement.encode()))
+        elif (
+            isinstance(node, ast.Assign)
+            and isinstance(node.value, ast.JoinedStr)
+            and any(
+                isinstance(t, ast.Name) and t.id == "WARNING_MARK_SPEC"
+                for t in node.targets
+            )
+        ):
+            arg = node.value
+            start = starts[arg.lineno - 1] + arg.col_offset
+            stop = starts[arg.end_lineno - 1] + arg.end_col_offset
+            part = data[start:stop].replace(b":numpy.", b":pcc_numpy.")
+            edits.append((start, stop, part))
         elif (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
