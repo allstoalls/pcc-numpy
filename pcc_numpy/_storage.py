@@ -157,6 +157,16 @@ class Buffer:
             elif code in ("F", "D"):
                 self.components = memoryview(raw).cast("f" if code == "F" else "d")
 
+    def _object_path(self, i):
+        """Resolve subarray coordinates and field indices within a Python tuple."""
+        if not self.path:
+            return i, ()
+        indices = list(self.path)
+        for k in range(len(indices) - 1, -1, -1):
+            if isinstance(indices[k], slice):
+                i, indices[k] = divmod(i, indices[k].stop)
+        return i, indices
+
     def __getitem__(self, i):
         if self.typed is not None:
             # Some interpreters read only the low bit of a '?' memoryview.
@@ -167,8 +177,9 @@ class Buffer:
         if self.components is not None:
             return complex(self.components[2 * i], self.components[2 * i + 1])
         if isinstance(self.raw, list):
+            i, path = self._object_path(i)
             value = self.raw[i]
-            for field in self.path:
+            for field in path:
                 value = value[field]
             if self.columns is not None:
                 value = tuple(value[j] for j in self.columns)
@@ -184,9 +195,10 @@ class Buffer:
             self.components[2 * i] = value.real
             self.components[2 * i + 1] = value.imag
         elif isinstance(self.raw, list):
+            i, path = self._object_path(i)
             if self.columns is not None:
                 previous = self.raw[i]
-                for field in self.path:
+                for field in path:
                     previous = previous[field]
                 merged = list(previous)
                 for j, v in zip(self.columns, value, strict=True):
@@ -195,7 +207,7 @@ class Buffer:
             if self.path:
                 record = self.raw[i]
                 parents = []
-                for field in self.path:
+                for field in path:
                     parents.append((record, field))
                     record = record[field]
                 for record, field in reversed(parents):

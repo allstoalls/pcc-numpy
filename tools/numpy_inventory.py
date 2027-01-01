@@ -107,7 +107,7 @@ SELECTION = [
         "ma/core",
         "MaskedArrayFutureWarning MAError MaskError is_string_or_list_of_strings",
     ),
-    ("ma/extras", "ma/extras", "issequence flatten_inplace"),
+    ("ma/extras", "ma/extras", "issequence flatten_inplace _covhelper"),
     ("_core/arrayprint", "_core/arrayprint", "BoolFormat"),
     (
         "_core/fromnumeric",
@@ -280,7 +280,7 @@ SELECTION = [
     (
         "testing/_private/utils",
         "testing/_support",
-        "KnownFailureException IgnoreException assert_string_equal print_assert_equal runstring rundocs decorate_methods tempdir temppath clear_and_catch_warnings suppress_warnings break_cycles run_threaded build_err_msg assert_approx_equal",
+        "KnownFailureException IgnoreException assert_string_equal print_assert_equal runstring rundocs decorate_methods tempdir temppath clear_and_catch_warnings suppress_warnings break_cycles run_threaded build_err_msg assert_approx_equal requires_memory check_free_memory _parse_size _get_mem_available",
     ),
     (
         "lib/_format_impl",

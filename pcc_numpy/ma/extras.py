@@ -25,6 +25,10 @@ def flatten_inplace(seq):
 
 
 import sys
+import itertools
+import warnings
+from functools import wraps
+from .._globals import _NoValue
 from . import core as ma
 from .core import getmask, getmaskarray, nomask, asarray, masked, MaskedArray
 
@@ -44,6 +48,7 @@ def count_masked(arr, axis=None, keepdims=False):
 
 
 def _join(name):
+    @wraps(getattr(np, name), assigned=("__name__", "__qualname__", "__doc__"))
     def join(tup, *args, **kw):
         op = getattr(np, name)
         return MaskedArray(
@@ -63,6 +68,7 @@ vstack = _join("vstack")
 
 
 def _atleast(name):
+    @wraps(getattr(np, name), assigned=("__name__", "__qualname__", "__doc__"))
     def expand(*args):
         vals = [ma._view_function(name)(a) for a in args]
         return vals[0] if len(vals) == 1 else tuple(vals)
@@ -73,7 +79,11 @@ def _atleast(name):
 atleast_1d = _atleast("atleast_1d")
 atleast_2d = _atleast("atleast_2d")
 atleast_3d = _atleast("atleast_3d")
-diagflat = ma._view_function("diagflat")
+
+
+@wraps(np.diagflat, assigned=("__name__", "__qualname__", "__doc__"))
+def diagflat(v, k=0):
+    return ma._view_function("diagflat")(v, k)
 
 
 def hsplit(ary, indices_or_sections):
@@ -87,34 +97,43 @@ def average(a, axis=None, weights=None, returned=False, *, keepdims=False):
     if weights is None:
         w = np.ones(x.shape)
     else:
-        w = np.asarray(weights)
+        w = ma.filled(weights, 0)
         if w.shape != x.shape:
+            if axis is None:
+                raise TypeError(
+                    "Axis must be specified when shapes of a and weights differ."
+                )
             axes = np.lib.array_utils.normalize_axis_tuple(axis, x.ndim)
             if w.shape != tuple(x.shape[k] for k in axes):
-                raise ValueError("weights shape mismatch")
+                raise ValueError(
+                    "Shape of weights must be consistent with shape of a along specified axis."
+                )
+            w = w.transpose(tuple(sorted(range(len(axes)), key=axes.__getitem__)))
             w = w.reshape(tuple(n if i in axes else 1 for i, n in enumerate(x.shape)))
     w = np.where(x._mask, 0.0, w)
     total = w.sum(axis=axis, keepdims=keepdims)
     with np.errstate(all="ignore"):
         result = ma._result(
-            (w * x.filled(0)).sum(axis=axis, keepdims=keepdims) / total, total == 0
+            np.divide((w * x.filled(0)).sum(axis=axis, keepdims=keepdims), total),
+            (total == 0) | ~np.isfinite(total),
         )
     return (result, total) if returned else result
 
 
 def median(a, axis=None, out=None, overwrite_input=False, keepdims=False):
     x = asarray(a)
-    import warnings
-
+    _axes(x, axis)
+    if not ma.is_masked(x):
+        y = np.median(x.data, axis=axis, keepdims=keepdims)
+        return ma._result(y, False, out)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         y = np.nanmedian(
-            x.data.astype(float)
-            if not ma.is_masked(x)
-            else np.where(x._mask, np.nan, x.data),
-            axis=axis,
-            keepdims=keepdims,
+            np.where(x._mask, np.nan, x.data), axis=axis, keepdims=keepdims
         )
+    if x.dtype.kind in "fc":
+        has_nan = (np.isnan(x.data) & ~x._mask).any(axis=axis, keepdims=keepdims)
+        y = np.where(has_nan, np.nan, y)
     return ma._result(y, x._mask.all(axis=axis, keepdims=keepdims), out)
 
 
@@ -157,11 +176,31 @@ def mask_rowcols(a, axis=None):
     return MaskedArray(x.data, mask=mask)
 
 
-def mask_rows(a):
+def mask_rows(a, axis=_NoValue):
+
+    if axis is not _NoValue:
+        # remove the axis argument when this deprecation expires
+        # NumPy 1.18.0, 2019-11-28
+        warnings.warn(
+            "The axis argument has always been ignored, in future passing it "
+            "will raise TypeError",
+            DeprecationWarning,
+            stacklevel=2,
+        )
     return mask_rowcols(a, 0)
 
 
-def mask_cols(a):
+def mask_cols(a, axis=_NoValue):
+
+    if axis is not _NoValue:
+        # remove the axis argument when this deprecation expires
+        # NumPy 1.18.0, 2019-11-28
+        warnings.warn(
+            "The axis argument has always been ignored, in future passing it "
+            "will raise TypeError",
+            DeprecationWarning,
+            stacklevel=2,
+        )
     return mask_rowcols(a, 1)
 
 
@@ -213,33 +252,53 @@ def ndenumerate(a, compressed=True):
             yield key, val
 
 
-def flatnotmasked_contiguous(a):
-    return clump_unmasked(asarray(a).ravel()) or None
-
-
-def notmasked_contiguous(a, axis=None):
-    a = asarray(a)
-    if axis is None or a.ndim == 1:
-        return flatnotmasked_contiguous(a)
-    return [flatnotmasked_contiguous(row) for row in (a if axis else a.T)]
-
-
 def notmasked_edges(a, axis=None):
+
     a = asarray(a)
     if axis is None or a.ndim == 1:
         return flatnotmasked_edges(a)
-    valid = ~a._mask
-    axis = np.lib.array_utils.normalize_axis_index(axis, a.ndim)
-    edges = []
-    for reverse in (False, True):
-        v = np.flip(valid, axis) if reverse else valid
-        coords = np.nonzero(v & (np.cumsum(v, axis) == 1))
-        if reverse:
-            coords = tuple(
-                a.shape[j] - 1 - c if j == axis else c for j, c in enumerate(coords)
-            )
-        edges.append(coords)
-    return edges
+    m = getmaskarray(a)
+    idx = ma.array(np.indices(a.shape), mask=np.asarray([m] * a.ndim))
+    return [
+        tuple(idx[i].min(axis).compressed() for i in range(a.ndim)),
+        tuple(idx[i].max(axis).compressed() for i in range(a.ndim)),
+    ]
+
+
+def flatnotmasked_contiguous(a):
+
+    m = getmask(a)
+    if m is nomask:
+        return [slice(0, a.size)]
+    i = 0
+    result = []
+    for k, g in itertools.groupby(m.ravel()):
+        n = len(list(g))
+        if not k:
+            result.append(slice(i, i + n))
+        i += n
+    return result
+
+
+def notmasked_contiguous(a, axis=None):
+    # noqa: E501
+    a = asarray(a)
+    nd = a.ndim
+    if nd > 2:
+        raise NotImplementedError("Currently limited to at most 2D array.")
+    if axis is None or nd == 1:
+        return flatnotmasked_contiguous(a)
+    #
+    result = []
+    #
+    other = (axis + 1) % 2
+    idx = [0, 0]
+    idx[axis] = slice(None, None)
+    #
+    for i in range(a.shape[other]):
+        idx[other] = i
+        result.append(flatnotmasked_contiguous(a[tuple(idx)]))
+    return result
 
 
 def _pair_stats(x, y, rowvar, allow_masked, ddof, correlation):
@@ -250,6 +309,10 @@ def _pair_stats(x, y, rowvar, allow_masked, ddof, correlation):
         b = atleast_2d(y)
         if not rowvar and b.shape[0] != 1:
             b = b.T
+        if a.shape == b.shape:
+            common_mask = a._mask | b._mask
+            a = MaskedArray(a.data, mask=common_mask)
+            b = MaskedArray(b.data, mask=common_mask)
         a = vstack([a, b])
     if not allow_masked and ma.is_masked(a):
         raise ValueError("masked data are not allowed")
@@ -263,6 +326,65 @@ def _pair_stats(x, y, rowvar, allow_masked, ddof, correlation):
                 opts = {} if correlation else {"ddof": ddof}
                 out[i, j] = fn(a.data[i, valid], a.data[j, valid], **opts)[0, 1]
     return out.squeeze()
+
+
+def _covhelper(x, y=None, rowvar=True, allow_masked=True):
+    """
+    Private function for the computation of covariance and correlation
+    coefficients.
+
+    """
+    x = ma.array(x, ndmin=2, copy=True, dtype=float)
+    xmask = ma.getmaskarray(x)
+    # Quick exit if we can't process masked data
+    if not allow_masked and xmask.any():
+        raise ValueError("Cannot process masked data.")
+    #
+    if x.shape[0] == 1:
+        rowvar = True
+    # Make sure that rowvar is either 0 or 1
+    rowvar = int(bool(rowvar))
+    axis = 1 - rowvar
+    if rowvar:
+        tup = (slice(None), None)
+    else:
+        tup = (None, slice(None))
+    #
+    if y is None:
+        # Check if we can guarantee that the integers in the (N - ddof)
+        # normalisation can be accurately represented with single-precision
+        # before computing the dot product.
+        if x.shape[0] > 2**24 or x.shape[1] > 2**24:
+            xnm_dtype = np.float64
+        else:
+            xnm_dtype = np.float32
+        xnotmask = np.logical_not(xmask).astype(xnm_dtype)
+    else:
+        y = ma.array(y, copy=False, ndmin=2, dtype=float)
+        ymask = ma.getmaskarray(y)
+        if not allow_masked and ymask.any():
+            raise ValueError("Cannot process masked data.")
+        if xmask.any() or ymask.any():
+            if y.shape == x.shape:
+                # Define some common mask
+                common_mask = np.logical_or(xmask, ymask)
+                if common_mask is not nomask:
+                    xmask = x._mask = y._mask = ymask = common_mask
+                    x._sharedmask = False
+                    y._sharedmask = False
+        x = ma.concatenate((x, y), axis)
+        # Check if we can guarantee that the integers in the (N - ddof)
+        # normalisation can be accurately represented with single-precision
+        # before computing the dot product.
+        if x.shape[0] > 2**24 or x.shape[1] > 2**24:
+            xnm_dtype = np.float64
+        else:
+            xnm_dtype = np.float32
+        xnotmask = np.logical_not(np.concatenate((xmask, ymask), axis)).astype(
+            xnm_dtype
+        )
+    x -= x.mean(axis=rowvar)[tup]
+    return (x, xnotmask, rowvar)
 
 
 def cov(x, y=None, rowvar=True, bias=False, allow_masked=True, ddof=None):
@@ -369,7 +491,9 @@ class _MaskedConcatenator:
         if isinstance(keys[0], str):
             if len(keys) == 1:
                 raise ma.MAError("matrix construction from a string is unavailable")
-            return ma.array(np.r_[key])
+            raw = [ma.getdata(x) for x in keys[1:]]
+            masks = [ma.getmaskarray(x) for x in keys[1:]]
+            return ma.array(np.r_[(keys[0], *raw)], mask=np.r_[(keys[0], *masks)])
         return ma.concatenate(
             [np.r_[v] if isinstance(v, slice) else atleast_1d(v) for v in keys]
         )

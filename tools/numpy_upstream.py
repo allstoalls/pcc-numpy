@@ -45,7 +45,7 @@ GROUPS = {
     "scalars": """
         _core/nep50_promotions _core/protocols _core/scalar_ctors ma/regression
         package/_all__ lib/regression typing/runtime
-        _core/records lib/recfunctions ma/mrecords
+        _core/records lib/recfunctions ma/mrecords ma/old_ma ma/extras
     """.split(),
 }
 
@@ -88,7 +88,7 @@ MODULES = {
 
 
 def relocate(data):
-    """Use AST byte spans to leave comments, literals and test bodies intact."""
+    """Relocate imports and qualified module identities using AST byte spans."""
     starts = [0]
     for line in data.splitlines(keepends=True):
         starts.append(starts[-1] + len(line))
@@ -127,6 +127,30 @@ def relocate(data):
                             stop,
                             data[start:stop].replace(
                                 b"::numpy.exceptions.", b"::pcc_numpy.exceptions."
+                            ),
+                        )
+                    )
+        elif (
+            isinstance(node, ast.Compare)
+            and isinstance(node.left, ast.Attribute)
+            and node.left.attr == "__module__"
+        ):
+            # Keep module identity checks relative to the relocated package.
+            for rhs in node.comparators:
+                if (
+                    isinstance(rhs, ast.Constant)
+                    and isinstance(rhs.value, str)
+                    and (rhs.value == "numpy" or rhs.value.startswith("numpy."))
+                ):
+                    start = starts[rhs.lineno - 1] + rhs.col_offset
+                    stop = starts[rhs.end_lineno - 1] + rhs.end_col_offset
+                    replacement = MODULES.get(rhs.value, "pcc_" + rhs.value)
+                    edits.append(
+                        (
+                            start,
+                            stop,
+                            data[start:stop].replace(
+                                rhs.value.encode(), replacement.encode()
                             ),
                         )
                     )

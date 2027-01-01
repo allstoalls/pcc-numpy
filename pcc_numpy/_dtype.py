@@ -274,8 +274,6 @@ class dtype:
             if not shape:
                 self.__init__(base)
                 return
-            if base.hasobject:
-                raise TypeError("object subarrays are unsupported")
             self.__init__("V" + str(_product(shape) * base.itemsize))
             self.metadata = metadata
             self.subdtype = (base, shape)
@@ -388,9 +386,13 @@ class dtype:
 
     @property
     def hasobject(self):
-        return self.kind in "OT" or (
-            self.fields is not None
-            and any(t.hasobject for t, _ in self.fields.values())
+        return (
+            self.kind in "OT"
+            or (self.subdtype is not None and self.base.hasobject)
+            or (
+                self.fields is not None
+                and any(t.hasobject for t, _ in self.fields.values())
+            )
         )
 
     @property

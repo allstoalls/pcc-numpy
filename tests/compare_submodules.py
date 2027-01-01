@@ -285,6 +285,14 @@ class ModuleComparison(unittest.TestCase):
 
                 self.same(call(np), call(ref), 2e-13)
 
+    def test_masked_pairs_and_weights(self):
+        def observe(m):
+            a = m.ma.array([1.0, 2.0, 12.0, 9.0, 5.0], mask=[0, 1, 0, 0, 0])
+            w = m.ma.array([2.0, 3.0, 5.0, 7.0, 11.0], mask=[0, 0, 1, 0, 0])
+            return m.ma.average(a, weights=w), m.ma.cov(a, a[::-1]), m.ma.sum(a)
+
+        self.same(observe(np), observe(ref))
+
     def test_masked_arrays(self):
         def cases(m):
             ma = m.ma

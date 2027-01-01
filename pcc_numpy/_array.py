@@ -21,6 +21,16 @@ from ._time import datetime64, parse_date, rescale
 from .lib.mixins import NDArrayOperatorsMixin
 
 
+_native_descriptors = {}
+
+
+def _array_dtype(spec):
+    dt = spec if isinstance(spec, _dtype) else _dtype(spec)
+    if dt.isnative and dt.kind in "biufc" and dt.fields is None and dt.metadata is None:
+        return _native_descriptors.setdefault(dt.char, dt)
+    return dt
+
+
 class flatiter:
     """Iterate in logical C order, including views with negative strides."""
 
@@ -102,7 +112,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         if order not in ("C", "F", None):
             raise ValueError("order must be C or F")
         self._shape = normalize_shape(shape)
-        self._dtype = _dtype(dtype)
+        self._dtype = _array_dtype(dtype)
         if self._dtype.subdtype:
             self._shape += self._dtype.shape
             self._dtype = self._dtype.base
@@ -304,6 +314,18 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
 
     def _field(self, dt, offset):
         if dt.subdtype:
+            if isinstance(self._storage.raw, list):
+                from ._storage import Buffer
+
+                n = size_of(dt.shape)
+                shape = self.shape + dt.shape
+                strides = tuple(n * s for s in self._strides) + c_strides(dt.shape)
+                view = self._view(shape, strides, n * self._offset, subok=False)
+                field = self._storage.field(dt, offset)
+                view._storage = Buffer(dt.base, 0, field.raw, readonly=field.readonly)
+                view._storage.path = field.path + (slice(n),)
+                view._dtype = dt.base
+                return view
             shape, strides = self.shape, self.strides
             while dt.subdtype:
                 shape += dt.shape
@@ -721,10 +743,10 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
 
         return put(self, indices, values, mode)
 
-    def choose(self, /, choices, out=None, mode="raise"):
+    def choose(self, /, choices, *more, out=None, mode="raise"):
         from ._selection import choose
 
-        return choose(self, choices, out, mode)
+        return choose(self, (choices, *more) if more else choices, out, mode)
 
     def compress(self, /, condition, axis=None, out=None):
         from ._selection import compress

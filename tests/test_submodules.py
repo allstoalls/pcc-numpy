@@ -80,6 +80,19 @@ class Modules(unittest.TestCase):
         np.testing.assert_allclose(p.legendre.leggauss(4)[1].sum(), 2.0, atol=1e-12)
         self.assertRaises(ValueError, p.set_default_printstyle, "no-such-style")
 
+    def test_nested_object_and_mask_writeback(self):
+        x = np.ma.array([1, 2, 3, 4], mask=[1, 0, 1, 0])
+        x[x >= 3] = 9
+        self.assertEqual(x.tolist(), [None, 2, None, 9])
+        self.assertEqual(x.data.tolist(), [1, 2, 3, 9])
+        dtype = [("items", [("obj", object)], 2)]
+        a = np.zeros(3, dtype=dtype)
+        ref = object()
+        a["items"][::-1]["obj"][0, 1] = ref
+        self.assertIs(a["items"]["obj"][2, 1], ref)
+        self.assertIsNot(a["items"]["obj"][2, 0], ref)
+        self.assertTrue(np.ma.masked_all(3, dtype=dtype)["items"]["obj"].mask.all())
+
     def test_mask_writeback(self):
         m = np.ma
         x = m.array([2.0, 5.0, 3.0, 6.0], mask=[False, True, False, False])

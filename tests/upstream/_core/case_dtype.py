@@ -1688,12 +1688,12 @@ class TestDTypeClasses:
                 dt_name += "c"
             sc_name = dtype.type.__name__
             assert dt_name == sc_name.strip("_")
-            assert type(dtype).__module__ == "numpy.dtypes"
+            assert type(dtype).__module__ == "pcc_numpy.dtypes"
 
             assert getattr(numpy.dtypes, type(dtype).__name__) is type(dtype)
         else:
             assert type(dtype).__name__ == "dtype[rational]"
-            assert type(dtype).__module__ == "numpy"
+            assert type(dtype).__module__ == "pcc_numpy"
 
         assert not type(dtype)._abstract
 
@@ -1714,7 +1714,7 @@ class TestDTypeClasses:
         assert isinstance(np.dtype, type)
 
         assert type(np.dtype).__name__ == "_DTypeMeta"
-        assert type(np.dtype).__module__ == "numpy"
+        assert type(np.dtype).__module__ == "pcc_numpy"
         assert np.dtype._abstract
 
     def test_is_numeric(self):

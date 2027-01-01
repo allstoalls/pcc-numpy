@@ -38,6 +38,11 @@ class InventoryTests(unittest.TestCase):
             },
         )
 
+    def test_module_relocation(self):
+        source = b'import numpy as np\nassert f.__module__ == "numpy.ma.extras"\nassert s == "numpy.ma.extras"'
+        expected = b'import pcc_numpy as np\nassert f.__module__ == "pcc_numpy.ma.extras"\nassert s == "numpy.ma.extras"'
+        self.assertEqual(inventory.numpy_upstream.relocate(source), expected)
+
     def test_upstream_tests(self):
         import hashlib
         from collections import Counter

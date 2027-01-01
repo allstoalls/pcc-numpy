@@ -42,7 +42,7 @@ def make_mask_descr(ndtype):
     if t.names:
         return np.dtype([(k, make_mask_descr(t[k])) for k in t.names])
     if t.shape:
-        return np.dtype((bool, t.shape))
+        return np.dtype((make_mask_descr(t.base), t.shape))
     return np.dtype(bool)
 
 
@@ -181,7 +181,10 @@ def _mask_for(a, m):
         return np.zeros(a.shape, dt)
     if dt.names and getattr(getattr(m, "dtype", None), "names", None) is None:
         result = np.empty(a.shape, dt)
-        if isinstance(m, (list, tuple)) and len(m) and isinstance(m[0], tuple):
+        record = m
+        while isinstance(record, list) and record:
+            record = record[0]
+        if isinstance(record, tuple):
             return np.asarray(m, dt).reshape(a.shape)
         for k in dt.names:
             result[k] = m
@@ -278,11 +281,17 @@ class MaskedArray(np.ndarray):
 
     @property
     def fill_value(self):
+        if isinstance(self._fill_value, np.ndarray) and not self._fill_value.ndim:
+            return self._fill_value.item()
         return self._fill_value
 
     @fill_value.setter
     def fill_value(self, value):
-        self._fill_value = value
+        self._fill_value = (
+            np.array(value, dtype=object)
+            if self.dtype.kind == "O" and not isinstance(value, tuple)
+            else value
+        )
 
     @property
     def recordmask(self):
@@ -343,7 +352,7 @@ class MaskedArray(np.ndarray):
             data = source.data
             if keep_mask:
                 mask = (
-                    mask_or(mask, source._mask, shrink=False)
+                    mask_or(mask, source.mask, shrink=False)
                     if mask is not nomask
                     else source._mask
                 )
@@ -484,9 +493,13 @@ class MaskedArray(np.ndarray):
             if isinstance(mask, (tuple, np.void)):
                 return mvoid(data, mask=mask, dtype=self.dtype)
             return masked if mask else data
+        if isinstance(key, str):
+            return MaskedArray(data, mask=mask, hard_mask=self.hardmask)
         return self._wrap(data, mask)
 
     def __setitem__(self, key, x):
+        if isinstance(key, MaskedArray) and key.dtype.kind == "b":
+            key = key.filled(False)
         if x is masked:
             self._mask[key] = True
         else:
@@ -528,6 +541,30 @@ class MaskedArray(np.ndarray):
         if self._baseclass is not np.ndarray:
             shown = shown.view(self._baseclass)
         return str(shown).replace("None", str(masked_print_option))
+
+    def __int__(self):
+        if self.size != 1:
+            raise TypeError("Only length-1 arrays can be converted to Python scalars")
+        if is_masked(self):
+            raise MaskError("Cannot convert masked element to a Python int.")
+        return int(self.item())
+
+    def __float__(self):
+        if self.size != 1:
+            raise TypeError("Only length-1 arrays can be converted to Python scalars")
+        if is_masked(self):
+            import warnings
+
+            warnings.warn(
+                "Warning: converting a masked element to nan.",
+                UserWarning,
+                stacklevel=2,
+            )
+            return float("nan")
+        return float(self.item())
+
+    def choose(self, choices, *more, out=None, mode="raise"):
+        return choose(self, (choices, *more) if more else choices, out, mode)
 
     def __bool__(self):
         if self is masked:
@@ -664,7 +701,13 @@ class _MaskedPrintOption:
 
 masked_print_option = _MaskedPrintOption()
 masked_array = MaskedArray
-masked = masked_singleton = MaskedArray(0.0, mask=True)
+
+
+class MaskedConstant(MaskedArray):
+    """A missing scalar shared by masked array operations."""
+
+
+masked = masked_singleton = MaskedConstant(0.0, mask=True)
 masked._storage = masked._storage.toreadonly()
 masked._mask.setflags(write=False)
 
@@ -778,6 +821,7 @@ def _apply(fn, method, *args, **kw):
     out = kw.pop("out", None)
     name = fn.__name__
     if method == "reduce":
+        kw.setdefault("axis", 0)
         return _reduce(
             dict(
                 add="sum",
@@ -1244,10 +1288,14 @@ def where(condition, x=None, y=None):
     c = filled(condition, False)
     if x is None and y is None:
         return np.where(c)
-    a = np.where(c, getdata(x), getdata(y))
-    return _result(
-        a, np.where(c, getmaskarray(x), getmaskarray(y)) | getmaskarray(condition)
-    )
+    left, right = getdata(x), getdata(y)
+    if x is masked:
+        left = np.zeros((), right.dtype)
+    if y is masked:
+        right = np.zeros((), left.dtype)
+    a = np.where(c, left, right)
+    m = np.where(c, getmaskarray(x), getmaskarray(y)) | getmaskarray(condition)
+    return _result(a, make_mask(m))
 
 
 def put(a, indices, values, mode="raise"):

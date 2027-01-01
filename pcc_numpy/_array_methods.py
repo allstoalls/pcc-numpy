@@ -73,6 +73,19 @@ class ArrayMethods:
         return self.swapaxes(-2, -1)
 
     @property
+    def __array_interface__(self):
+        if self.dtype.hasobject:
+            raise AttributeError("object references have no packed buffer")
+        return dict(
+            version=3,
+            shape=self.shape,
+            strides=None if self.flags.c_contiguous else self.strides,
+            descr=self.dtype.descr,
+            typestr=self.dtype.str,
+            data=(self.ctypes.data, not self.flags.writeable),
+        )
+
+    @property
     def ctypes(self):
         from .ctypeslib import _ArrayCTypes
 

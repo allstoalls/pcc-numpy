@@ -1817,7 +1817,7 @@ class TestShapeBase:
         name = fn.__name__
         assert getattr(np.ma, name) is fn
 
-        assert fn.__module__ == "numpy.ma.extras"
+        assert fn.__module__ == "pcc_numpy.ma.extras"
 
         wrapped = getattr(np, fn.__name__)
         sig_wrapped = inspect.signature(wrapped)

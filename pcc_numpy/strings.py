@@ -25,6 +25,24 @@ def _string_op(fn, *args, dtype=None, parts=False):
     return finish(asarray(results, dtype).reshape(arrays_shape))
 
 
+def _vec_string(a, dtype, method, args=()):
+    from ._dtype import dtype as descriptor
+
+    a = asarray(a)
+    dt = descriptor(dtype)
+    if a.dtype.kind not in "SUT" or not isinstance(args, tuple):
+        raise TypeError("string operation requires strings and a tuple of arguments")
+    op = getattr(bytes if a.dtype.kind == "S" else str, method)
+
+    def call(*values):
+        result = op(*values)
+        if isinstance(result, (bytes, str)) and dt.kind in "biufc":
+            raise TypeError("invalid result type")
+        return result
+
+    return _string_op(call, a, *args, dtype=dt)
+
+
 def _method(name):
     def method(a, *args, **kw):
         dt = (

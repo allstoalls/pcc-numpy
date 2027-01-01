@@ -527,6 +527,8 @@ def __getattr__(name):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+from .strings import _vec_string as _vec_string
+
 __all__ = [
     "False_",
     "ScalarType",

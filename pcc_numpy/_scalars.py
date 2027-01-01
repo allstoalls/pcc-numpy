@@ -487,7 +487,14 @@ class _IntValue(_Value):
 
 
 class bool_(_Value, generic):
-    pass
+    def __eq__(self, other):
+        if isinstance(other, (list, tuple)):
+            from ._ops import equal
+
+            return equal(self, other)
+        return super().__eq__(other)
+
+    __hash__ = _Value.__hash__
 
 
 class int8(_IntValue, signedinteger):

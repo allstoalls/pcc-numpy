@@ -139,6 +139,7 @@ def assert_no_warnings(*args, **kwargs):
 
 
 from ._support import (
+    requires_memory as requires_memory,
     KnownFailureException,
     IgnoreException,
     assert_string_equal,
@@ -305,6 +306,10 @@ def assert_array_compare(
             and abs(a) == float("inf")
         ):
             return True
+        if isinstance(a, (int, float, complex)) and isinstance(
+            b, (int, float, complex)
+        ):
+            return asarray(comparison(asarray([a]), asarray([b]))).all()
         return comparison(a, b)
 
     _check(x, y, check, header + " " + err_msg, strict)
