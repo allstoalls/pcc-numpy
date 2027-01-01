@@ -1,5 +1,7 @@
 """Array ownership, indexing and constructors."""
 
+import sys
+
 from ._array_methods import ArrayMethods
 from ._advanced import Selection, is_advanced
 from ._axes import normalize_axis_index, normalize_axis_tuple
@@ -491,7 +493,18 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
 
         if isinstance(copy, _CopyMode):
             raise ValueError("copy must be a boolean")
+        if isinstance(dtype, type) and issubclass(dtype, _dtype):
+            dtype = dtype()
         target = dtype if isinstance(dtype, _dtype) else _dtype(dtype)
+        if target.subdtype:
+            return _expand_subarray(self, target, order)
+        if (
+            target.kind == "V"
+            and target.fields is None
+            and self.dtype.fields
+            and len(self.dtype.names) > 1
+        ):
+            raise TypeError("cannot cast a multi-field record to a scalar void")
         if target.kind == "V" and not target.itemsize and target.fields is None:
             target = _dtype(f"V{self.itemsize}")
         if target.kind in "mM" and target.unit == "generic":
@@ -535,6 +548,12 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
                     )
                 )
             )
+        if self.dtype.kind == "M" and target.kind in "SU":
+            limit = target.itemsize // (4 if target.kind == "U" else 1)
+            if any(len(str(x)) > limit for x in self.flat):
+                raise RuntimeError(
+                    "datetime string is too long for the requested dtype"
+                )
         if casting == "same_value":
             if self.dtype.kind not in "biufc" or target.kind not in "biufc":
                 raise TypeError("same_value casting requires numeric dtypes")
@@ -753,7 +772,15 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         if (self.dtype.fields is not None or self.dtype.kind == "O") and not isinstance(
             value, ndarray
         ):
-            source = asarray(value, self.dtype)
+            if (
+                self.dtype.kind == "O"
+                and len(shape) == 1
+                and isinstance(value, (list, tuple))
+            ):
+                source = ndarray((len(value),), object)
+                source._storage.raw[:] = value
+            else:
+                source = asarray(value, self.dtype)
         else:
             source = asarray(value)
         if full_mask and source.ndim > 1:
@@ -1124,38 +1151,124 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         return ptp(self, *args, **kwargs)
 
 
-def _flatten(value, flat, record):
+def _nested_view(value):
+    if (
+        isinstance(
+            value,
+            (
+                generic,
+                str,
+                bytes,
+                type,
+                int,
+                float,
+                complex,
+                ndarray,
+                list,
+                tuple,
+                range,
+                dict,
+            ),
+        )
+        or value is None
+    ):
+        return value
+    if isinstance(value, memoryview) or any(
+        hasattr(value, k)
+        for k in ("__array__", "__array_struct__", "__array_interface__")
+    ):
+        return asarray(value)
+    if hasattr(value, "__getitem__") and hasattr(value, "__len__"):
+        try:
+            n = len(value)
+        except (MemoryError, RecursionError):
+            raise
+        except Exception:
+            return value
+        return [value[i] for i in range(n)]
+    return value
+
+
+def _flatten(value, flat, record, depth=0):
+    original = value
+    value = _nested_view(value)
     if isinstance(value, ndarray):
+        if depth + value.ndim > 64:
+            raise ValueError(
+                "requested array would exceed the maximum number of dimensions"
+            )
+        if value.size > sys.maxsize // 8:
+            raise MemoryError("array is too large for a Python list")
+        if depth and not value.ndim:
+            if isinstance(original, memoryview):
+                raise ValueError("cannot nest a scalar memoryview")
+            if (
+                type(value).__float__ is not ndarray.__float__
+                and value.dtype.kind == "f"
+            ):
+                flat.append(float(value))
+                return ()
         flat.extend(value.flat)
         return value.shape
-    if not isinstance(value, (list, tuple, range)) or (
-        record and isinstance(value, tuple)
+    if (
+        not isinstance(value, (tuple, list, range))
+        or record
+        and isinstance(value, tuple)
     ):
         flat.append(value)
         return ()
+    if depth >= 64:
+        raise ValueError(
+            "requested array would exceed the maximum number of dimensions"
+        )
+    length = len(value)
     inner = None
-    for part in value:
-        shape = _flatten(part, flat, record)
+    cached = []
+    for i, part in enumerate(value):
+        if isinstance(part, ndarray):
+            cached.append((i, part))
+        shape = _flatten(part, flat, record, depth + 1)
+        if type(value) is list and len(value) != length:
+            raise RuntimeError("sequence changed length during array construction")
         if inner is not None and inner != shape:
             raise ValueError("ragged arrays are unsupported")
         inner = shape
-    return (len(value),) + (inner or ())
+    if any(value[i] is not item for i, item in cached):
+        raise RuntimeError("array changed during sequence conversion")
+    return (length,) + (inner or ())
 
 
 def _object_shape(value):
-    # Walk one axis at a time. At the first disagreement the remaining
-    # sequences become object references, preserving their identity.
+    # Unpack only complete levels. Keep original objects if the next
+    # level is ragged, even for objects providing an array protocol.
     items = [value]
     shape = ()
-    while items and all(
-        isinstance(item, (list, tuple, range, ndarray)) and getattr(item, "ndim", 1) > 0
-        for item in items
-    ):
-        size = len(items[0])
-        if any(len(item) != size for item in items):
+    while len(shape) < 64 and items:
+        rows = [_nested_view(x) for x in items]
+        if not all(
+            isinstance(x, (list, tuple, range, ndarray)) and getattr(x, "ndim", 1) > 0
+            for x in rows
+        ):
             break
-        shape += (size,)
-        items = [part for item in items for part in item]
+        n = len(rows[0])
+        if any(len(x) != n for x in rows):
+            break
+        ranks = {x.ndim for x in rows if isinstance(x, ndarray)}
+        if len(ranks) > 1 or (
+            not n
+            and ranks
+            and max(ranks) > 1
+            and any(not isinstance(x, ndarray) for x in rows)
+        ):
+            raise ValueError(
+                "could not broadcast a nested array into an object sequence"
+            )
+        shape += (n,)
+        items = [v for x in rows for v in x]
+    if len(shape) == 64:
+        items = [
+            v.item() if isinstance(v, ndarray) and v.size == 1 else v for v in items
+        ]
     return shape, items
 
 
@@ -1171,10 +1284,29 @@ def _inferred(flat):
     return dt
 
 
+def _expand_subarray(obj, dt, order):
+    result = ndarray(obj.shape + dt.shape, dt.base, order="F" if order == "F" else "C")
+    result[...] = obj.reshape(obj.shape + (1,) * len(dt.shape))
+    return result
+
+
 def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
+    if isinstance(dtype, type) and issubclass(dtype, _dtype):
+        dtype = dtype()
     if isinstance(dtype, str) and dtype == "c":
-        if isinstance(obj, (bytes, str)):
-            obj = [obj[i : i + 1] for i in range(len(obj))]
+
+        def split_chars(item, depth):
+            if depth > 64:
+                raise ValueError(
+                    "requested array would exceed the maximum number of dimensions"
+                )
+            if isinstance(item, (bytes, str)):
+                return [item[i : i + 1] for i in range(len(item))]
+            if isinstance(item, (tuple, list)):
+                return [split_chars(v, depth + 1) for v in item]
+            return item
+
+        obj = split_chars(obj, 0)
     if order not in ("K", "C", "A", "F"):
         raise ValueError("invalid order")
     dt = (
@@ -1197,7 +1329,11 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
     if isinstance(obj, memoryview):
         from ._io import frombuffer
 
-        if obj.c_contiguous:
+        if obj.format.endswith("O"):
+            from ._interop import object_buffer
+
+            obj = object_buffer(obj)
+        elif obj.c_contiguous:
             obj = frombuffer(obj, dtype=obj.format).reshape(obj.shape)
         else:
             obj = array(obj.tolist(), dtype=obj.format)
@@ -1228,12 +1364,18 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
             if fields == [("", interface["typestr"])]:
                 fields = None
             view_dt = _dtype(fields or interface["typestr"])
-            if view_dt.hasobject or view_dt.itemsize != base.itemsize:
+            if (
+                view_dt.hasobject and view_dt != base.dtype
+            ) or view_dt.itemsize != base.itemsize:
                 raise TypeError("incompatible record layout")
             strides = interface.get("strides")
             if strides is not None and tuple(strides) != base.strides:
                 raise ValueError("array interface strides differ from the owner")
-            obj = base._byte_view(view_dt, base.shape, base.strides)
+            obj = (
+                base._view(base.shape, base._strides, base._offset)
+                if view_dt.hasobject
+                else base._byte_view(view_dt, base.shape, base.strides)
+            )
             if readonly or base.dtype.kind == "T":
                 obj._storage = obj._storage.toreadonly()
         elif (
@@ -1253,27 +1395,38 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
         if not isinstance(obj, ndarray):
             raise TypeError("__array__ must return a pcc_numpy array")
     if isinstance(obj, ndarray):
-        if (
-            dt is not None
-            and not dt.itemsize
-            and dt.kind in "SU"
-            and obj.dtype.kind == dt.kind
-        ):
-            dt = obj.dtype
+        if dt is not None and not dt.itemsize and dt.kind in "SU":
+            from ._dtype import _chars
+
+            width = _chars(obj.dtype) or max(
+                (len(v) if isinstance(v, bytes) else len(str(v)) for v in obj.flat),
+                default=0,
+            )
+            dt = _dtype(dt.kind + str(width or obj.itemsize or 1))
         dt = dt or obj.dtype
+        if dt.subdtype:
+            if copy is False:
+                raise ValueError("subarray conversion requires a copy")
+            return _expand_subarray(obj, dt, order)
+
         if (
             copy is not True
             and dt == obj.dtype
             and (dt.kind != "T" or dt is obj.dtype)
             and (order in ("K", "A") or obj.flags[order])
         ):
-            if subok or type(obj) is ndarray:
+            if (subok or type(obj) is ndarray) and (
+                dt is obj.dtype
+                or not isinstance(dtype, _dtype)
+                and dt.char == obj.dtype.char
+            ):
                 result = obj
             else:
                 result = ndarray._view(
                     obj, obj.shape, obj._strides, obj._offset, subok=False
                 )
                 result._base = obj
+                result._dtype = dt
         else:
             if copy is False:
                 raise ValueError(
@@ -1291,7 +1444,11 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
         if dt is not None and dt.kind == "O":
             shape, flat = _object_shape(obj)
         else:
-            shape = _flatten(obj, flat, dt is not None and dt.fields is not None)
+            shape = _flatten(
+                obj,
+                flat,
+                dt is not None and (dt.fields is not None or dt.subdtype is not None),
+            )
         if dt is None:
             dt = _inferred(flat)
             if dt.kind == "O":
@@ -1313,10 +1470,26 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
         if dt.kind in "mM" and dt.unit == "generic":
             unit = discover_unit(flat, dt.kind == "M")
             dt = _dtype(f"{dt.kind}8[{unit}]")
+        if dt.subdtype:
+            from ._indexing import ndindex
+
+            result = ndarray(
+                shape + dt.shape, dt.base, order="F" if order == "F" else "C"
+            )
+            for idx, cell in zip(ndindex(shape), flat, strict=True):
+                result[idx] = cell
+            return result
         result = ndarray(shape, dt)
         flags = set()
+        scalar_cast = (
+            isinstance(obj, generic)
+            and dt.kind in "biufcmM"
+            and dt.kind != obj.dtype.kind
+        )
         for index, value in enumerate(flat):
-            result._storage[index] = cast_for_write(dt, value, flags)
+            result._storage[index] = cast_for_write(
+                dt, value, flags, casting=scalar_cast
+            )
         if flags:
             report(flags, "cast")
     if order == "F" and not result.flags.f_contiguous:

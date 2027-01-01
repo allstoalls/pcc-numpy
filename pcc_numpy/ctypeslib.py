@@ -121,6 +121,37 @@ def load_library(libname, loader_path):
     raise OSError(f"no file with expected extension for {name}")
 
 
+def _buffer_address(buf):
+    if memoryview(buf).readonly:
+
+        class PyBuffer(ctypes.Structure):
+            _fields_ = [
+                ("buf", ctypes.c_void_p),
+                ("obj", ctypes.c_void_p),
+                ("len", ctypes.c_ssize_t),
+                ("itemsize", ctypes.c_ssize_t),
+                ("readonly", ctypes.c_int),
+                ("ndim", ctypes.c_int),
+                ("format", ctypes.c_void_p),
+                ("shape", ctypes.c_void_p),
+                ("strides", ctypes.c_void_p),
+                ("suboffsets", ctypes.c_void_p),
+                ("internal", ctypes.c_void_p),
+            ]
+
+        info = PyBuffer()
+        ctypes.pythonapi.PyObject_GetBuffer(
+            ctypes.py_object(buf), ctypes.byref(info), 0
+        )
+        try:
+            start = info.buf
+        finally:
+            ctypes.pythonapi.PyBuffer_Release(ctypes.byref(info))
+    else:
+        start = ctypes.addressof(ctypes.c_char.from_buffer(buf))
+    return start
+
+
 class _ArrayCTypes:
     def __init__(self, a):
         self._array = a
@@ -137,33 +168,7 @@ class _ArrayCTypes:
             if a.dtype.kind != "O" or not hasattr(buf, "pointers"):
                 raise TypeError("structured object arrays have no packed pointer table")
             buf = buf.pointers()
-        if memoryview(buf).readonly:
-
-            class PyBuffer(ctypes.Structure):
-                _fields_ = [
-                    ("buf", ctypes.c_void_p),
-                    ("obj", ctypes.c_void_p),
-                    ("len", ctypes.c_ssize_t),
-                    ("itemsize", ctypes.c_ssize_t),
-                    ("readonly", ctypes.c_int),
-                    ("ndim", ctypes.c_int),
-                    ("format", ctypes.c_void_p),
-                    ("shape", ctypes.c_void_p),
-                    ("strides", ctypes.c_void_p),
-                    ("suboffsets", ctypes.c_void_p),
-                    ("internal", ctypes.c_void_p),
-                ]
-
-            info = PyBuffer()
-            ctypes.pythonapi.PyObject_GetBuffer(
-                ctypes.py_object(buf), ctypes.byref(info), 0
-            )
-            try:
-                start = info.buf
-            finally:
-                ctypes.pythonapi.PyBuffer_Release(ctypes.byref(info))
-        else:
-            start = ctypes.addressof(ctypes.c_char.from_buffer(buf))
+        start = _buffer_address(buf)
         return start + a._storage.offset + a._offset * a._storage.pitch
 
     def data_as(self, obj):

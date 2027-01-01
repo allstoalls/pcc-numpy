@@ -14,6 +14,15 @@ class NumPyComparison(unittest.TestCase):
         self.assertEqual(actual.strides, expected.strides)
         self.assertEqual(actual.tolist(), expected.tolist())
 
+    def test_sequence_casting(self):
+        def observe(m):
+            a = m.array([1, 2])
+            b = m.array([[(1,), (2,)], a], dtype="2i")
+            c = m.array([m.array([b"abc", b""])], dtype="S")
+            return b.tolist(), b.shape, c.tolist(), c.dtype.str
+
+        self.assertEqual(observe(np), observe(ref))
+
     def test_shape_functions(self):
         for name in ("atleast_1d", "atleast_2d", "atleast_3d"):
             args = (1, [], [1, 2], [[1.5], [2]], [[[1]]])

@@ -29,8 +29,27 @@ class ArrayMethods:
 
     def __buffer__(self, flags, /):
         """Expose live storage to memoryview on Python 3.12 and later."""
-        # memoryview.cast cannot express complex and object formats.
-        # Reject those requests so consumers can use the array protocol.
+        # Object memoryviews borrow the owner's read-only pointer table.
+        # Keep the references alive even after the original name goes away.
+        if (
+            self.dtype.kind == "O"
+            and self.flags.c_contiguous
+            and hasattr(self._storage.raw, "pointers")
+        ):
+            import ctypes
+
+            if flags & 1:
+                raise BufferError(
+                    "object references cannot be written through a memoryview"
+                )
+            pointers = (ctypes.py_object * self.size).from_buffer(
+                self._storage.raw.pointers(), self._offset * self.itemsize
+            )
+            from ._interop import _object_exports
+
+            pointers._array_owner = self
+            _object_exports[ctypes.addressof(pointers)] = self
+            return memoryview(pointers).toreadonly()
         if self.dtype.hasobject or (
             self._storage.typed is None and self.dtype.kind not in "USV"
         ):
@@ -91,7 +110,9 @@ class ArrayMethods:
 
     @property
     def __array_interface__(self):
-        if isinstance(self._storage.raw, list):
+        if isinstance(self._storage.raw, list) and not hasattr(
+            self._storage.raw, "pointers"
+        ):
             raise AttributeError("object references have no packed buffer")
         return _ArrayInterface(
             self,
@@ -100,7 +121,12 @@ class ArrayMethods:
             strides=None if self.flags.c_contiguous else self.strides,
             descr=self.dtype.descr,
             typestr=self.dtype.str,
-            data=(self.ctypes.data, not self.flags.writeable or self.dtype.kind == "T"),
+            data=(
+                self.ctypes.data,
+                not self.flags.writeable
+                or self.dtype.hasobject
+                or self.dtype.kind == "T",
+            ),
         )
 
     @property

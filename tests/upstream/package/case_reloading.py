@@ -53,13 +53,13 @@ def test_full_reimport():
     # This is generally unsafe, especially, since we also reload the C-modules.
     code = textwrap.dedent(r"""
         import sys
-        import numpy as np
+        import pcc_numpy as np
 
-        for k in [k for k in sys.modules if k.startswith('numpy')]:
+        for k in [k for k in sys.modules if k.startswith('pcc_numpy')]:
             del sys.modules[k]
 
         try:
-            import numpy as np
+            import pcc_numpy as np
         except ImportError as err:
             if str(err) != "cannot load module more than once per process":
                 raise SystemExit(f"Unexpected ImportError: {err}")

@@ -8,7 +8,7 @@ files. Parametrization changes the number of cases that pytest runs.
 ## What runs
 
 Each group runs whole files. The [group list](../tools/numpy_upstream.py)
-and the `group` column in the inventory identify the 102 files enabled in CI.
+and the `group` column in the inventory identify the 104 files enabled in CI.
 Run one group at a time in a fresh interpreter. The runner requires an
 environment without NumPy and disables automatic pytest plugin loading.
 Python 3.14 provides the Python-level buffer protocol used by the Unicode tests.
@@ -35,11 +35,12 @@ python -S -m unittest tests.test_reference_vectors tests.test_inventory
 | scalars | 15 | NEP 50 promotions, constructors, array protocols, typing, records, masks, shared memory and einsum |
 | precision | 7 | Unary half-precision loops, complex special values, indexing, identity tables, numeric types, strides and warnings |
 | sampling | 5 | Seeded distributions, output buffers, broadcast bounds, state restoration and legacy random streams |
-| casting | 6 | Array construction, casting methods, exact-value checks, extended integers and argument conversion |
+| casting | 8 | Lazy import, nested arrays, array construction, casting methods, exact-value checks, extended integers and argument conversion |
 
 Each test retains its assertions, tolerance, parameters and pytest marks.
 The generator redirects imports and qualified package names in checks of
-`__module__` and in pytest warning filters. Imports of `pickle` use
+`__module__` and in pytest warning filters. The same namespace change
+applies to imports and module lookups in embedded subprocess code. Imports of `pickle` use
 [pcc_numpy._pickle](../pcc_numpy/_pickle.py), which resolves NumPy globals
 through the same unpickler as `load(..., allow_pickle=True)`. Serialization
 uses the standard library. Embedded pickle bytes and all other literals
@@ -57,7 +58,7 @@ the implementation has no SIMD dispatch. The upstream AVX and SVML cases
 retain their platform skips. The independent vector checks above run on
 all platforms.
 
-Twelve enabled files originally import native modules. The replacements
+Thirteen enabled files originally import native modules. The replacements
 exercise Python arithmetic, descriptor resolution, sequence indexing, argument
 conversion, object identity and rational scalars. Passing these helpers does
 not establish NumPy C ABI compatibility. Python's ctypes supplies pointer
@@ -70,8 +71,8 @@ but the exported snapshot cannot reflect those updates.
 
 ## Scope of the mirror
 
-- `pending` marks the other 42 mirrored test modules. These files have not
-  passed as a group. The `native_imports` column flags 19 of these files with
+- `pending` marks the other 40 mirrored test modules. These files have not
+  passed as a group. The `native_imports` column flags 18 of these files with
   explicit imports of native NumPy modules such as `_multiarray_tests`.
   This includes function-local imports. Dynamic imports and indirect
   dependencies can impose additional requirements.

@@ -222,6 +222,19 @@ class _ArrayStruct(c.Structure):
 
 
 _struct_owners = {}
+_object_exports = weakref.WeakValueDictionary()
+
+
+def object_buffer(view):
+    from .ctypeslib import _buffer_address
+
+    owner = _object_exports.get(_buffer_address(view))
+    if owner is None or owner.nbytes != view.nbytes:
+        raise ValueError("unowned object buffer")
+    result = owner._view(owner.shape, owner._strides, owner._offset)
+    if view.readonly:
+        result._storage = result._storage.toreadonly()
+    return result
 
 
 @c.PYFUNCTYPE(None, c.c_void_p)
@@ -232,7 +245,9 @@ def _release_struct(capsule, valid=_valid, pointer=_pointer, owners=_struct_owne
 
 def array_struct(a):
     """Pin a byte buffer and its dimensions for the lifetime of the capsule."""
-    if a.dtype.hasobject or a.dtype.kind == "T":
+    if (
+        a.dtype.hasobject and not hasattr(a._storage.raw, "pointers")
+    ) or a.dtype.kind == "T":
         raise AttributeError("array has no exportable fixed-width buffer")
     vector = c.c_ssize_t * a.ndim
     flags = (
@@ -240,7 +255,7 @@ def array_struct(a):
         | (int(a.flags.f_contiguous) << 1)
         | (int(a.flags.aligned) << 8)
         | (int(a.dtype.isnative) << 9)
-        | (int(not a._storage.readonly) << 10)
+        | (int(not a._storage.readonly and not a.dtype.hasobject) << 10)
     )
     fields = a.dtype.descr if a.dtype.fields is not None else None
     if fields is not None:
@@ -260,7 +275,8 @@ def array_struct(a):
     from ._array import ndarray
 
     owner = ndarray._view(a, a.shape, a._strides, a._offset, subok=False)
-    _struct_owners[address] = (info, owner, memoryview(a._storage.raw))
+    backing = a._storage.raw.pointers() if a.dtype.hasobject else a._storage.raw
+    _struct_owners[address] = (info, owner, memoryview(backing))
     try:
         return _new(address, None, _release_struct)
     except BaseException:

@@ -2086,7 +2086,7 @@ def test_buffered_cast_error_paths_unraisable():
     # probably be cleaned out in the future to check for
     # pytest.PytestUnraisableExceptionWarning:
     code = textwrap.dedent("""
-        import numpy as np
+        import pcc_numpy as np
 
         it = np.nditer((np.array(1, dtype="i"),), op_dtypes=["S1"],
                        op_flags=["writeonly"], casting="unsafe", flags=["buffered"])

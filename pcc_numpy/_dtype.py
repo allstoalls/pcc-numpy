@@ -630,7 +630,7 @@ class dtype(metaclass=_DTypeMeta):
             if not isinstance(value, tuple):
                 value = (value,) * len(self.names)
             return tuple(
-                t.convert(x, casting)
+                cast_for_write(t, x, set(), casting=casting)
                 for (t, _), x in zip(self.fields.values(), value, strict=True)
             )
         if self.subdtype:
@@ -671,6 +671,9 @@ class dtype(metaclass=_DTypeMeta):
         if k == "b":
             return bool(value)
         if k in "mM":
+            if isinstance(value, s.generic) and value.dtype.kind in "biufc":
+                value = value.item()
+                casting = True
             if casting and isinstance(value, complex):
                 value = value.real
             if casting and isinstance(value, float) and not -_INF < value < _INF:
@@ -688,6 +691,10 @@ class dtype(metaclass=_DTypeMeta):
                 ticks = rescale(ticks, src, self.unit, True)
                 return (ticks + (1 << 63)) % (1 << 64) - (1 << 63)
             return int(self.type(value, self.unit))
+        if k in "SU" and isinstance(value, timedelta64):
+            value = int(value)
+        if k in "SU" and isinstance(value, s.void) and value.dtype.fields is not None:
+            value = str(value.item())
         if k == "U":
             return (value.decode("ascii") if isinstance(value, bytes) else str(value))[
                 : self.itemsize // 4
@@ -765,7 +772,19 @@ def cast_for_write(dt, value, flags, *, casting=False):
         value = value.decode("ascii")
     scalar = isinstance(value, s.generic)
     if scalar:
-        value = value.item()
+        if isinstance(value, (datetime64, timedelta64)) and (
+            casting or dt.kind in "fc"
+        ):
+            value = int(value)
+        elif not casting and dt.kind == "i":
+            number = value.item()
+            if isinstance(number, (int, float)) and not -(1 << 63) <= number < 1 << 63:
+                if number != number:
+                    raise ValueError("cannot convert float NaN to integer")
+                raise OverflowError("integer out of range")
+            value = number
+        else:
+            value = value.item()
         casting = True
     if dt.kind in "iu" and (casting or scalar):
         real = value.real if isinstance(value, complex) else value

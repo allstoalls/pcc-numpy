@@ -296,6 +296,12 @@ def time_parts(value, date):
 def discover_unit(values, date):
     unit = "generic"
     for value in values:
+        if (
+            isinstance(value, generic)
+            and not isinstance(value, _Time)
+            and value.dtype.kind in "iufcb"
+        ):
+            continue
         if isinstance(value, int) and not isinstance(value, _Time):
             continue
         _, source = time_parts(value, date)

@@ -52,7 +52,7 @@ GROUPS = {
         random/generator_mt19937_regressions random/smoke
     """.split(),
     "casting": """
-        _core/api _core/argparse _core/arraymethod _core/casting_unittests
+        _core/api _core/argparse _core/arraymethod _core/casting_unittests _core/array_coercion package/lazyloading
         _core/conversion_utils _core/extint128
     """.split(),
     "scalars": """
@@ -128,7 +128,33 @@ def relocate(data):
             )
 
     for node in ast.walk(ast.parse(data)):
-        if isinstance(node, ast.ImportFrom) and not node.level and node.module:
+        if (
+            isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "code" for t in node.targets)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Attribute)
+            and node.value.func.attr == "dedent"
+            and node.value.args
+            and isinstance(node.value.args[0], ast.Constant)
+        ):
+            # The subprocess program is source code too. Limit replacements
+            # to imports and module lookups, keeping result literals intact.
+            arg = node.value.args[0]
+            start = starts[arg.lineno - 1] + arg.col_offset
+            stop = starts[arg.end_lineno - 1] + arg.end_col_offset
+            part = data[start:stop]
+            part = re.sub(
+                rb"(?m)^([ \t]*(?:from|import)[ \t]+)numpy(?=[. \t])",
+                rb"\1pcc_numpy",
+                part,
+            )
+            part = re.sub(
+                rb"""((?:find_spec\(|sys\.modules\[|\.startswith\()["'])numpy(?=["'])""",
+                rb"\1pcc_numpy",
+                part,
+            )
+            edits.append((start, stop, part))
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
             start = starts[node.lineno - 1] + node.col_offset
             if not (node.module == "numpy" or node.module.startswith("numpy.")):
                 continue

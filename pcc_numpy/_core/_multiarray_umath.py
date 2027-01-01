@@ -13,6 +13,7 @@ from .._layout import size_of
 
 # The Python loops have no architecture-specific SIMD dispatch.
 __cpu_features__ = {}
+MAXDIMS = 64
 PZERO = 0.0
 NZERO = -0.0
 
@@ -379,3 +380,20 @@ def _get_castingimpl(source, target, /):
     ):
         raise TypeError("expected two dtype classes")
     return _CastingMethod(source, target)
+
+
+def _discover_array_parameters(obj, dtype=None):
+    """Resolve a descriptor and shape before allocating a destination buffer."""
+    from .._array import _object_shape, _flatten, _inferred
+
+    if isinstance(dtype, type) and issubclass(dtype, descriptor):
+        code = dtype._code
+        dt = descriptor({"S": "S1", "U": "U1", "V": "V8"}.get(code, code))
+    else:
+        dt = None if dtype is None else descriptor(dtype)
+    if dt is not None and dt.kind == "O":
+        shape, values = _object_shape(obj)
+    else:
+        values = []
+        shape = _flatten(obj, values, dt is not None and dt.fields is not None)
+    return dt or _inferred(values), shape

@@ -6293,7 +6293,7 @@ class TestResize:
     @pytest.mark.skipif(IS_PYPY, reason="The method always raises")
     def test_check_reference_module_scope(self):
         code = textwrap.dedent("""
-            import numpy as np
+            import pcc_numpy as np
 
             # See gh-30991
             a = np.array([[0, 1], [2, 3]], order='C')

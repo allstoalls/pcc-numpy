@@ -4,6 +4,27 @@ import pcc_numpy as np
 
 
 class ArrayTests(unittest.TestCase):
+    def test_nested_array_protocols(self):
+        class Wrap:
+            def __array__(self, dtype=None, copy=None):
+                return np.array([2, 3], dtype=dtype)
+
+        self.assertEqual(np.array([Wrap(), Wrap()]).tolist(), [[2, 3], [2, 3]])
+        a = np.array([3, 4])
+        owner = np.asarray(a, dtype=np.dtype(a.dtype, metadata={"tag": 42}))
+        self.assertTrue(np.shares_memory(a, owner))
+        self.assertEqual(owner.dtype.metadata, {"tag": 42})
+        out = np.empty(1, object)
+        out[:] = [a]
+        self.assertIs(out[0], a)
+        loop = []
+        loop.append(loop)
+        recursive = np.array(loop, dtype=object)
+        self.assertEqual(recursive.ndim, 64)
+        self.assertIs(recursive.item(), loop)
+        self.assertRaises(ValueError, np.array, loop)
+        self.assertEqual(a.astype("(2,2)f").shape, (2, 2, 2))
+
     def test_storage_and_conversion(self):
         a = np.array([[1, 2], [3, 4]])
         self.assertEqual((a.shape, a.strides, a.size), ((2, 2), (16, 8), 4))
