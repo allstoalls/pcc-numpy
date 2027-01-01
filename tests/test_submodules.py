@@ -12,6 +12,22 @@ from pcc_numpy.lib import recfunctions as rf
 
 
 class Modules(unittest.TestCase):
+    def test_record_storage_and_pickle(self):
+        rows = np.zeros(3, dtype=[("tag", "u1"), ("xy", ">f4", 2)])
+        rows[::-1]["xy"][:] = [[1, 2], [3, 4], [5, 6]]
+        rows[0]["xy"][0] = 7
+        rows[1]["tag"] = 9
+        self.assertEqual(rows["xy"].strides, (9, 4))
+        self.assertEqual(rows["xy"].tolist(), [[7, 6], [3, 4], [1, 2]])
+        self.assertEqual(rows["tag"].tolist(), [0, 9, 0])
+        objects = np.array(
+            [("v", (3, 4))],
+            dtype=[("key", object), ("value", [("x", int), ("y", int)])],
+        )
+        restored = pickle.loads(pickle.dumps(objects[0]))
+        self.assertEqual(restored.item(), ("v", (3, 4)))
+        self.assertEqual(restored.dtype, objects.dtype)
+
     def test_prime_and_real_transforms(self):
         x = np.arange(101, dtype=float)[::-1]
         for norm in (None, "ortho", "forward"):

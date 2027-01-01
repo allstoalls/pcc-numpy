@@ -107,9 +107,24 @@ def fromrecords(
     if isinstance(recList, np.ndarray) and recList.dtype.names:
         dtype = dtype or recList.dtype
         recList = recList.tolist()
-    rows = [tuple(row) for row in recList]
+
+    def rows_of(values):
+        for entry in values:
+            if (
+                isinstance(entry, list)
+                and entry
+                and isinstance(entry[0], (tuple, list))
+            ):
+                yield list(rows_of(entry))
+            else:
+                yield tuple(entry)
+
+    rows = list(rows_of(recList))
     if dtype is None and formats is None:
-        formats = [np.asarray(col).dtype for col in zip(*rows, strict=True)]
+        leaves = rows
+        while leaves and isinstance(leaves[0], list):
+            leaves = [record for group in leaves for record in group]
+        formats = [np.asarray(col).dtype for col in zip(*leaves, strict=True)]
     dt = _spec(dtype, formats, names, titles, aligned, byteorder)
     a = np.array(rows, dtype=dt)
     if shape is not None:

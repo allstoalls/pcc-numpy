@@ -142,11 +142,14 @@ class Buffer:
         self.components = None
         self.typed = None
         self.path = ()
+        self.columns = None
         if (
             not isinstance(raw, list)
             and dt.isnative
             and not offset
             and self.pitch == dt.itemsize
+            and dt.itemsize
+            and not len(raw) % dt.itemsize
         ):
             code = {"l": "q", "L": "Q"}.get(dt.char, dt.char)
             if code in "bBhHiIqQfd?":
@@ -167,6 +170,8 @@ class Buffer:
             value = self.raw[i]
             for field in self.path:
                 value = value[field]
+            if self.columns is not None:
+                value = tuple(value[j] for j in self.columns)
             return value
         return _decode(self.raw, self.offset + i * self.pitch, self.dtype)
 
@@ -179,6 +184,14 @@ class Buffer:
             self.components[2 * i] = value.real
             self.components[2 * i + 1] = value.imag
         elif isinstance(self.raw, list):
+            if self.columns is not None:
+                previous = self.raw[i]
+                for field in self.path:
+                    previous = previous[field]
+                merged = list(previous)
+                for j, v in zip(self.columns, value, strict=True):
+                    merged[j] = v
+                value = tuple(merged)
             if self.path:
                 record = self.raw[i]
                 parents = []
@@ -195,14 +208,33 @@ class Buffer:
         view = Buffer(dt, 0, self.raw, self.offset + offset, self.pitch, self.readonly)
         if isinstance(self.raw, list) and self.dtype.fields is not None:
             index = next(
-                i
-                for i, field in enumerate(self.dtype.fields.values())
-                if field == (dt, offset)
+                (
+                    i
+                    for i, field in enumerate(self.dtype.fields.values())
+                    if field == (dt, offset)
+                ),
+                None,
             )
-            view.path = self.path + (index,)
+            if index is not None:
+                view.path = self.path + (
+                    (self.columns[index] if self.columns is not None else index),
+                )
+            elif not offset and dt.names is not None:
+                view.path = self.path
+                columns = (
+                    self.columns
+                    if self.columns is not None
+                    else range(len(self.dtype.names))
+                )
+                view.columns = tuple(
+                    columns[self.dtype.names.index(k)] for k in dt.names
+                )
+            else:
+                raise TypeError("object views require compatible record fields")
         return view
 
     def toreadonly(self):
         view = Buffer(self.dtype, 0, self.raw, self.offset, self.pitch, True)
         view.path = self.path
+        view.columns = self.columns
         return view

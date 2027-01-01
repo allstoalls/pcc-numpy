@@ -646,6 +646,11 @@ class void(bytes, flexible):
                 raise TypeError(
                     f"void: descr must be a `void` dtype, got {dt.subdtype or dt}"
                 )
+            if dt.hasobject:
+                scalar = bytes.__new__(cls)
+                scalar._dtype = dt
+                scalar._values = dt.convert(value)
+                return scalar
             if dt.fields is not None:
                 rec = ndarray((), dt)
                 rec[()] = value.item() if isinstance(value, ndarray) else value
@@ -660,7 +665,23 @@ class void(bytes, flexible):
     def dtype(self):
         return self._dtype
 
+    @classmethod
+    def _from_view(cls, view):
+        value = bytes.__new__(cls, b"" if view.dtype.hasobject else view.tobytes())
+        value._dtype = view.dtype
+        value._view = view
+        return value
+
+    def _array_view(self):
+        if hasattr(self, "_view"):
+            return self._view
+        return super()._array_view()
+
     def item(self):
+        if hasattr(self, "_view"):
+            return self._view.item()
+        if self.dtype.hasobject:
+            return self._values
         if self.dtype.fields is None:
             return bytes(self)
         from ._storage import Buffer
@@ -670,13 +691,44 @@ class void(bytes, flexible):
     def __getitem__(self, key):
         if self.dtype.fields is None:
             return super().__getitem__(key)
+        if hasattr(self, "_view"):
+            field = self._view[key if isinstance(key, str) else self.dtype.names[key]]
+            return field if field.ndim else field[()]
         index = self.dtype.names.index(key) if isinstance(key, str) else key
         return self.item()[index]
 
-    def __eq__(self, other):
-        return (
-            self.item() == other if isinstance(other, tuple) else super().__eq__(other)
+    def __setitem__(self, key, value):
+        if not hasattr(self, "_view"):
+            raise TypeError("scalar does not reference writable record storage")
+        self._view[key if isinstance(key, str) else self.dtype.names[key]] = value
+
+    def __bytes__(self):
+        if hasattr(self, "_view") and not self.dtype.hasobject:
+            return self._view.tobytes()
+        return bytes.__bytes__(self)
+
+    def __reduce__(self):
+        from ._core.multiarray import scalar
+
+        return scalar, (
+            self.dtype,
+            self.item() if self.dtype.hasobject else bytes(self),
         )
+
+    def __reduce_ex__(self, protocol):
+        return self.__reduce__()
+
+    def __eq__(self, other):
+        if isinstance(other, void) and self.dtype.fields is not None:
+            return self.dtype == other.dtype and self.item() == other.item()
+        if isinstance(other, tuple):
+            return self.item() == other
+        if self.dtype.hasobject:
+            return False
+        return super().__eq__(other)
+
+    def __ne__(self, other):
+        return not self == other
 
     __hash__ = bytes.__hash__
 

@@ -8,7 +8,7 @@ files. Parametrization changes the number of cases that pytest runs.
 ## What runs
 
 Each group runs whole files. The [group list](../tools/numpy_upstream.py)
-and the `group` column in the inventory identify the 69 files enabled in CI.
+and the `group` column in the inventory identify the 72 files enabled in CI.
 Run one group at a time in a fresh interpreter. The runner requires an
 environment without NumPy and disables automatic pytest plugin loading.
 Python 3.14 provides the Python-level buffer protocol used by the Unicode tests.
@@ -27,7 +27,7 @@ python -S -m unittest tests.test_reference_vectors tests.test_inventory
 | arrays | 18 | Indexing, padding, bit packing, scalar methods, matrix views and error handling |
 | numeric | 13 | Limits, scalar inheritance, Unicode, set operations, histograms and matrix interactions |
 | storage | 12 | DLPack, memory maps, formatting, masked subclasses, casts, NaN statistics and index grids |
-| scalars | 7 | NEP 50 promotions, constructors, array protocols, typing and regression cases |
+| scalars | 10 | NEP 50 promotions, constructors, array protocols, typing, records and masked records |
 
 Each test retains its assertions, tolerance, parameters and pytest marks.
 The generator redirects imports, including the warning classes resolved
@@ -41,13 +41,13 @@ Comparisons with an installed NumPy wheel run in a separate step.
 
 ## Scope of the mirror
 
-- `pending` marks the other 75 mirrored test modules. Their behavior remains
+- `pending` marks the other 72 mirrored test modules. Their behavior remains
   unverified. The `native_imports` column flags 31 of these files with
   explicit imports of native NumPy modules such as `_multiarray_tests`.
   This includes function-local imports. Dynamic imports and indirect
   dependencies can impose additional requirements.
   Others include large allocations or numerical paths still to be qualified,
-  such as linear algebra, random distributions, record arrays and file I/O.
+  such as linear algebra, random distributions and file I/O.
   For example, the shape tests build a tuple of over two billion references.
   Check a file's prerequisites and memory use before running it.
 - `fixture` covers helpers and data. The archive's non-Python fixtures are

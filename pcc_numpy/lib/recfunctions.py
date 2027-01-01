@@ -16,46 +16,49 @@ def _wrap(data, usemask, asrecarray, mask=False):
     return data.view(np.recarray) if asrecarray else data
 
 
-def _leaves(a):
-    if a.dtype.names:
-        for name in a.dtype.names:
-            yield from _leaves(a[name])
+def _layout(dt, offset=0):
+    if dt.names is not None:
+        for name in dt.names:
+            field, start = dt.fields[name]
+            yield from _layout(field, offset + start)
+    elif dt.subdtype:
+        for i in range(np._layout.size_of(dt.shape)):
+            yield from _layout(dt.base, offset + i * dt.base.itemsize)
     else:
-        yield a
+        yield dt, offset
 
 
 def structured_to_unstructured(arr, dtype=None, copy=False, casting="unsafe"):
     a = np.asarray(arr)
-    if not a.dtype.names:
+    if a.dtype.names is None:
         raise ValueError("expected a structured array")
-    fields = list(_leaves(a))
-    dt = np.dtype(dtype) if dtype is not None else np.result_type(*fields)
-    for x in fields:
-        if not np.can_cast(x.dtype, dt, casting):
-            raise TypeError("incompatible fields")
-    if not copy and all(x.dtype == dt and x.ndim == a.ndim for x in fields):
-        starts = [x._storage.offset for x in fields]
-        step = starts[1] - starts[0] if len(starts) > 1 else dt.itemsize
-        if (
-            step % dt.itemsize == 0
-            and all(t % dt.itemsize == 0 for t in a.strides)
-            and all(o == starts[0] + i * step for i, o in enumerate(starts))
-        ):
-            from .._storage import Buffer
-
-            view = a._view(
-                a.shape + (len(fields),),
-                tuple(s // dt.itemsize for s in a.strides) + (step // dt.itemsize,),
-                a._offset * a._storage.pitch // dt.itemsize,
-            )
-            view._dtype = dt
-            view._storage = Buffer(
-                dt, 0, a._storage.raw, starts[0], readonly=a._storage.readonly
-            )
-            return view
-    return np.concatenate(
-        [x.astype(dt).reshape(a.shape + (-1,)) for x in fields], axis=-1
-    )
+    fields = list(_layout(a.dtype))
+    if not fields:
+        if dtype is not None:
+            raise NotImplementedError("no fields to convert")
+        raise ValueError("expected a structured array with fields")
+    types, offsets = zip(*fields)
+    dt = np.dtype(dtype) if dtype is not None else np.result_type(*types)
+    if any(not np.can_cast(t, dt, casting) for t in types):
+        raise TypeError("incompatible fields")
+    step = offsets[1] - offsets[0] if len(fields) > 1 else dt.itemsize
+    shape = a.shape + (len(fields),)
+    if (
+        not copy
+        and not a.dtype.hasobject
+        and all(
+            t == dt and start == offsets[0] + i * step
+            for i, (t, start) in enumerate(fields)
+        )
+    ):
+        out = a._byte_view(dt, shape, a.strides + (step,), offsets[0])
+    else:
+        out = np.empty(shape, dt)
+        for i, (t, start) in enumerate(fields):
+            out[..., i] = a._field(t, start)
+    if isinstance(arr, (np.recarray, np.memmap)):
+        out = out.view(type(arr))
+    return out
 
 
 def unstructured_to_structured(
@@ -65,6 +68,8 @@ def unstructured_to_structured(
     if a.ndim == 0:
         raise ValueError("expected an array with a field dimension")
     n = a.shape[-1]
+    if not n:
+        raise NotImplementedError("no fields to convert")
     if names is not None and dtype is not None:
         raise ValueError("specify names or dtype")
     if dtype is None:
@@ -76,30 +81,25 @@ def unstructured_to_structured(
     dt = np.dtype(dtype, align=align)
     if not dt.names:
         raise ValueError("expected a structured dtype")
+    layout = list(_layout(dt))
+    if len(layout) != n:
+        raise ValueError("number of fields does not match")
     if (
         not copy
-        and len(dt.names) == n
+        and not a.dtype.hasobject
+        and a.strides[-1] == a.itemsize
         and dt.itemsize == n * a.itemsize
         and all(
-            dt.fields[name] == (a.dtype, i * a.itemsize)
-            for i, name in enumerate(dt.names)
+            t == a.dtype and offset == i * a.itemsize
+            for i, (t, offset) in enumerate(layout)
         )
-        and a.flags.c_contiguous
     ):
-        try:
-            return a.view(dt).reshape(a.shape[:-1])
-        except ValueError:
-            pass
+        return a._byte_view(dt, a.shape[:-1], a.strides[:-1])
     out = np.empty(a.shape[:-1], dt)
-    pos = 0
-    for col in _leaves(out):
-        if not np.can_cast(a.dtype, col.dtype, casting):
+    for i, (t, offset) in enumerate(layout):
+        if not np.can_cast(a.dtype, t, casting):
             raise TypeError("incompatible field cast")
-        count = np._layout.size_of(col.shape[out.ndim :])
-        col[...] = a[..., pos : pos + count].reshape(col.shape)
-        pos += count
-    if pos != n:
-        raise ValueError("number of fields does not match")
+        out._field(t, offset)[...] = a[..., i]
     return out
 
 
@@ -123,25 +123,38 @@ def repack_fields(a, align=False, recurse=False):
     if isinstance(a, np.dtype):
         if not a.names:
             return a
-        return np.dtype(
+        packed = np.dtype(
             [
                 (k, repack_fields(a[k], align, True) if recurse else a[k])
                 for k in a.names
             ],
             align=align,
         )
+        return np.dtype((np.record, packed)) if a.type is np.record else packed
     return a.astype(repack_fields(a.dtype, align, recurse), copy=False)
 
 
 def drop_fields(base, drop_names, usemask=True, asrecarray=False):
     drops = {drop_names} if isinstance(drop_names, str) else set(drop_names)
-    keep = [k for k in base.dtype.names if k not in drops]
-    if not keep:
-        return None
-    out = require_fields(np.asarray(base), [(k, base.dtype[k]) for k in keep])
+
+    def keep(dt):
+        if dt.names is None:
+            return dt
+        fields = []
+        for k in dt.names:
+            if k not in drops:
+                sub = keep(dt[k])
+                if sub is not None:
+                    fields.append((k, sub))
+        return np.dtype(fields) if fields else None
+
+    dt = keep(base.dtype)
+    if dt is None:
+        dt = np.dtype([])
+    out = require_fields(np.asarray(base), dt)
     mask = np.ma.getmask(base)
     if mask is not np.ma.nomask:
-        mask = mask[keep]
+        mask = require_fields(mask, np.ma.make_mask_descr(dt))
     return _wrap(out, usemask, asrecarray, mask)
 
 
@@ -187,27 +200,56 @@ def rec_append_fields(base, names, data, dtypes=None):
 def merge_arrays(
     seqarrays, fill_value=-1, flatten=False, usemask=False, asrecarray=False
 ):
-    arrays = [seqarrays] if isinstance(seqarrays, np.ndarray) else seqarrays
+    arrays = (
+        [seqarrays]
+        if isinstance(seqarrays, (np.ndarray, np.void, np.record))
+        else list(seqarrays)
+    )
     cols = []
+
+    def append(a):
+        if a.dtype.names is None:
+            cols.append(("f" + str(len(cols)), a))
+        else:
+            for k in a.dtype.names:
+                if flatten and a.dtype[k].names is not None:
+                    append(a[k])
+                else:
+                    cols.append((k, a[k]))
+
     for a in arrays:
         a = np.asanyarray(a).ravel()
-        if a.dtype.names and (flatten or len(a.dtype.names) == 1):
-            cols.extend((k, a[k]) for k in a.dtype.names)
+        if flatten or len(arrays) == 1 or len(a.dtype.names or ()) == 1:
+            append(a)
         else:
             cols.append(("f" + str(len(cols)), a))
     return _combine(cols, fill_value, usemask, asrecarray)
 
 
+def _prefill(result, defaults):
+    for k in result.dtype.names:
+        dt = result[k].dtype
+        val = (defaults or {}).get(k, np.ma.default_fill_value(dt))
+        result[k] = dt.convert(val, casting=True)
+
+
 def stack_arrays(
     arrays, defaults=None, usemask=True, asrecarray=False, autoconvert=False
 ):
+    if isinstance(arrays, np.ndarray):
+        return arrays
     arrays = [np.asanyarray(a) for a in arrays]
+    if len(arrays) == 1:
+        return arrays[0]
     if not any(a.dtype.names for a in arrays):
         return np.ma.concatenate(arrays) if usemask else np.concatenate(arrays)
     fields = {}
+    columns = []
     for a in arrays:
-        for k in a.dtype.names:
-            dt = a.dtype[k]
+        names = a.dtype.names or ("f" + str(len(fields)),)
+        columns.append({k: a[k] if a.dtype.names else a for k in names})
+        for k in names:
+            dt = a.dtype[k] if a.dtype.names else a.dtype
             if k in fields and fields[k] != dt:
                 if not autoconvert:
                     raise TypeError("incompatible field types")
@@ -215,24 +257,33 @@ def stack_arrays(
             fields[k] = dt
     result = np.empty(sum(len(a) for a in arrays), list(fields.items()))
     mask = np.ones(result.shape, np.ma.make_mask_descr(result.dtype))
-    for k, t in fields.items():
-        result[k] = (defaults or {}).get(k, np.ma.default_fill_value(t))
+    _prefill(result, defaults)
     start = 0
-    for a in arrays:
+    for a, cols in zip(arrays, columns):
         stop = start + len(a)
-        for k in a.dtype.names:
-            result[k][start:stop] = np.asarray(a[k])
-            mask[k][start:stop] = np.ma.getmaskarray(a[k])
+        for k, source in cols.items():
+            result[k][start:stop] = np.asarray(source)
+            mask[k][start:stop] = np.ma.getmaskarray(source)
         start = stop
     return _wrap(result, usemask, asrecarray, mask)
 
 
 def find_duplicates(a, key=None, ignoremask=True, return_index=False):
-    data = a if key is None else a[key]
+    data = a
+    if key is not None:
+        for field in get_fieldstructure(a.dtype)[key] + [key]:
+            data = data[field]
     buckets = {}
+
+    def token(value):
+        if isinstance(value, (tuple, list)):
+            return tuple(token(x) for x in value)
+        return (value is None, value)
+
     for i, x in enumerate(data.tolist()):
-        if x is not None or not ignoremask:
-            buckets.setdefault(x, []).append(i)
+        if ignoremask and any(v is None for v in np.ma.core._flat(x)):
+            continue
+        buckets.setdefault(token(x), []).append(i)
     idx = np.asarray(
         [i for x in sorted(buckets) if len(buckets[x]) > 1 for i in buckets[x]], int
     )
@@ -258,8 +309,14 @@ def join_by(
     ):
         raise ValueError("invalid join key")
 
+    output_keys = [k for k in r1.dtype.names if k in keys]
+
     def index(r):
-        return {tuple(r[k].item(i) for k in keys): i for i in range(len(r))}
+        fields = r.dtype.names
+        return {
+            tuple(row[fields.index(k)] for k in keys): i
+            for i, row in enumerate(np.asarray(r).tolist())
+        }
 
     left, right = index(r1), index(r2)
     rows = sorted(
@@ -269,21 +326,20 @@ def join_by(
         if jointype == "outer"
         else left
     )
-    fields = [(k, np.promote_types(r1.dtype[k], r2.dtype[k])) for k in keys]
-    mappings = []
-    for r, other, suffix in ((r1, r2, r1postfix), (r2, r1, r2postfix)):
-        mapping = {}
-        for k in r.dtype.names:
-            if k in keys:
-                continue
-            name = k + suffix if k in other.dtype.names else k
-            mapping[k] = name
-            fields.append((name, r.dtype[k]))
-        mappings.append(mapping)
+    fields = [(k, np.promote_types(r1.dtype[k], r2.dtype[k])) for k in output_keys]
+    mappings = [{}, {}]
+    for k in dict.fromkeys(r1.dtype.names + r2.dtype.names):
+        if k in keys:
+            continue
+        overlap = k in r1.dtype.names and k in r2.dtype.names
+        for r, suffix, mapping in zip((r1, r2), (r1postfix, r2postfix), mappings):
+            if k in r.dtype.names:
+                name = k + suffix if overlap else k
+                mapping[k] = name
+                fields.append((name, r.dtype[k]))
     out = np.empty(len(rows), fields)
     mask = np.ones(out.shape, np.ma.make_mask_descr(out.dtype))
-    for k, t in fields:
-        out[k] = (defaults or {}).get(k, np.ma.default_fill_value(t))
+    _prefill(out, defaults)
     for j, row in enumerate(rows):
         for k, v in zip(keys, row):
             out[k][j] = v
@@ -291,8 +347,12 @@ def join_by(
         for r, idx, columns in zip((r1, r2), (left, right), mappings):
             if row in idx:
                 for k, new in columns.items():
-                    out[new][j] = r[k][idx[row]]
-                    mask[new][j] = False
+                    out[new][j] = np.asarray(r)[k][idx[row]]
+                    mask[new][j] = (
+                        np.ma.getmaskarray(r[k])[idx[row]]
+                        if np.ma.isMaskedArray(r)
+                        else False
+                    )
     return _wrap(out, usemask, asrecarray, mask)
 
 
@@ -303,6 +363,35 @@ def rec_join(
 
 
 # numpy/lib/recfunctions.py
+def _get_fieldspec(dtype):
+    """
+    Produce a list of name/dtype pairs corresponding to the dtype fields
+
+    Similar to dtype.descr, but the second item of each tuple is a dtype, not a
+    string. As a result, this handles subarray dtypes
+
+    Can be passed to the dtype constructor to reconstruct the dtype, noting that
+    this (deliberately) discards field offsets.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> dt = np.dtype([(('a', 'A'), np.int64), ('b', np.double, 3)])
+    >>> dt.descr
+    [(('a', 'A'), '<i8'), ('b', '<f8', (3,))]
+    >>> _get_fieldspec(dt)
+    [(('a', 'A'), dtype('int64')), ('b', dtype(('<f8', (3,))))]
+
+    """
+    if dtype.names is None:
+        # .descr returns a nameless field, so we should too
+        return [("", dtype)]
+    else:
+        fields = ((name, dtype.fields[name]) for name in dtype.names)
+        # keep any titles, if present
+        return [(name if len(f) == 2 else (f[2], name), f[0]) for name, f in fields]
+
+
 def get_names(adtype):
     """Returns the field names of the input datatype as a tuple."""
     listnames = []
@@ -326,6 +415,36 @@ def get_names_flat(adtype):
         if current.names is not None:
             listnames.extend(get_names_flat(current))
     return tuple(listnames)
+
+
+def _zip_dtype(seqarrays, flatten=False):
+    newdtype = []
+    if flatten:
+        for a in seqarrays:
+            newdtype.extend(flatten_descr(a.dtype))
+    else:
+        for a in seqarrays:
+            current = a.dtype
+            if current.names is not None and len(current.names) == 1:
+                # special case - dtypes of 1 field are flattened
+                newdtype.extend(_get_fieldspec(current))
+            else:
+                newdtype.append(("", current))
+    return np.dtype(newdtype)
+
+
+def _zip_descr(seqarrays, flatten=False):
+    """
+    Combine the dtype description of a series of arrays.
+
+    Parameters
+    ----------
+    seqarrays : sequence of arrays
+        Sequence of arrays
+    flatten : {boolean}, optional
+        Whether to collapse nested descriptions.
+    """
+    return _zip_dtype(seqarrays, flatten=flatten).descr
 
 
 def get_fieldstructure(adtype, lastname=None, parents=None):

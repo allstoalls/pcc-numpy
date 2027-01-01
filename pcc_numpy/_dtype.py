@@ -251,7 +251,22 @@ class dtype:
             if len(spec) != 2:
                 raise TypeError("Tuple must have size 2")
             base, shape = spec
+            if isinstance(base, type) and getattr(base, "_record_type", False):
+                self.__init__(dtype(shape))
+                if self.fields is None:
+                    raise TypeError("record requires a structured dtype")
+                self.type = base
+                return
             base = dtype(base)
+            if isinstance(shape, (str, dtype, dict)) or (
+                isinstance(shape, list) and shape and isinstance(shape[0], tuple)
+            ):
+                union = dtype(shape)
+                if union.names is not None and union.itemsize == base.itemsize:
+                    self.__init__(base)
+                    self.fields = union.fields
+                    self.names = union.names
+                    return
             if isinstance(shape, int) and base.kind in "SUV" and not base.itemsize:
                 self.__init__(base.kind + str(shape))
                 return
@@ -328,8 +343,12 @@ class dtype:
         alignment = 1
         fields = {}
         if isinstance(spec, dict):
-            entries = list(zip(spec["names"], spec["formats"], strict=True))
-            starts = spec.get("offsets")
+            if "names" in spec and "formats" in spec:
+                entries = list(zip(spec["names"], spec["formats"], strict=True))
+                starts = spec.get("offsets")
+            else:
+                entries = [(key, field[0]) for key, field in spec.items()]
+                starts = [field[1] for field in spec.values()]
         else:
             entries = spec
             starts = None
@@ -407,10 +426,21 @@ class dtype:
     def descr(self):
         if self.fields is None:
             return [("", self.str)]
-        return [
-            (k, t.base.str, t.shape) if t.shape else (k, t.str)
-            for k, (t, _) in self.fields.items()
-        ]
+        fields = []
+        end = 0
+        for key, (field, offset) in self.fields.items():
+            if offset < end:
+                raise ValueError(
+                    "dtype.descr is not defined for overlapping or out-of-order fields"
+                )
+            if offset > end:
+                fields.append(("", f"|V{offset - end}"))
+            fmt = field.base.descr if field.base.fields is not None else field.base.str
+            fields.append((key, fmt, field.shape) if field.shape else (key, fmt))
+            end = offset + field.itemsize
+        if self.itemsize > end:
+            fields.append(("", f"|V{self.itemsize - end}"))
+        return fields
 
     def __getitem__(self, key):
         if self.fields is None:
@@ -440,11 +470,11 @@ class dtype:
 
     def __eq__(self, other):
         if not isinstance(other, dtype):
-            if not isinstance(other, (str, type)):
+            if not isinstance(other, (str, type, list, dict, tuple)):
                 return False
             try:
                 other = dtype(other)
-            except TypeError:
+            except (TypeError, ValueError):
                 return False
         return (
             self.str == other.str
@@ -490,6 +520,8 @@ class dtype:
             value = value.item()
             casting = True
         if self.fields is not None:
+            if isinstance(value, s.generic) and value.dtype.fields is not None:
+                value = value.item()
             if not isinstance(value, tuple):
                 value = (value,) * len(self.names)
             return tuple(
@@ -578,6 +610,8 @@ class dtype:
         value = self.convert(value, casting)
         if self.kind in "mM":
             return self.type(value, self.unit)
+        if self.fields is not None:
+            return s.void(value, self)
         if self.kind in "OVT":
             return value
         return self.type(value)

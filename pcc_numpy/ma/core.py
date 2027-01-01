@@ -56,6 +56,8 @@ def default_fill_value(obj):
     t = _dtype(obj)
     if t.names:
         return tuple(default_fill_value(t[k]) for k in t.names)
+    if t.subdtype:
+        return default_fill_value(t.base)
     return {
         "b": True,
         "i": 999999,
@@ -173,6 +175,8 @@ def _clean(x):
 
 def _mask_for(a, m):
     dt = make_mask_descr(a.dtype)
+    if m is globals().get("masked", nomask) and m is not nomask:
+        m = True
     if m is nomask or m is None:
         return np.zeros(a.shape, dt)
     if dt.names and getattr(getattr(m, "dtype", None), "names", None) is None:
@@ -440,6 +444,27 @@ class MaskedArray(np.ndarray):
     def flat(self, values):
         self.flat[:] = values
 
+    def view(self, dtype=None, type=None, fill_value=None):
+        if isinstance(dtype, builtins.type) and issubclass(dtype, np.ndarray):
+            type, dtype = dtype, None
+        cls = type or self.__class__
+        data = np.asarray(self).view(dtype)
+        if not issubclass(cls, MaskedArray):
+            return data.view(cls)
+        mask = self._mask
+        maskdt = make_mask_descr(data.dtype)
+        if mask.dtype != maskdt:
+            if mask.dtype.names is None and maskdt.names:
+                mask = _mask_for(data, mask)
+            else:
+                mask = mask.view(maskdt)
+        if mask.shape != data.shape:
+            mask = mask.reshape(data.shape)
+        result = cls(data, mask=mask, hard_mask=self.hardmask, fill_value=fill_value)
+        if dtype is None and fill_value is None:
+            result.fill_value = self.fill_value
+        return result
+
     def _set_mask(self, mask):
         self.mask = mask
 
@@ -456,7 +481,7 @@ class MaskedArray(np.ndarray):
         data = self.data[key]
         mask = self._mask[key]
         if not isinstance(mask, np.ndarray):
-            if isinstance(mask, tuple):
+            if isinstance(mask, (tuple, np.void)):
                 return mvoid(data, mask=mask, dtype=self.dtype)
             return masked if mask else data
         return self._wrap(data, mask)
@@ -528,8 +553,23 @@ class MaskedArray(np.ndarray):
         fill = self.fill_value if fill_value is None else fill_value
         a = self.data.copy()
         if self.dtype.names:
-            for j, k in enumerate(self.dtype.names):
-                a[k][self._mask[k]] = fill[j] if isinstance(fill, tuple) else fill
+
+            def fill_fields(data, mask, replacement):
+                if data.dtype.names:
+                    for j, k in enumerate(data.dtype.names):
+                        fill_fields(
+                            data[k],
+                            mask[k],
+                            replacement[j]
+                            if isinstance(replacement, tuple)
+                            else replacement,
+                        )
+                else:
+                    data[mask] = data.dtype.convert(
+                        replacement, casting=fill_value is None
+                    )
+
+            fill_fields(a, self._mask, fill)
         else:
             a[self._mask] = self.dtype.convert(fill, casting=fill_value is None)
         return a

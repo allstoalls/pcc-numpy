@@ -298,7 +298,12 @@ def assert_array_compare(
     def check(a, b):
         if equal_nan and a != a and b != b:
             return True
-        if equal_inf and a == b and abs(a) == float("inf"):
+        if (
+            equal_inf
+            and isinstance(a, (float, complex))
+            and a == b
+            and abs(a) == float("inf")
+        ):
             return True
         return comparison(a, b)
 

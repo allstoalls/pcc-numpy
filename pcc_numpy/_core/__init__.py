@@ -1,6 +1,6 @@
 """Internal Python helpers shared by array operations."""
 
-from . import _exceptions as _exceptions
+from . import _exceptions as _exceptions, multiarray as multiarray
 
 
 def __getattr__(name):

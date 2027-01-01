@@ -265,7 +265,7 @@ SELECTION = [
     (
         "lib/recfunctions",
         "lib/recfunctions",
-        "get_names get_names_flat get_fieldstructure flatten_descr recursive_fill_fields assign_fields_by_name apply_along_fields require_fields",
+        "_get_fieldspec _zip_dtype _zip_descr get_names get_names_flat get_fieldstructure flatten_descr recursive_fill_fields assign_fields_by_name apply_along_fields require_fields",
     ),
     (
         "ma/core",

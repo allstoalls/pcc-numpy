@@ -333,6 +333,24 @@ class ModuleComparison(unittest.TestCase):
                 self.same(np.ma.getmaskarray(a), ref.ma.getmaskarray(b))
                 self.same(np.ma.filled(a, 0), ref.ma.filled(b, 0))
 
+    def test_nested_record_views(self):
+        from importlib import import_module
+
+        def observe(m):
+            rf = import_module(m.__name__ + ".lib.recfunctions")
+            dt = [("k", "u1"), ("xy", ">i4", (2,))]
+            values = m.array([(1, [2, 3]), (4, [5, 6])], dtype=dt)
+            view = rf.structured_to_unstructured(values[["xy"]][::-1])
+            view[1, 0] = 12
+            return (
+                view.strides,
+                m.shares_memory(values, view),
+                view.tolist(),
+                values.tobytes(),
+            )
+
+        self.assertEqual(observe(np), observe(ref))
+
     def test_records(self):
         def cases(m):
             from importlib import import_module

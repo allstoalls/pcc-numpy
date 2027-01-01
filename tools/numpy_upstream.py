@@ -45,6 +45,7 @@ GROUPS = {
     "scalars": """
         _core/nep50_promotions _core/protocols _core/scalar_ctors ma/regression
         package/_all__ lib/regression typing/runtime
+        _core/records lib/recfunctions ma/mrecords
     """.split(),
 }
 

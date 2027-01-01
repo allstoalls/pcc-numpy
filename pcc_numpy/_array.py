@@ -235,6 +235,13 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         return self.itemsize * self.size
 
     def _scalar(self, i):
+        if self.dtype.fields is not None:
+            from ._scalars import void
+            from ._classes import record
+
+            if self.dtype.type is record:
+                return record(self, i)
+            return void._from_view(self._view((), (), i, subok=False))
         return self.dtype.scalar(self._storage[i])
 
     def view(self, /, dtype=None, type=None):
@@ -279,27 +286,30 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         )
         return result
 
+    def _byte_view(self, dt, shape, strides, offset=0):
+        """Represent byte strides exactly, even for unaligned records."""
+        from math import gcd
+        from ._storage import Buffer
+
+        start = self._storage.offset + self._offset * self._storage.pitch + offset
+        pitch = gcd(dt.itemsize, *strides) or 1
+        view = self._view(
+            shape, tuple(step // pitch for step in strides), 0, subok=False
+        )
+        view._dtype = dt
+        view._storage = Buffer(
+            dt, 0, self._storage.raw, start, pitch, self._storage.readonly
+        )
+        return view
+
     def _field(self, dt, offset):
         if dt.subdtype:
-            result = self._view(
-                self.shape + dt.shape,
-                tuple(
-                    s * self._storage.pitch // dt.base.itemsize for s in self._strides
-                )
-                + c_strides(dt.shape),
-                self._offset * self._storage.pitch // dt.base.itemsize,
-            )
-            result._dtype = dt.base
-            from ._storage import Buffer
-
-            result._storage = Buffer(
-                dt.base,
-                0,
-                self._storage.raw,
-                self._storage.offset + offset,
-                readonly=self._storage.readonly,
-            )
-            return result
+            shape, strides = self.shape, self.strides
+            while dt.subdtype:
+                shape += dt.shape
+                strides += tuple(i * dt.base.itemsize for i in c_strides(dt.shape))
+                dt = dt.base
+            return self._byte_view(dt, shape, strides, offset)
         result = self._view(self.shape, self._strides, self._offset)
         result._dtype = dt
         result._storage = self._storage.field(dt, offset)

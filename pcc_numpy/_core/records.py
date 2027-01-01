@@ -11,3 +11,11 @@ def get_remaining_size(fd):
         return fd.tell() - pos
     finally:
         fd.seek(pos, 0)
+
+
+def __getattr__(name):
+    from .. import rec
+
+    if name in rec.__all__:
+        return getattr(rec, name)
+    raise AttributeError(name)

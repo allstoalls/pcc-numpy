@@ -243,6 +243,8 @@ def bmat(obj, ldict=None, gdict=None):
 class record(generic):
     """A writable scalar reference to a member of a structured array."""
 
+    _record_type = True
+
     def __init__(self, owner, index):
         self._owner = owner
         self._index = index
@@ -261,6 +263,10 @@ class record(generic):
         if not isinstance(name, str):
             name = self.dtype.names[name]
         dt, offset = self.dtype.fields[name]
+        if dt.fields is not None:
+            return record(self._owner._field(dt, offset).view(recarray), self._index)
+        if dt.subdtype:
+            return self._array_view()[name]
         return dt.scalar(self._owner._storage.field(dt, offset)[self._index])
 
     def __setitem__(self, name, value):
@@ -270,15 +276,17 @@ class record(generic):
         self._owner._storage.field(dt, offset)[self._index] = dt.convert(value)
 
     def __getattr__(self, name):
-        if name in self.dtype.names:
+        if "_owner" in self.__dict__ and name in self.dtype.names:
             return self[name]
         raise AttributeError(name)
 
     def __setattr__(self, name, value):
-        if not name.startswith("_") and name in self.dtype.names:
+        if name.startswith("_"):
+            object.__setattr__(self, name, value)
+        elif name in self.dtype.names:
             self[name] = value
         else:
-            object.__setattr__(self, name, value)
+            raise AttributeError(name)
 
     def item(self):
         return self._owner._storage[self._index]
@@ -286,8 +294,50 @@ class record(generic):
     def tolist(self):
         return self.item()
 
+    def __reduce__(self):
+        return _restore_record, (self.dtype, self.item())
+
+    def __eq__(self, other):
+        if isinstance(other, record):
+            return self.item() == other.item()
+        return self.item() == other
+
     def __repr__(self):
-        return repr(self.item())
+        from ._core.printoptions import format_options
+
+        legacy = format_options.get()["legacy"] == 113
+        text = _record_repr(self.item(), self.dtype, legacy=legacy)
+        if legacy:
+            return text
+        return f"np.record({text}, dtype={self.dtype.descr!r})"
+
+
+def _restore_record(dt, values):
+    return array(values, dt).view(recarray)[()]
+
+
+def _record_repr(values, dt, legacy=False, scalar=True):
+    from ._printing import format_float_positional
+    from ._time import datetime64
+
+    parts = []
+    for key, v in zip(dt.names, values, strict=True):
+        t = dt[key]
+        if t.fields is not None:
+            text = _record_repr(v, t, legacy, scalar)
+        elif t.kind == "M":
+            text = str(datetime64(v, t.unit))
+            if legacy and t.unit in ("Y", "M", "D"):
+                year, month, day = map(int, (text + "-01-01").split("-")[:3])
+                text = f"datetime.date({year}, {month}, {day})"
+            else:
+                text = repr(text)
+        elif t.kind == "f" and not scalar:
+            text = format_float_positional(t.scalar(v))
+        else:
+            text = repr(v)
+        parts.append(text)
+    return "(" + ", ".join(parts) + ("," if len(parts) == 1 else "") + ")"
 
 
 class recarray(ndarray):
@@ -321,6 +371,7 @@ class recarray(ndarray):
         if byteorder:
             dt = dt.newbyteorder(byteorder)
         super().__init__(shape, dt)
+        self.dtype = self._dtype
         if buf is not None:
             from ._io import frombuffer
 
@@ -339,6 +390,59 @@ class recarray(ndarray):
                 raise ValueError("strides exceed the supplied buffer")
             self._strides = steps
 
+    @property
+    def dtype(self):
+        return self._dtype
+
+    @dtype.setter
+    def dtype(self, spec):
+        dt = descriptor(spec)
+        if dt.kind == "V" and dt.names is not None:
+            dt.type = record
+        if "_dtype" in self.__dict__ and self._dtype.itemsize != dt.itemsize:
+            raise ValueError("record layout size must be unchanged")
+        self._dtype = dt
+
+    def __array_finalize__(self, source):
+        self.dtype = self._dtype
+
+    def view(self, dtype=None, type=None):
+        import builtins
+
+        if isinstance(dtype, builtins.type) and issubclass(dtype, ndarray):
+            type, dtype = dtype, None
+        if type is None:
+            type = self.__class__
+        src = ndarray._view(self, self.shape, self._strides, self._offset, subok=False)
+        if type is ndarray and dtype is None and self.dtype.type is record:
+            src._dtype = descriptor(self.dtype)
+            from ._scalars import void
+
+            src._dtype.type = void
+        return src.view(dtype, type=type)
+
+    def __repr__(self):
+        if self.dtype.names is None:
+            return "rec." + repr(asarray(self))
+
+        def render(a):
+            if not a.ndim:
+                return _record_repr(a.item(), a.dtype, scalar=False)
+            return "[" + ", ".join(render(a[i, ...]) for i in range(len(a))) + "]"
+
+        return (
+            "rec.array("
+            + render(self)
+            + ",\n          dtype="
+            + repr(self.dtype.descr)
+            + ")"
+        )
+
+    def __reduce__(self):
+        from .rec import array as rec_array
+
+        return rec_array, (asarray(self),)
+
     def field(self, attr, val=None):
         if not isinstance(attr, str):
             attr = self.dtype.names[attr]
@@ -348,23 +452,31 @@ class recarray(ndarray):
         return self[attr]
 
     def _scalar(self, i):
-        return record(self, i) if self.dtype.names else super()._scalar(i)
+        return record(self, i) if self.dtype.names is not None else super()._scalar(i)
 
     def __getattr__(self, name):
-        if name in (self.dtype.names or ()):
+        if "_dtype" in self.__dict__ and name in (self.dtype.names or ()):
             return self[name]
         raise AttributeError(name)
 
     def __setattr__(self, name, value):
-        if not name.startswith("_") and name in (self.dtype.names or ()):
+        if name == "shape" and self.dtype.names and name in self.dtype.names:
+            try:
+                object.__setattr__(self, name, value)
+                return
+            except (ValueError, TypeError):
+                pass
+        if (
+            name != "dtype"
+            and not name.startswith("_")
+            and name in (self.dtype.names or ())
+        ):
             self[name] = value
         else:
             object.__setattr__(self, name, value)
 
     def __getitem__(self, key):
         value = super().__getitem__(key)
-        if isinstance(value, ndarray) and value.dtype.names:
-            result = object.__new__(recarray)
-            _adopt(result, value)
-            return result
+        if isinstance(value, ndarray) and value.dtype.names is not None:
+            return value.view(type(self))
         return value
