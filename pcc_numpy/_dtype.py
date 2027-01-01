@@ -1,5 +1,6 @@
 """Data descriptors, scalar conversion, promotion and cast safety."""
 
+import re
 import sys
 
 from . import _scalars as s
@@ -96,12 +97,28 @@ def _product(shape):
     return size
 
 
+def _subarray_string(spec):
+    """Expand compact subarray formats such as 2i4 or (2,3)f8."""
+    if not isinstance(spec, str) or not spec or spec[0] not in "0123456789(<>|=":
+        return spec
+    match = re.fullmatch(
+        r"([<>=|]?)(?:([0-9]+)|\(([0-9, ]+)\))([<>=|]?[a-zA-Z?].*)", spec
+    )
+    if match is None:
+        return spec
+    prefix, count, dimensions, base = match.groups()
+    shape = tuple(int(n) for n in (count or dimensions).rstrip(", ").split(","))
+    return (prefix + base, shape)
+
+
 class dtype:
     """Describe one array element, including byte order and optional fields."""
 
     def __new__(cls, spec=None, align=False, copy=False, metadata=None):
         if cls is dtype:
             from .dtypes import _CLASSES
+
+            spec = _subarray_string(spec)
 
             if isinstance(spec, dtype):
                 code = spec.char
@@ -134,6 +151,7 @@ class dtype:
         return object.__new__(cls)
 
     def __init__(self, spec=None, align=False, copy=False, metadata=None):
+        spec = _subarray_string(spec)
         self.fields = None
         self.names = None
         self.subdtype = None

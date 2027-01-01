@@ -15,6 +15,11 @@ The [NumPy 2.4.4 inventory](docs/numpy-2.4.4/README.md) tracks the
 and the [C API slots](docs/numpy-2.4.4/c-api.tsv). To pick an issue, start
 with the [migration guide](docs/migration.md).
 
+All 497 names in NumPy 2.4.4's top-level `__all__` resolve in
+`pcc_numpy`. The [coverage guide](docs/top-level.md) describes the behavior
+we test and the limits of the implementations. A module name counts once,
+regardless of how many functions it contains.
+
 ## Try it
 
 From the checkout, run `python -S example.py` with Python 3.11 or later.
@@ -48,8 +53,8 @@ masked ufuncs, reductions and the native compiler check for the example.
   copy. Indexed assignment writes to the original, including strided views.
 - [Sorting and selection](docs/numerics.md#sorting-and-selection) with direct
   and indirect sorts, partitions, binary search, membership and unique values.
-- C-order reshape and ravel, axis movement, transposes, flips, rotations,
-  splitting, concatenation and stacking.
+- C and Fortran memory order, strided iterators, axis movement, transposes,
+  splitting, stacking, padding and repeating array elements.
 - Coordinate grids, identity matrices, outer products and
   frequency bins from `fft.fftfreq` and `fft.rfftfreq`.
 - All 106 top-level NumPy 2.4.4 ufunc names, including aliases. The Python
@@ -60,8 +65,10 @@ masked ufuncs, reductions and the native compiler check for the example.
 - [Tensor products and contractions](docs/numerics.md#tensor-products-and-contractions)
   including `dot`, `inner`, `vdot`, `tensordot`, `kron`, `einsum` and
   `linalg.multi_dot`. Both `diagonal` and `trace` accept arbitrary axis pairs.
-- NPY format magic and header writing. Loading and saving full NPY arrays
-  are still open.
+- Quantiles, histograms, interpolation, finite differences, windows,
+  convolution, polynomial arithmetic and least-squares fits.
+- NPY and NPZ reading and writing, memory maps, delimited text and
+  standard-library buffers. Calendar operations accept week masks and holidays.
 
 This is an early subset. Importing `pcc_numpy` leaves `numpy` available for
 side-by-side comparisons. Custom array subclasses, specialized ufunc loops
@@ -80,8 +87,8 @@ The first command runs the dependency-free tests. The second compares results
 with an isolated installation of NumPy 2.4.4.
 
 ```sh
-python -S -m unittest tests.test_arrays tests.test_reuse tests.test_inventory tests.test_numeric tests.test_indexing tests.test_sorting
-uv run --no-project --python 3.14 --with numpy==2.4.4 python -m unittest tests.against_numpy tests.compare_reuse tests.compare_numeric tests.compare_indexing tests.compare_sorting
+python -S -m unittest tests.test_arrays tests.test_reuse tests.test_inventory tests.test_numeric tests.test_indexing tests.test_sorting tests.test_top_level
+uv run --no-project --python 3.14 --with numpy==2.4.4 python -m unittest tests.against_numpy tests.compare_reuse tests.compare_numeric tests.compare_indexing tests.compare_sorting tests.compare_top_level
 ```
 
 We track three goals separately.
@@ -101,5 +108,5 @@ We track three goals separately.
 
 Original work is [MIT licensed](LICENSE). The [reuse record](docs/numpy-2.4.4/reuse.tsv)
 maps each transfer to [NumPy 2.4.4](https://github.com/numpy/numpy/tree/v2.4.4/numpy).
-See the [NumPy license](licenses/NUMPY.txt), [masked array notice](licenses/NUMPY-MA.txt)
-and [packaging notice](licenses/PACKAGING.txt) for the imported Python code.
+See the [NumPy license](licenses/NUMPY.txt), [masked array notice](licenses/NUMPY-MA.txt),
+[random algorithm notices](licenses/NUMPY-RANDOM.txt) and [packaging notice](licenses/PACKAGING.txt) for the imported Python code.

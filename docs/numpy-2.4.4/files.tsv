@@ -5,7 +5,7 @@ __init__.cython-30.pxd	abi-contract	abi	47154
 __init__.pxd	abi-contract	abi	43789
 __init__.py	python-port	package	25946
 __init__.pyi	type-contract	package	236374
-_array_api_info.py	python-port	package	10385
+_array_api_info.py	selected	package	10385
 _array_api_info.pyi	type-contract	package	4862
 _build_utils/__init__.py	tooling	package	779
 _build_utils/gcc_build_bitness.py	tooling	package	515
@@ -24,7 +24,7 @@ _core/_add_newdocs.py	documentation	array	216086
 _core/_add_newdocs.pyi	type-contract	array	134
 _core/_add_newdocs_scalars.py	documentation	dtype	12933
 _core/_add_newdocs_scalars.pyi	type-contract	dtype	549
-_core/_asarray.py	python-port	array	3894
+_core/_asarray.py	selected	array	3894
 _core/_asarray.pyi	type-contract	array	1147
 _core/_dtype.py	python-port	dtype	10547
 _core/_dtype.pyi	type-contract	dtype	1832
@@ -41,7 +41,7 @@ _core/_string_helpers.py	copied	strings	2845
 _core/_string_helpers.pyi	type-contract	strings	358
 _core/_type_aliases.py	python-port	array	3755
 _core/_type_aliases.pyi	type-contract	array	2220
-_core/_ufunc_config.py	python-port	ufunc	15611
+_core/_ufunc_config.py	selected	ufunc	15611
 _core/_ufunc_config.pyi	type-contract	ufunc	1861
 _core/_umath_tests.pyi	reference-test	ufunc	2297
 _core/arrayprint.py	selected	array	65271
@@ -67,7 +67,7 @@ _core/feature_detection_misc.h	tooling	array	84
 _core/feature_detection_stdio.h	tooling	array	58
 _core/fromnumeric.py	selected	array	142658
 _core/fromnumeric.pyi	type-contract	array	44863
-_core/function_base.py	python-port	array	19677
+_core/function_base.py	selected	array	19677
 _core/function_base.pyi	type-contract	array	7045
 _core/getlimits.py	python-port	dtype	15003
 _core/getlimits.pyi	type-contract	dtype	3797
@@ -98,7 +98,7 @@ _core/include/numpy/random/bitgen.h	abi-contract	abi	488
 _core/include/numpy/random/distributions.h	abi-contract	abi	9861
 _core/include/numpy/ufuncobject.h	abi-contract	abi	11780
 _core/include/numpy/utils.h	abi-contract	abi	1185
-_core/memmap.py	python-port	io	12651
+_core/memmap.py	selected	io	12651
 _core/memmap.pyi	type-contract	io	47
 _core/meson.build	support	array	42882
 _core/mlib.ini.in	support	array	168
@@ -1459,7 +1459,7 @@ lib/__init__.py	python-port	lib	3004
 lib/__init__.pyi	type-contract	lib	1495
 lib/_array_utils_impl.py	python-port	lib	1697
 lib/_array_utils_impl.pyi	type-contract	lib	502
-lib/_arraypad_impl.py	python-port	lib	33519
+lib/_arraypad_impl.py	selected	lib	33519
 lib/_arraypad_impl.pyi	type-contract	lib	1929
 lib/_arraysetops_impl.py	selected	lib	37341
 lib/_arraysetops_impl.pyi	type-contract	lib	13155
@@ -1471,19 +1471,19 @@ lib/_format_impl.py	selected	io	36884
 lib/_format_impl.pyi	type-contract	io	2083
 lib/_function_base_impl.py	selected	lib	193738
 lib/_function_base_impl.pyi	type-contract	lib	75022
-lib/_histograms_impl.py	python-port	reduce	38432
+lib/_histograms_impl.py	selected	reduce	38432
 lib/_histograms_impl.pyi	type-contract	reduce	1055
 lib/_index_tricks_impl.py	selected	index	31519
 lib/_index_tricks_impl.pyi	type-contract	index	8216
 lib/_iotools.py	selected	io	30876
 lib/_iotools.pyi	type-contract	io	3652
-lib/_nanfunctions_impl.py	python-port	reduce	71399
+lib/_nanfunctions_impl.py	selected	reduce	71399
 lib/_nanfunctions_impl.pyi	type-contract	reduce	816
-lib/_npyio_impl.py	python-port	io	98636
+lib/_npyio_impl.py	selected	io	98636
 lib/_npyio_impl.pyi	type-contract	io	9494
-lib/_polynomial_impl.py	python-port	lib	44125
+lib/_polynomial_impl.py	selected	lib	44125
 lib/_polynomial_impl.pyi	type-contract	lib	7549
-lib/_scimath_impl.py	python-port	lib	15684
+lib/_scimath_impl.py	selected	lib	15684
 lib/_scimath_impl.pyi	type-contract	lib	2774
 lib/_shape_base_impl.py	selected	index	39013
 lib/_shape_base_impl.pyi	type-contract	index	5541
@@ -1493,7 +1493,7 @@ lib/_twodim_base_impl.py	selected	lib	33923
 lib/_twodim_base_impl.pyi	type-contract	lib	13024
 lib/_type_check_impl.py	selected	lib	19914
 lib/_type_check_impl.pyi	type-contract	lib	9694
-lib/_ufunclike_impl.py	python-port	ufunc	6014
+lib/_ufunclike_impl.py	selected	ufunc	6014
 lib/_ufunclike_impl.pyi	type-contract	ufunc	1714
 lib/_user_array_impl.py	python-port	lib	8026
 lib/_user_array_impl.pyi	type-contract	lib	9268
@@ -1617,7 +1617,7 @@ matlib.py	python-port	matrix	10638
 matlib.pyi	type-contract	package	9731
 matrixlib/__init__.py	python-port	matrix	243
 matrixlib/__init__.pyi	type-contract	matrix	88
-matrixlib/defmatrix.py	python-port	matrix	30875
+matrixlib/defmatrix.py	selected	matrix	30875
 matrixlib/defmatrix.pyi	type-contract	matrix	11066
 matrixlib/tests/__init__.py	reference-test	matrix	0
 matrixlib/tests/test_defmatrix.py	reference-test	matrix	14950

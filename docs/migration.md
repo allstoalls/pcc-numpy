@@ -54,6 +54,8 @@ numeric loops in Python. Keep `type-contract`, `reference-test`, `tooling`,
 2. **Extend numerical checks.** The [numerical guide](numerics.md) covers
    dtype resolution, ufuncs and reductions. Check mixed precision, structured
    fields and exceptional inputs as more Python modules begin using them.
+   The [top-level coverage guide](top-level.md) lists the tests and the
+   remaining limits of the 497 exported names.
 3. **Verify an extension boundary.** Start with a consumer that reads strides
    and writes through a view. Keep the base alive until the last consumer
    releases it. This requires PCC support for the binary interface.
@@ -65,7 +67,7 @@ numeric loops in Python. Keep `type-contract`, `reference-test`, `tooling`,
 
 The selected routines use local constructors and Python-backed strided views.
 They omit NumPy's dispatch decorators. The array implementation uses
-C-order allocation and local ufunc dispatch. Functions that originally relied
+C and Fortran layouts and local ufunc dispatch. Functions that originally relied
 on native operations now use local primitives. For example, stacking calls
 [`concatenate`](../pcc_numpy/_join.py), `array_split` accumulates lengths in
 Python and `eye` writes diagonal positions through ordinary indexing.
@@ -79,6 +81,13 @@ The [index and mask implementation](numerics.md#indexing-and-masks) uses
 local strided storage with adapted grid, axis, triangle and mask helpers.
 The [sorting implementation](numerics.md#sorting-and-selection) supplies the
 permutations used by the set operations from `lib/_arraysetops_impl.py`.
+
+The remaining top-level exports include window functions, padding, histogram
+estimators and polynomial operations from NumPy's Python sources. The
+[reuse record](numpy-2.4.4/reuse.tsv) includes internal helpers and class
+definitions, so its counts differ from the public API counts. Random sampling
+uses Python implementations of the SeedSequence, PCG64 and MT19937 algorithms.
+See [the notices](../licenses/NUMPY-RANDOM.txt) for the seed and PCG algorithms.
 
 The frequency helpers calculate bins without calling an FFT implementation.
 The masked-array namespace currently contains exceptions and sequence helpers.

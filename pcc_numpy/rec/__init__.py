@@ -10,3 +10,11 @@ from collections import Counter
 def find_duplicate(list):
     """Find duplication in a list, return a list of duplicated elements"""
     return [item for item, counts in Counter(list).items() if counts > 1]
+
+
+def __getattr__(name):
+    if name in ("record", "recarray"):
+        from .. import _classes
+
+        return getattr(_classes, name)
+    raise AttributeError(name)

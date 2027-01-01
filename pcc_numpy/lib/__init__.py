@@ -2,10 +2,22 @@
 
 from . import array_utils, mixins
 
-__all__ = ["Arrayterator", "NumpyVersion", "array_utils", "format", "mixins", "npyio"]
+__all__ = [
+    "Arrayterator",
+    "NumpyVersion",
+    "array_utils",
+    "format",
+    "mixins",
+    "npyio",
+    "scimath",
+]
 
 
 def __getattr__(name):
+    if name == "scimath":
+        from .. import emath
+
+        return emath
     if name == "Arrayterator":
         from ._arrayterator_impl import Arrayterator
 

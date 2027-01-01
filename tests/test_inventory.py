@@ -50,7 +50,12 @@ class InventoryTests(unittest.TestCase):
             if r["symbol"] != "*":
                 line = path.read_text().splitlines()[int(location[1]) - 1]
                 self.assertRegex(line, rf"^(def|class) {r['symbol']}\b")
-        for license in ("NUMPY.txt", "NUMPY-MA.txt", "PACKAGING.txt"):
+        for license in (
+            "NUMPY.txt",
+            "NUMPY-MA.txt",
+            "NUMPY-RANDOM.txt",
+            "PACKAGING.txt",
+        ):
             self.assertTrue((inventory.ROOT / "licenses" / license).is_file())
 
     def test_api_names_and_slots(self):
@@ -60,6 +65,10 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(len(top), 497)
         self.assertEqual(top["add"]["upstream_kind"], "ufunc")
         self.assertEqual(top["add"]["local_kind"], "ufunc")
+        self.assertEqual(
+            {name: r["upstream_kind"] for name, r in top.items()},
+            {name: r["local_kind"] for name, r in top.items()},
+        )
         slots = rows("c-api.tsv")
         index = {(r["table"], r["slot"]): r["symbol"] for r in slots}
         self.assertEqual(len(index), len(slots))

@@ -90,6 +90,12 @@ class ndarray(NDArrayOperatorsMixin):
         return self._base
 
     @property
+    def flags(self):
+        from ._construction import Flags
+
+        return Flags(self)
+
+    @property
     def dtype(self):
         return self._dtype
 
@@ -175,17 +181,21 @@ class ndarray(NDArrayOperatorsMixin):
         target = _dtype(dtype)
         if not can_cast(self.dtype, target, casting):
             raise TypeError("cannot cast according to the requested rule")
-        if order not in ("K", "A", "C"):
-            raise NotImplementedError("Fortran-order casts are unavailable")
+        from ._construction import arranged
+
         if (
             not copy
             and target == self.dtype
-            and (order != "C" or self._strides == c_strides(self.shape))
+            and (order in ("A", "K") or order in ("C", "F") and self.flags[order])
         ):
             return self
-        return array(self, target)
+        return arranged(self, order, target)
 
     def tobytes(self, order="C"):
+        if order == "F" or (order == "A" and self.flags.f_contiguous):
+            return self.T.tobytes("C")
+        if order == "A":
+            order = "C"
         if order != "C" or self.dtype.hasobject:
             raise NotImplementedError(
                 "tobytes requires a C-order traversal of non-object values"
@@ -236,6 +246,22 @@ class ndarray(NDArrayOperatorsMixin):
         if self.ndim or self.dtype.kind not in "iu":
             raise TypeError("only integer scalar arrays can be used as indices")
         return self._data[self._offset]
+
+    def _number(self, cast):
+        if self.ndim:
+            raise TypeError(
+                "only 0-dimensional arrays can be converted to Python scalars"
+            )
+        return cast(self.item())
+
+    def __int__(self):
+        return self._number(int)
+
+    def __float__(self):
+        return self._number(float)
+
+    def __complex__(self):
+        return self._number(complex)
 
     def __bool__(self):
         if self.size != 1:
@@ -375,11 +401,13 @@ class ndarray(NDArrayOperatorsMixin):
         )
 
     def reshape(self, *shape, order="C", copy=None):
-        if order != "C":
-            raise NotImplementedError("reshape currently supports C order")
         if len(shape) == 1 and isinstance(shape[0], (list, tuple)):
             shape = shape[0]
         target = normalize_shape(shape, self.size)
+        if order == "F" or (order == "A" and self.flags.f_contiguous):
+            return self.T.reshape(target[::-1], copy=copy).T
+        if order not in ("C", "A"):
+            raise ValueError("reshape order must be C, F or A")
         steps = reshape_strides(self._shape, self._strides, target)
         if steps is None and copy is False:
             raise ValueError("cannot reshape without copying")
@@ -387,12 +415,41 @@ class ndarray(NDArrayOperatorsMixin):
             return self.copy().reshape(target)
         return self._view(target, steps, self._offset)
 
-    def copy(self):
-        return array(self)
+    def copy(self, order="C"):
+        from ._construction import arranged
+
+        return arranged(self, order)
+
+    def flatten(self, order="C"):
+        return self.ravel(order).copy()
+
+    def repeat(self, repeats, axis=None):
+        from ._construction import repeat
+
+        return repeat(self, repeats, axis)
+
+    def clip(self, min=None, max=None, out=None, **kwargs):
+        from ._math_extra import clip
+
+        return clip(self, min, max, out=out, **kwargs)
+
+    def round(self, decimals=0, out=None):
+        from ._math_extra import round
+
+        return round(self, decimals, out=out)
+
+    def __round__(self, ndigits=0):
+        return self.round(ndigits)
 
     def ravel(self, order="C"):
-        if order != "C":
-            raise NotImplementedError("ravel currently supports C order")
+        if order == "K":
+            from ._sorting import _merge
+
+            return self.transpose(_merge([-abs(s) for s in self._strides])).ravel()
+        if order == "F" or order == "A" and self.flags.f_contiguous:
+            return self.T.ravel()
+        if order not in ("C", "A"):
+            raise ValueError("invalid order")
         result = self.reshape(-1)
         if result.size > 1 and result._strides != (1,):
             return result.copy()
@@ -408,7 +465,14 @@ class ndarray(NDArrayOperatorsMixin):
         return [self[i].tolist() for i in range(len(self))]
 
     def __repr__(self):
-        return f"array({self.tolist()!r}, dtype='{self.dtype}')"
+        from ._printing import array_repr
+
+        return array_repr(self)
+
+    def __str__(self):
+        from ._printing import array_str
+
+        return array_str(self)
 
     def conj(self):
         from ._ops import conjugate
@@ -584,22 +648,31 @@ def _inferred(flat):
 
 
 def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
-    if order not in ("K", "C", "A"):
-        raise NotImplementedError("array currently allocates in C order")
+    if order not in ("K", "C", "A", "F"):
+        raise ValueError("invalid order")
     dt = _dtype(dtype) if dtype is not None else None
+    if not isinstance(obj, ndarray) and hasattr(obj, "__array__"):
+        obj = obj.__array__(dtype=dt, copy=copy)
+        if not isinstance(obj, ndarray):
+            raise TypeError("__array__ must return a pcc_numpy array")
     if isinstance(obj, ndarray):
         dt = dt or obj.dtype
         if (
             copy is not True
             and dt == obj.dtype
-            and (order != "C" or obj._strides == c_strides(obj.shape))
+            and (order in ("K", "A") or obj.flags[order])
         ):
-            result = obj
+            if subok or type(obj) is ndarray:
+                result = obj
+            else:
+                result = ndarray._view(obj, obj.shape, obj._strides, obj._offset)
+                result._base = obj
         else:
             if copy is False:
                 raise ValueError("a copy is required")
-            result = ndarray(obj.shape, dt)
-            result[...] = obj
+            from ._construction import arranged
+
+            result = arranged(obj, order, dt)
     else:
         if copy is False:
             raise ValueError("a copy is required")
@@ -630,6 +703,8 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
         result = ndarray(shape, dt)
         for index, value in enumerate(flat):
             result._data[index] = dt.convert(value)
+    if order == "F" and not result.flags.f_contiguous:
+        result = result.copy("F")
     if result.ndim < ndmin:
         return result.reshape((1,) * (ndmin - result.ndim) + result.shape)
     return result
@@ -639,33 +714,46 @@ def asarray(obj, dtype=None, order=None, *, copy=None):
     return array(obj, dtype, order=order or "K", copy=copy)
 
 
-def zeros(shape, dtype=float):
-    return ndarray(shape, dtype)
+def zeros(shape, dtype=float, order="C"):
+    return empty(shape, dtype, order)
 
 
-def empty(shape, dtype=float):
-    return ndarray(shape, dtype)
+def empty(shape, dtype=float, order="C"):
+    if order not in ("C", "F"):
+        raise ValueError("order must be C or F")
+    a = ndarray(shape, dtype)
+    if order == "F" and a.size:
+        a._strides = c_strides(a.shape[::-1])[::-1]
+    return a
 
 
-def full(shape, fill_value, dtype=None):
+def full(shape, fill_value, dtype=None, order="C"):
     if dtype is None:
         dtype = asarray(fill_value).dtype
-    result = ndarray(shape, dtype)
+    result = empty(shape, dtype, order)
     result[...] = fill_value
     return result
 
 
-def ones(shape, dtype=float):
-    return full(shape, 1, dtype)
+def ones(shape, dtype=float, order="C"):
+    return full(shape, 1, dtype, order)
 
 
 def empty_like(a, dtype=None, order="K", subok=True, shape=None):
     a = asarray(a)
-    if order not in ("C", "K", "A"):
-        raise NotImplementedError("Fortran-order allocation is unavailable")
-    return ndarray(
+    if order not in ("C", "K", "A", "F"):
+        raise ValueError("invalid order")
+    out = ndarray(
         a.shape if shape is None else shape, a.dtype if dtype is None else dtype
     )
+    if out.size:
+        if order == "F" or (order == "A" and a.flags.f_contiguous):
+            out._strides = c_strides(out.shape[::-1])[::-1]
+        elif order == "K" and out.ndim == a.ndim:
+            from ._layout import compact_strides
+
+            out._strides = compact_strides(out.shape, a._strides)
+    return out
 
 
 def full_like(a, fill_value, dtype=None, order="K", subok=True, shape=None):

@@ -1,0 +1,273 @@
+# Adapted from NumPy 2.4.4, numpy/matrixlib/defmatrix.py and numpy/_core/records.py.
+# Copyright (c) 2005-2025, NumPy Developers. All rights reserved.
+# SPDX-License-Identifier: BSD-3-Clause
+
+import ast
+import operator
+import sys
+from ._array import array, asarray, ndarray
+from ._dtype import dtype as descriptor
+from ._layout import c_strides
+from ._join import concatenate
+from ._products import dot
+from .linalg import LinAlgError
+
+
+def _adopt(obj, a):
+    obj.__dict__.update(a.__dict__)
+    if obj._base is None:
+        obj._base = a
+
+
+class matrix(ndarray):
+    """A two-dimensional array with matrix product semantics for *."""
+
+    def __init__(self, data, dtype=None, copy=True):
+        if isinstance(data, str):
+            data = [
+                [ast.literal_eval(v) for v in row.replace(",", " ").split()]
+                for row in data.split(";")
+            ]
+        a = array(data, dtype, copy=True if copy else None, ndmin=2)
+        if a.ndim != 2:
+            raise ValueError("matrix must be two-dimensional")
+        _adopt(self, a)
+
+    def __getitem__(self, key):
+        x = super().__getitem__(key)
+        if not isinstance(x, ndarray):
+            return x
+        if (
+            x.ndim == 1
+            and isinstance(key, tuple)
+            and len(key) == 2
+            and hasattr(key[1], "__index__")
+            and not isinstance(key[0], int)
+        ):
+            x = x.reshape(-1, 1)
+        return asmatrix(x)
+
+    @property
+    def A(self):
+        return self._view(self.shape, self._strides, self._offset)
+
+    @property
+    def A1(self):
+        return self.A.ravel()
+
+    @property
+    def T(self):
+        return asmatrix(self.A.T)
+
+    @property
+    def H(self):
+        return asmatrix(self.A.T.conj())
+
+    @property
+    def I(self):
+        a = self.A
+        if self.shape[0] != self.shape[1]:
+            return (
+                (self.H * self).I * self.H
+                if self.shape[0] > self.shape[1]
+                else self.H * (self * self.H).I
+            )
+        n = self.shape[0]
+        rows = [
+            list(row) + [float(i == j) for j in range(n)]
+            for i, row in enumerate(a.tolist())
+        ]
+        for i in range(n):
+            best = max(range(i, n), key=lambda j: abs(rows[j][i]))
+            rows[i], rows[best] = rows[best], rows[i]
+            pivot = rows[i][i]
+            if not pivot:
+                raise LinAlgError("singular matrix")
+            rows[i] = [v / pivot for v in rows[i]]
+            for j in range(n):
+                if j != i:
+                    factor = rows[j][i]
+                    rows[j] = [x - factor * y for x, y in zip(rows[j], rows[i])]
+        return matrix([row[n:] for row in rows])
+
+    def tolist(self):
+        return self.A.tolist()
+
+    def __mul__(self, other):
+        return asmatrix(
+            self.A * other if not asarray(other).ndim else dot(self.A, other)
+        )
+
+    def __rmul__(self, other):
+        return asmatrix(
+            self.A * other if not asarray(other).ndim else dot(other, self.A)
+        )
+
+    def __matmul__(self, other):
+        return asmatrix(dot(self.A, other))
+
+    def __pow__(self, n):
+        from ._grid import eye
+
+        n = operator.index(n)
+        if self.shape[0] != self.shape[1]:
+            raise LinAlgError("expected square matrix")
+        a = self.I if n < 0 else self
+        result = asmatrix(eye(a.shape[0], dtype=a.dtype))
+        n = abs(n)
+        while n:
+            if n % 2:
+                result = result * a
+            n //= 2
+            if n:
+                a = a * a
+        return result
+
+    def sum(self, axis=None, dtype=None, out=None):
+        x = self.A.sum(axis=axis, dtype=dtype, out=out, keepdims=axis is not None)
+        return x if axis is None or out is not None else asmatrix(x)
+
+
+def asmatrix(data, dtype=None):
+    if isinstance(data, matrix) and (dtype is None or data.dtype == dtype):
+        return data
+    return matrix(data, dtype=dtype, copy=False)
+
+
+def bmat(obj, ldict=None, gdict=None):
+    if isinstance(obj, str):
+        frame = sys._getframe(1)
+        local = frame.f_locals if ldict is None else ldict
+        global_ = frame.f_globals if gdict is None else gdict
+
+        def resolve(k):
+            if k in local:
+                return local[k]
+            if k in global_:
+                return global_[k]
+            raise NameError(k)
+
+        obj = [
+            [resolve(k) for k in row.replace(",", " ").split()]
+            for row in obj.split(";")
+        ]
+    if isinstance(obj, ndarray):
+        return matrix(obj)
+    rows = obj if isinstance(obj[0], (tuple, list)) else [obj]
+    return asmatrix(
+        concatenate([concatenate([asmatrix(x).A for x in row], axis=1) for row in rows])
+    )
+
+
+class record:
+    """A writable scalar reference to a member of a structured array."""
+
+    def __init__(self, owner, index):
+        self._owner = owner
+        self._index = index
+
+    @property
+    def dtype(self):
+        return self._owner.dtype
+
+    def __getitem__(self, name):
+        if not isinstance(name, str):
+            name = self.dtype.names[name]
+        dt, offset = self.dtype.fields[name]
+        return dt.scalar(self._owner._data.field(dt, offset)[self._index])
+
+    def __setitem__(self, name, value):
+        if not isinstance(name, str):
+            name = self.dtype.names[name]
+        dt, offset = self.dtype.fields[name]
+        self._owner._data.field(dt, offset)[self._index] = dt.convert(value)
+
+    def __getattr__(self, name):
+        if name in self.dtype.names:
+            return self[name]
+        raise AttributeError(name)
+
+    def __setattr__(self, name, value):
+        if not name.startswith("_") and name in self.dtype.names:
+            self[name] = value
+        else:
+            object.__setattr__(self, name, value)
+
+    def item(self):
+        return self._owner._data[self._index]
+
+    def tolist(self):
+        return self.item()
+
+    def __repr__(self):
+        return repr(self.item())
+
+
+class recarray(ndarray):
+    def __init__(
+        self,
+        shape,
+        dtype=None,
+        buf=None,
+        offset=0,
+        strides=None,
+        formats=None,
+        names=None,
+        titles=None,
+        byteorder=None,
+        aligned=False,
+        order="C",
+    ):
+        if dtype is None:
+            if formats is None:
+                raise ValueError("specify a dtype or formats")
+            if isinstance(formats, str):
+                formats = [t.strip() for t in formats.split(",")]
+            if isinstance(names, str):
+                names = [t.strip() for t in names.split(",")]
+            if names is None:
+                names = [f"f{i}" for i in range(len(formats))]
+            dtype = list(zip(names, formats, strict=True))
+        dt = descriptor(dtype, align=aligned)
+        if byteorder:
+            dt = dt.newbyteorder(byteorder)
+        super().__init__(shape, dt)
+        if buf is not None:
+            from ._io import frombuffer
+
+            _adopt(self, frombuffer(buf, dt, self.size, offset).reshape(self.shape))
+        if order == "F":
+            self._strides = c_strides(self.shape[::-1])[::-1]
+        if strides is not None:
+            if any(s % self.itemsize for s in strides):
+                raise ValueError("invalid record stride")
+            steps = tuple(s // self.itemsize for s in strides)
+            if (
+                any(s < 0 for s in steps)
+                or sum((n - 1) * s for n, s in zip(self.shape, steps, strict=True))
+                >= self.size
+            ):
+                raise ValueError("strides exceed the supplied buffer")
+            self._strides = steps
+
+    def _scalar(self, i):
+        return record(self, i) if self.dtype.names else super()._scalar(i)
+
+    def __getattr__(self, name):
+        if name in (self.dtype.names or ()):
+            return self[name]
+        raise AttributeError(name)
+
+    def __setattr__(self, name, value):
+        if not name.startswith("_") and name in (self.dtype.names or ()):
+            self[name] = value
+        else:
+            object.__setattr__(self, name, value)
+
+    def __getitem__(self, key):
+        value = super().__getitem__(key)
+        if isinstance(value, ndarray) and value.dtype.names:
+            result = object.__new__(recarray)
+            _adopt(result, value)
+            return result
+        return value
