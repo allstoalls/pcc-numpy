@@ -1117,8 +1117,12 @@ class finfo(_Limits):
         else:
             self.tiny = 2.0**self.minexp
             self.max = (2.0 - self.eps) * 2.0 ** (self.maxexp - 1)
-        self.smallest_normal = self.tiny
-        self.smallest_subnormal = self.tiny * self.eps
+        # Keep the real scalar type so operations on these constants use
+        # the corresponding precision and floating-point error policy.
+        self.smallest_subnormal = self.dtype.scalar(self.tiny * self.eps)
+        self.eps = self.dtype.scalar(self.eps)
+        self.epsneg = self.dtype.scalar(self.epsneg)
+        self.tiny = self.smallest_normal = self.dtype.scalar(self.tiny)
         self.min = self.dtype.scalar(-self.max)
         self.max = self.dtype.scalar(self.max)
         self.resolution = self.dtype.scalar(10.0**-self.precision)

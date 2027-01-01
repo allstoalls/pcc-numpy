@@ -6,6 +6,22 @@ import pcc_numpy as np
 
 
 class DTypes(unittest.TestCase):
+    def test_finfo_preserves_component_precision(self):
+        for code in "efdgFDG":
+            info = np.finfo(code)
+            for key in (
+                "eps",
+                "epsneg",
+                "tiny",
+                "smallest_subnormal",
+                "smallest_normal",
+            ):
+                self.assertIs(type(getattr(info, key)), info.dtype.type)
+            value = 1 + info.eps
+            self.assertGreater(value, 1)
+            self.assertEqual(np.asarray([value])[0], value)
+            self.assertEqual(info.dtype.type(str(value)), value)
+
     def test_exact_casts(self):
         a = np.array([1.0, 2.0, 3.0], dtype=">d")
         self.assertEqual(a[::-1].astype("i2", casting="same_value").tolist(), [3, 2, 1])
