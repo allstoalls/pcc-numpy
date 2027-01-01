@@ -43,8 +43,11 @@ masked ufuncs, reductions and the native compiler check for the example.
 - Array creation, typed scalars, casting and promotion. Numeric storage covers
   booleans, signed and unsigned integers, real floating point and complex
   numbers. Selected date, string, object and record operations are available.
-- Basic indexing, slices, ellipses, `newaxis`, `ndindex`, `ndenumerate` and
-  flat iteration. Views share writes with the original array.
+- [Indexing and masks](docs/numerics.md#indexing-and-masks). Basic slices
+  keep the original storage. Integer arrays and boolean masks gather a
+  copy. Indexed assignment writes to the original, including strided views.
+- [Sorting and selection](docs/numerics.md#sorting-and-selection) with direct
+  and indirect sorts, partitions, binary search, membership and unique values.
 - C-order reshape and ravel, axis movement, transposes, flips, rotations,
   splitting, concatenation and stacking.
 - Coordinate grids, identity matrices, outer products and
@@ -61,7 +64,7 @@ masked ufuncs, reductions and the native compiler check for the example.
   are still open.
 
 This is an early subset. Importing `pcc_numpy` leaves `numpy` available for
-side-by-side comparisons. Full advanced indexing, specialized ufunc loops
+side-by-side comparisons. Custom array subclasses, specialized ufunc loops
 and the NumPy C API are still open. Some namespaces expose
 only helpers. For example, FFT transforms and linear solvers are pending.
 
@@ -77,8 +80,8 @@ The first command runs the dependency-free tests. The second compares results
 with an isolated installation of NumPy 2.4.4.
 
 ```sh
-python -S -m unittest tests.test_arrays tests.test_reuse tests.test_inventory tests.test_numeric
-uv run --no-project --python 3.14 --with numpy==2.4.4 python -m unittest tests.against_numpy tests.compare_reuse tests.compare_numeric
+python -S -m unittest tests.test_arrays tests.test_reuse tests.test_inventory tests.test_numeric tests.test_indexing tests.test_sorting
+uv run --no-project --python 3.14 --with numpy==2.4.4 python -m unittest tests.against_numpy tests.compare_reuse tests.compare_numeric tests.compare_indexing tests.compare_sorting
 ```
 
 We track three goals separately.

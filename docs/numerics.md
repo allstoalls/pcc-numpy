@@ -56,8 +56,75 @@ implements elementary functions using range reduction and Python arithmetic.
 The test tolerances in [compare_numeric.py](../tests/compare_numeric.py)
 are tied to the output dtype. They do not establish correct rounding for
 every input. Further checks include complex branch cuts, floating-point
-warning flags, generalized ufunc axis options, custom dtype loops, and
-mixed advanced indices in `at`.
+warning flags, generalized ufunc axis options and custom dtype loops.
+
+## Indexing and masks
+
+An integer array selects a copy. Assigning through the same index expression
+updates the original storage. Multiple integer arrays broadcast together.
+Adjacent index arrays insert their dimensions at the first indexed axis.
+A slice, a new axis or an ellipsis between two groups moves those dimensions
+to the front. Boolean arrays consume their own rank in source axes.
+
+```python
+import pcc_numpy as np
+
+a = np.arange(12).reshape(3, 4)
+assert a[[2, 0], [1, 3]].tolist() == [9, 3]
+assert a[np.ix_([2, 0], [1, 3])].tolist() == [[9, 11], [1, 3]]
+assert np.shares_memory(a, a[:, 1:3])
+assert not np.shares_memory(a, a[:, [1, 2]])
+a[a % 2 == 0] = -1
+assert a[0].tolist() == [-1, 1, -1, 3]
+
+counts = np.zeros(3, int)
+counts[[1, 1]] += 1
+assert counts[1] == 1
+np.add.at(counts, [1, 1], 1)
+assert counts[1] == 3
+```
+
+The [index planner](../pcc_numpy/_advanced.py) snapshots the index offsets
+before a write. Basic slice axes use the original strides. `ufunc.at` reads
+the updated value at each occurrence of an index. The [selection
+helpers](../pcc_numpy/_selection.py) distinguish three ways to write a mask.
+`copyto` broadcasts the source and mask. `putmask` cycles values by flat
+destination position. `place` advances only for true positions.
+
+Use `take_along_axis` with indirect sorting results. For flat coordinates,
+`ravel_multi_index` and `unravel_index` support C and Fortran index order.
+`packbits` and `unpackbits` support both bit orders. The [comparison
+tests](../tests/compare_indexing.py) exercise 665 mixed triples of indices,
+including empty selections, and check additional strided reads and writes.
+
+## Sorting and selection
+
+The [ordering code](../pcc_numpy/_sorting.py) applies a Python implementation
+of each sort to one axis at a time. Stable sorting merges equal values in input
+order. Quicksort uses a depth limit with a heap fallback. Partitioning skips
+subranges that contain no requested rank. Numeric order puts real NaNs and
+`NaT` last. Complex comparisons distinguish which components are NaN.
+
+```python
+import pcc_numpy as np
+
+a = np.array([[8, 2, 2], [1, 5, 3]])
+order = np.argsort(a, axis=1, stable=True)
+assert order.tolist() == [[1, 2, 0], [0, 2, 1]]
+assert np.take_along_axis(a, order, axis=1).tolist() == [[2, 2, 8], [1, 3, 5]]
+assert np.partition(a, 1)[:, 1].tolist() == [2, 3]
+values, inverse = np.unique(a, return_inverse=True)
+assert values[inverse].tolist() == a.tolist()
+```
+
+The [ordering comparisons](../tests/compare_sorting.py) check values and
+stable permutations, then verify rank values, both partition inequalities
+and the permutation of source positions. Equal keys in unstable sorts, values
+within partitions and unique values requested without sorting can appear in a
+different order from a particular NumPy build. Object comparisons, custom
+array subclasses, overlapping record fields and matrix-class directives in
+`r_` and `c_` have narrower coverage. The mask operations use ordinary
+arrays. The separate `ma.MaskedArray` implementation is still open.
 
 ## Reductions
 

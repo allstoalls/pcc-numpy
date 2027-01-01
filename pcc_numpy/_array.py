@@ -1,5 +1,6 @@
-"""Array ownership, basic indexing and constructors."""
+"""Array ownership, indexing and constructors."""
 
+from ._advanced import Selection, is_advanced
 from ._axes import normalize_axis_index, normalize_axis_tuple
 from ._dtype import can_cast, infer_scalar, promote_types
 from ._dtype import dtype as _dtype
@@ -32,6 +33,23 @@ class flatiter:
         value = self.base._scalar(next(self._indices))
         self.index += 1
         return value
+
+    def __len__(self):
+        return self.base.size
+
+    def __getitem__(self, key):
+        value = self.base.reshape(-1)[key]
+        return value.copy() if isinstance(value, ndarray) else value
+
+    def __setitem__(self, key, value):
+        from ._selection import put
+
+        if isinstance(key, slice):
+            put(self.base, range(self.base.size)[key], value)
+        elif is_advanced(key):
+            put(self.base, arange(self.base.size)[key], value)
+        else:
+            put(self.base, key, value)
 
     @property
     def coords(self):
@@ -214,15 +232,45 @@ class ndarray(NDArrayOperatorsMixin):
             raise TypeError("len() of unsized object")
         return self._shape[0]
 
+    def __index__(self):
+        if self.ndim or self.dtype.kind not in "iu":
+            raise TypeError("only integer scalar arrays can be used as indices")
+        return self._data[self._offset]
+
     def __bool__(self):
         if self.size != 1:
             raise ValueError("the truth value of this array is ambiguous")
         return bool(self._data[self._offset])
 
+    def _fields_view(self, keys):
+        if len(set(keys)) != len(keys):
+            raise ValueError("duplicate field")
+        fields = [self.dtype.fields[name] for name in keys]
+        view = self._view(self.shape, self._strides, self._offset)
+        view._dtype = _dtype(
+            {
+                "names": keys,
+                "formats": [dt for dt, _ in fields],
+                "offsets": [offset for _, offset in fields],
+                "itemsize": self.itemsize,
+            }
+        )
+        view._data = self._data.field(view.dtype, 0)
+        return view
+
     def __getitem__(self, key):
+        if (
+            self.dtype.fields is not None
+            and isinstance(key, list)
+            and key
+            and all(isinstance(k, str) for k in key)
+        ):
+            return self._fields_view(key)
         if isinstance(key, str) and self.dtype.fields is not None:
             dt, offset = self.dtype.fields[key]
             return self._field(dt, offset)
+        if is_advanced(key):
+            return Selection(self, key).gather(self)
         shape, strides, start, scalar = index_layout(
             self._shape, self._strides, self._offset, key
         )
@@ -231,33 +279,55 @@ class ndarray(NDArrayOperatorsMixin):
         return self._view(shape, strides, start)
 
     def __setitem__(self, key, value):
-        if isinstance(key, str) and self.dtype.fields is not None:
+        if self.dtype.fields is not None and (
+            isinstance(key, str)
+            or isinstance(key, list)
+            and key
+            and all(isinstance(k, str) for k in key)
+        ):
             self[key][...] = value
             return
         if self._data.readonly:
             raise ValueError("assignment destination is read-only")
-        shape, strides, start, scalar = index_layout(
-            self._shape, self._strides, self._offset, key
-        )
+        full_mask = False
+        if is_advanced(key):
+            selection = Selection(self, key)
+            shape, scalar = selection.shape, selection.scalar
+            full_mask = selection.full_mask
+            targets = selection.positions()
+        else:
+            shape, strides, start, scalar = index_layout(
+                self._shape, self._strides, self._offset, key
+            )
+            targets = offsets(shape, strides, start)
         if (
             not isinstance(value, (ndarray, list, tuple, range))
             or (isinstance(value, tuple) and self.dtype.fields is not None)
             or (scalar and self.dtype.hasobject)
         ):
             number = self.dtype.convert(value)
-            for target in offsets(shape, strides, start):
+            for target in targets:
                 self._data[target] = number
             return
-        source = asarray(value)
+        if self.dtype.fields is not None and not isinstance(value, ndarray):
+            source = asarray(value, self.dtype)
+        else:
+            source = asarray(value)
+        if full_mask and source.ndim > 1:
+            raise TypeError(
+                "boolean assignment requires a scalar or one-dimensional input"
+            )
         if scalar and source.ndim:
             raise ValueError("cannot assign a sequence to a scalar")
         # All views retain the owner's exact memoryview. Snapshot before writing
         # through a second view of the same allocation, e.g. a[1:] = a[:-1].
         if source._data.raw is self._data.raw:
             source = source.copy()
+        while source.ndim > len(shape) and source.shape[0] == 1:
+            source = source.squeeze(0)
         steps = broadcast_strides(source.shape, source._strides, shape)
         reads = offsets(shape, steps, source._offset)
-        for dest, src in zip(offsets(shape, strides, start), reads, strict=True):
+        for dest, src in zip(targets, reads, strict=True):
             value = source._data[src]
             if source.dtype.kind in "mM" and self.dtype.kind in "mM":
                 value = rescale(
@@ -349,6 +419,56 @@ class ndarray(NDArrayOperatorsMixin):
         from ._ops import conjugate
 
         return conjugate(self)
+
+    def sort(self, axis=-1, kind=None, order=None, *, stable=None):
+        from ._sorting import _arrange, _kind
+
+        return _arrange(self, axis, _kind(kind, stable), order, inplace=True)
+
+    def argsort(self, axis=-1, kind=None, order=None, *, stable=None):
+        from ._sorting import argsort
+
+        return argsort(self, axis, kind, order, stable=stable)
+
+    def partition(self, kth, axis=-1, kind="introselect", order=None):
+        from ._sorting import _partition
+
+        return _partition(self, kth, axis, kind, order, inplace=True)
+
+    def argpartition(self, kth, axis=-1, kind="introselect", order=None):
+        from ._sorting import argpartition
+
+        return argpartition(self, kth, axis, kind, order)
+
+    def searchsorted(self, v, side="left", sorter=None):
+        from ._sorting import searchsorted
+
+        return searchsorted(self, v, side, sorter)
+
+    def nonzero(self):
+        from ._selection import nonzero
+
+        return nonzero(self)
+
+    def take(self, indices, axis=None, out=None, mode="raise"):
+        from ._selection import take
+
+        return take(self, indices, axis, out, mode)
+
+    def put(self, indices, values, mode="raise"):
+        from ._selection import put
+
+        return put(self, indices, values, mode)
+
+    def choose(self, choices, out=None, mode="raise"):
+        from ._selection import choose
+
+        return choose(self, choices, out, mode)
+
+    def compress(self, condition, axis=None, out=None):
+        from ._selection import compress
+
+        return compress(condition, self, axis, out)
 
     def dot(self, b, out=None):
         from ._products import dot

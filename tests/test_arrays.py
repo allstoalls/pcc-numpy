@@ -88,8 +88,9 @@ class ArrayTests(unittest.TestCase):
         self.assertEqual(np.array(["1", "2"]).tolist(), ["1", "2"])
         with self.assertRaises(TypeError):
             np.zeros(2, dtype="invalid")
+        self.assertEqual(np.arange(3)[[1, 0]].tolist(), [1, 0])
         with self.assertRaises(IndexError):
-            np.arange(3)[[1, 0]]
+            np.arange(3)[[1.0, 0.0]]
         self.assertEqual(np.matmul([1], [2]), 2)
         with self.assertRaises(ValueError):
             np.matmul([1, 2], [2])

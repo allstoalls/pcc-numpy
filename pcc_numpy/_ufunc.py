@@ -4,7 +4,7 @@ from ._core._exceptions import _UFuncNoLoopError, _UFuncOutputCastingError
 from ._dtype import can_cast, result_type
 from ._dtype import dtype as descriptor
 from ._errors import report
-from ._layout import broadcast_shape, broadcast_strides, offsets
+from ._layout import broadcast_shape, broadcast_strides, elementwise_strides, offsets
 from ._loops import COMPARISONS, LOGICAL, MATRIX, compute, loop_types
 from ._time import rescale
 
@@ -43,8 +43,10 @@ def finish(result, out=None, mask=None):
     if mask is None:
         out[...] = result
     else:
-        for i, j in enumerate(offsets(out.shape, out._strides, out._offset)):
-            if mask[i]:
+        reads = offsets(result.shape, result._strides, result._offset)
+        writes = offsets(out.shape, out._strides, out._offset)
+        for use, i, j in zip(mask, reads, writes, strict=True):
+            if use:
                 out._data[j] = out.dtype.convert(result._data[i], casting=True)
     return out
 
@@ -351,12 +353,17 @@ class ufunc:
                 raise ValueError("output shape cannot be broadcast")
         # Compute before scattering. Every output or mask may alias any input.
         temps = [ndarray(shape, t) for t in types]
+        layouts = [broadcast_strides(a.shape, a._strides, shape) for a in arrays]
+        if order == "K" and len(shape) > 1:
+            steps = elementwise_strides(shape, layouts)
+            for t in temps:
+                t._strides = steps
         streams = [
-            offsets(shape, broadcast_strides(a.shape, a._strides, shape), a._offset)
-            for a in arrays
+            offsets(shape, strides, a._offset)
+            for a, strides in zip(arrays, layouts, strict=True)
         ]
         flags = set()
-        for k in range(temps[0].size):
+        for k, dest in enumerate(offsets(shape, temps[0]._strides, 0)):
             positions = [next(st) for st in streams]
             if mask is not None and not mask[k]:
                 continue
@@ -391,7 +398,7 @@ class ufunc:
                         flags.add("under")
             parts = (value,) if self.nout == 1 else value
             for t, v in zip(temps, parts, strict=True):
-                t._data[k] = _store(v, t.dtype, flags)
+                t._data[dest] = _store(v, t.dtype, flags)
         report(flags, name)
         values = tuple(finish(t, o, mask) for t, o in zip(temps, outputs, strict=True))
         return values[0] if self.nout == 1 else values
@@ -451,61 +458,14 @@ class ufunc:
             raise TypeError("invalid arguments to at")
         if a._data.readonly:
             raise ValueError("assignment destination is read-only")
-        addresses = ndarray(a.shape, int)
-        for i, j in enumerate(offsets(a.shape, a._strides, a._offset)):
-            addresses._data[i] = j
-        if isinstance(indices, (list, ndarray)):
-            keys = asarray(indices)
-            if keys.dtype.kind == "b":
-                if keys.shape != a.shape:
-                    raise IndexError("boolean index has the wrong shape")
-                selected = asarray(
-                    [
-                        k
-                        for k, use in zip(addresses.flat, keys.flat, strict=True)
-                        if use
-                    ],
-                    int,
-                )
-            else:
-                if keys.size and keys.dtype.kind not in "iu":
-                    raise IndexError("expected integer indices")
-                selected = asarray([addresses[int(k)] for k in keys.flat], int).reshape(
-                    keys.shape + a.shape[1:]
-                )
-        elif isinstance(indices, tuple) and any(
-            isinstance(k, (list, ndarray)) for k in indices
-        ):
-            keys = [asarray(k) for k in indices]
-            shape = ()
-            for k in keys:
-                shape = broadcast_shape(shape, k.shape)
-            streams = [
-                offsets(shape, broadcast_strides(k.shape, k._strides, shape), k._offset)
-                for k in keys
-            ]
-            selected = asarray(
-                [
-                    addresses[
-                        tuple(
-                            k._data[next(st)]
-                            for k, st in zip(keys, streams, strict=True)
-                        )
-                    ]
-                    for _ in offsets(shape, (0,) * len(shape), 0)
-                ],
-                int,
-            ).reshape(shape + a.shape[len(keys) :])
-        else:
-            selected = asarray(addresses[indices])
+        from ._advanced import indexed_positions
+
+        shape, targets = indexed_positions(a, indices)
         if b is not _MISSING:
             source = asarray(b)
-            steps = broadcast_strides(source.shape, source._strides, selected.shape)
-            values = [
-                source._scalar(j)
-                for j in offsets(selected.shape, steps, source._offset)
-            ]
-        for i, index in enumerate(selected.flat):
+            steps = broadcast_strides(source.shape, source._strides, shape)
+            values = [source._scalar(j) for j in offsets(shape, steps, source._offset)]
+        for i, index in enumerate(targets):
             x = a._scalar(index)
             v = self(x) if self.nin == 1 else self(x, values[i])
             a._data[index] = a.dtype.convert(v, casting=True)

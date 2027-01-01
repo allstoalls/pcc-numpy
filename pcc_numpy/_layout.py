@@ -9,7 +9,7 @@ def size_of(shape):
 
 
 def normalize_shape(shape, size=None):
-    if hasattr(shape, "__index__"):
+    if hasattr(shape, "__index__") and not getattr(shape, "ndim", 0):
         shape = (shape,)
     shape = tuple(
         n.__index__() if hasattr(n, "__index__") and not isinstance(n, bool) else n
@@ -40,6 +40,21 @@ def c_strides(shape):
     for axis in range(len(shape) - 2, -1, -1):
         strides[axis] = strides[axis + 1] * max(1, shape[axis + 1])
     return tuple(strides)
+
+
+def compact_strides(shape, steps, unit=1):
+    """Pack a copy while retaining the relative order of the source strides."""
+    order = []
+    for axis, step in enumerate(steps):
+        i = len(order)
+        while i and abs(step) > abs(steps[order[i - 1]]):
+            i -= 1
+        order.insert(i, axis)
+    result = [0] * len(shape)
+    for i in reversed(order):
+        result[i] = unit
+        unit *= max(shape[i], 1)
+    return tuple(result)
 
 
 def reshape_strides(shape, strides, target):
@@ -147,6 +162,31 @@ def broadcast_strides(shape, strides, target):
             raise ValueError("incompatible shapes for broadcasting")
         result.append(0 if n == 1 else step)
     return tuple(result)
+
+
+def elementwise_strides(shape, layouts):
+    """Preserve the common stride order, ignoring broadcast dimensions."""
+    if 0 in shape:
+        return (0,) * len(shape)
+    axes = []
+    for axis in reversed(range(len(shape))):
+        dest = len(axes)
+        for i in range(len(axes) - 1, -1, -1):
+            old = axes[i]
+            comparable = [
+                abs(s[axis]) < abs(s[old]) for s in layouts if s[axis] and s[old]
+            ]
+            if comparable:
+                if not all(comparable):
+                    break
+                dest = i
+        axes.insert(dest, axis)
+    steps = [0] * len(shape)
+    stride = 1
+    for axis in axes:
+        steps[axis] = stride
+        stride *= shape[axis]
+    return tuple(steps)
 
 
 def offsets(shape, strides, offset):

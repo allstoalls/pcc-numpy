@@ -84,6 +84,26 @@ SELECTION = [
     ("_core/numeric", "_numbers", "base_repr binary_repr"),
     ("_core/numeric", "_manipulation", "moveaxis rollaxis"),
     ("_core/numeric", "_grid", "indices fromfunction outer identity"),
+    ("_core/numeric", "_selection", "argwhere flatnonzero"),
+    ("lib/_index_tricks_impl", "_selection", "ix_"),
+    (
+        "lib/_index_tricks_impl",
+        "_index_helpers",
+        "nd_grid MGridClass OGridClass AxisConcatenator RClass CClass",
+    ),
+    ("lib/_shape_base_impl", "_index_helpers", "apply_along_axis apply_over_axes"),
+    ("lib/_function_base_impl", "_selection", "extract place select"),
+    (
+        "lib/_shape_base_impl",
+        "_selection",
+        "_make_along_axis_idx take_along_axis put_along_axis",
+    ),
+    ("lib/_index_tricks_impl", "_triangular", "fill_diagonal"),
+    (
+        "lib/_twodim_base_impl",
+        "_triangular",
+        "diag diagflat tri tril triu mask_indices tril_indices triu_indices tril_indices_from triu_indices_from",
+    ),
     ("_core/einsumfunc", "_products", "bmm_einsum einsum"),
     ("_core/numeric", "_tensor", "tensordot"),
     ("lib/_shape_base_impl", "_tensor", "kron"),
@@ -114,6 +134,13 @@ SELECTION = [
     ("lib/_index_tricks_impl", "_grid", "diag_indices_from"),
     ("lib/_function_base_impl", "_manipulation", "flip rot90"),
     ("lib/_function_base_impl", "_numbers", "iterable"),
+    ("lib/_function_base_impl", "_sorting", "sort_complex digitize"),
+    (
+        "lib/_arraysetops_impl",
+        "_sets",
+        "unique UniqueAllResult UniqueCountsResult UniqueInverseResult unique_all "
+        "unique_counts unique_inverse unique_values isin union1d setdiff1d setxor1d intersect1d",
+    ),
     ("lib/_type_check_impl", "_manipulation", "real imag"),
     (
         "lib/_iotools",

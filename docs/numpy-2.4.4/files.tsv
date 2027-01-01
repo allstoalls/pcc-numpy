@@ -1461,7 +1461,7 @@ lib/_array_utils_impl.py	python-port	lib	1697
 lib/_array_utils_impl.pyi	type-contract	lib	502
 lib/_arraypad_impl.py	python-port	lib	33519
 lib/_arraypad_impl.pyi	type-contract	lib	1929
-lib/_arraysetops_impl.py	python-port	lib	37341
+lib/_arraysetops_impl.py	selected	lib	37341
 lib/_arraysetops_impl.pyi	type-contract	lib	13155
 lib/_arrayterator_impl.py	relocated	lib	7218
 lib/_arrayterator_impl.pyi	type-contract	lib	1875

@@ -581,7 +581,10 @@ def nanstd(
 
 
 def _median(a, axis, out, keepdims, skip_nan):
+    from ._sorting import _permutation, order_key
+
     a = asarray(a)
+    key = order_key(a.dtype)
     axes = _axes(a, axis)
     result = ndarray(
         _shape(a, axes, keepdims), float if a.dtype.kind in "biu" else a.dtype
@@ -595,12 +598,13 @@ def _median(a, axis, out, keepdims, skip_nan):
                 numbers = [nan]
                 break
             numbers.append(x)
-        if a.dtype.kind == "c":
-            numbers.sort(key=lambda x: (x.real, x.imag))
-        else:
-            numbers.sort()
         n = len(numbers)
-        value = (numbers[(n - 1) // 2] + numbers[n // 2]) / 2 if n else nan
+        if n:
+            lo, hi = (n - 1) // 2, n // 2
+            indices = _permutation([key(x) for x in numbers], "select", [lo, hi])
+            value = (numbers[indices[lo]] + numbers[indices[hi]]) / 2
+        else:
+            value = nan
         result._data[j] = result.dtype.convert(value, casting=True)
     return finish(result, output_tuple(out, 1)[0])
 

@@ -75,6 +75,11 @@ Python loops. The inventory records the corresponding definitions in
 `_core/einsumfunc.py`, `_core/numeric.py`, `lib/_shape_base_impl.py` and
 `linalg/_linalg.py`.
 
+The [index and mask implementation](numerics.md#indexing-and-masks) uses
+local strided storage with adapted grid, axis, triangle and mask helpers.
+The [sorting implementation](numerics.md#sorting-and-selection) supplies the
+permutations used by the set operations from `lib/_arraysetops_impl.py`.
+
 The frequency helpers calculate bins without calling an FFT implementation.
 The masked-array namespace currently contains exceptions and sequence helpers.
 The typing namespace has precision markers. Neither namespace is complete.
