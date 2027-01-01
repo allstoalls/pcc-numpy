@@ -6,6 +6,22 @@ import pcc_numpy as np
 
 
 class DTypes(unittest.TestCase):
+    def test_empty_mean_warnings_and_masked_groups(self):
+        import warnings
+
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            a = np.ma.array(
+                [[1.0, 2.0], [3.0, 4.0]], mask=[[True, False], [True, False]]
+            )
+            for func in (np.mean, np.std, np.var):
+                self.assertEqual(func(a, axis=0).mask.tolist(), [True, False])
+            self.assertEqual(seen, [])
+            np.mean(np.array([], dtype=float))
+            self.assertTrue(
+                any("Mean of empty slice" in str(record.message) for record in seen)
+            )
+
     def test_finfo_preserves_component_precision(self):
         for code in "efdgFDG":
             info = np.finfo(code)

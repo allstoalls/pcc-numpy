@@ -994,17 +994,29 @@ def _reduce(name, a, axis=None, dtype=None, out=None, keepdims=False, **kw):
         if name.startswith("arg"):
             return y
     else:
-        with np.errstate(all="ignore"), warnings.catch_warnings():
-            # Empty groups are represented by the mask assembled below.
+        with np.errstate(all="ignore"):
             if name in ("mean", "std", "var"):
-                warnings.filterwarnings(
-                    "ignore",
-                    r"^(Mean of empty slice|Degrees of freedom <= 0 for slice)",
-                    RuntimeWarning,
+                from .._reductions import _stats, _ddof
+
+                # Invalid groups have a mask bit, so the ordinary empty-slice
+                # diagnostic does not apply to these reductions.
+                kw["ddof"] = _ddof(kw.get("ddof", 0), kw.get("correction"))
+                y = _stats(
+                    x.data,
+                    axis,
+                    dtype,
+                    None,
+                    keepdims,
+                    valid,
+                    name,
+                    ddof=kw["ddof"],
+                    center=kw.get("mean"),
+                    warn_empty=False,
                 )
-            y = getattr(np, name)(
-                x.data, axis=axis, keepdims=keepdims, where=valid, **kw
-            )
+            else:
+                y = getattr(np, name)(
+                    x.data, axis=axis, keepdims=keepdims, where=valid, **kw
+                )
     invalid = n <= kw.get("ddof", 0)
     if name in ("var", "std") and out is not None and np.ndim(y) == 0 and invalid:
         y = 0

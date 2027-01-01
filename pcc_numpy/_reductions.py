@@ -340,7 +340,18 @@ def ptp(a, axis=None, out=None, keepdims=False):
 
 
 def _stats(
-    a, axis, dtype, out, keepdims, where, kind, ddof=0, skip_nan=False, center=None
+    a,
+    axis,
+    dtype,
+    out,
+    keepdims,
+    where,
+    kind,
+    ddof=0,
+    skip_nan=False,
+    center=None,
+    *,
+    warn_empty=True,
 ):
     if not skip_nan and isinstance(a, ndarray) and hasattr(a, "_mask"):
         from .ma.core import MaskedArray, _reduce
@@ -398,7 +409,7 @@ def _stats(
                 if kind == "std":
                     value = sqrt(value)
         result._storage[i] = dt.convert(value, casting=True)
-    if warned:
+    if warned and warn_empty:
         warnings.warn(
             "Mean of empty slice"
             if kind == "mean"
