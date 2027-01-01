@@ -397,8 +397,8 @@ class object_(generic):
 
 
 class longdouble(_Value, floating):
-    """Binary64 on the current macOS arm64 target."""
+    """Real scalar in the platform long double layout."""
 
 
 class clongdouble(_Value, complexfloating):
-    """Two binary64 components on the current macOS arm64 target."""
+    """Two platform long double components."""

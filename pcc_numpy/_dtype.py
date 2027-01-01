@@ -4,6 +4,7 @@ import re
 import sys
 
 from . import _scalars as s
+from . import _extended
 from ._storage import Buffer, rounded
 from ._time import UNITS, datetime64, timedelta64, unpack
 
@@ -25,8 +26,8 @@ _TYPES = {
     "d": ("f", 8, 12, s.float64),
     "F": ("c", 8, 14, s.complex64),
     "D": ("c", 16, 15, s.complex128),
-    "g": ("f", 8, 13, s.longdouble),
-    "G": ("c", 16, 16, s.clongdouble),
+    "g": ("f", _extended.SIZE, 13, s.longdouble),
+    "G": ("c", 2 * _extended.SIZE, 16, s.clongdouble),
     "T": ("T", 16, 2056, str),
     "O": ("O", 8, 17, s.object_),
     "S": ("S", 0, 18, s.bytes_),
@@ -65,8 +66,8 @@ _NAMES = {
     "single": "f",
     "double": "d",
     "float": "d",
-    "longdouble": "d",
-    "clongdouble": "D",
+    "longdouble": "g",
+    "clongdouble": "G",
     "complex": "D",
     "csingle": "F",
     "cdouble": "D",
@@ -86,6 +87,11 @@ for _code, (_kind, _size, _num, _type) in _TYPES.items():
     if _size:
         _NAMES.setdefault(_kind + str(_size), _code)
     _BUILTINS[_type] = _code
+
+if _extended.SIZE == 16:
+    _NAMES.update(float128="g", complex256="G")
+    _BUILTINS[_extended.WideFloat] = "g"
+    _BUILTINS[_extended.WideComplex] = "G"
 
 
 def _product(shape):
@@ -230,7 +236,9 @@ class dtype:
             "V": "void",
         }.get(kind, self.type.__name__)
         if self.char in "gG":
-            self.name = "float64" if self.char == "g" else "complex128"
+            self.name = ("float" if self.char == "g" else "complex") + str(
+                self.itemsize * 8
+            )
         if kind in "iu":
             self.name = ("uint" if kind == "u" else "int") + str(self.itemsize * 8)
         if kind in "SUV" and self.itemsize:
@@ -422,6 +430,13 @@ class dtype:
                 else str(value).encode("ascii")
             )[: self.itemsize]
         if k == "c":
+            if self.itemsize == 32:
+                z = (
+                    value
+                    if isinstance(value, (int, float, complex))
+                    else complex(value)
+                )
+                return _extended.WideComplex(rounded(z.real, 16), rounded(z.imag, 16))
             z = complex(value)
             return complex(
                 rounded(z.real, self.itemsize // 2), rounded(z.imag, self.itemsize // 2)
@@ -620,6 +635,7 @@ class finfo:
             16: (10, 5, 3),
             32: (23, 8, 6),
             64: (52, 11, 15),
+            128: (_extended.MANTISSA, 15, 18 if _extended.MANTISSA == 63 else 33),
         }[self.bits]
         self.maxexp = 1 << (self.iexp - 1)
         self.minexp = 2 - self.maxexp
@@ -627,9 +643,18 @@ class finfo:
         self.negep = self.machep - 1
         self.eps = 2.0**self.machep
         self.epsneg = self.eps / 2
-        self.tiny = self.smallest_normal = 2.0**self.minexp
+        if self.bits == 128:
+            self.tiny = _extended.decode(
+                _extended._pack(1, 1 << -self.minexp, self.nmant)
+            )
+            self.max = rounded(
+                ((2 << self.nmant) - 1) << (self.maxexp - 1 - self.nmant), 16
+            )
+        else:
+            self.tiny = 2.0**self.minexp
+            self.max = (2.0 - self.eps) * 2.0 ** (self.maxexp - 1)
+        self.smallest_normal = self.tiny
         self.smallest_subnormal = self.tiny * self.eps
-        self.max = (2.0 - self.eps) * 2.0 ** (self.maxexp - 1)
         self.min = -self.max
         self.resolution = 10.0**-self.precision
 

@@ -2,6 +2,8 @@
 
 import sys
 
+from . import _extended
+
 _INF = float("inf")
 _NAN = float("nan")
 
@@ -16,6 +18,8 @@ def _shift_even(number, bits):
 
 def float_bits(x, width):
     """Round binary64 to a target format, including ties and subnormals."""
+    if width == 16:
+        return _extended.encode(x)
     raw = bytearray(8)
     memoryview(raw).cast("d")[0] = float(x)
     bits = int.from_bytes(raw, sys.byteorder)
@@ -38,6 +42,8 @@ def float_bits(x, width):
 
 
 def from_bits(bits, width):
+    if width == 16:
+        return _extended.decode(bits)
     if width == 2:
         e, m = (bits & 32767) >> 10, bits & 1023
         if e == 31:
@@ -52,6 +58,10 @@ def from_bits(bits, width):
 
 
 def rounded(value, width):
+    if width == 16:
+        if isinstance(value, _extended.WideFloat):
+            return value
+        return _extended.decode(_extended.encode(value))
     x = float(value)
     if width == 8:
         return x
@@ -69,7 +79,8 @@ def _decode(raw, pos, dt):
         )
     if kind == "c":
         t = dt.component
-        return complex(_decode(raw, pos, t), _decode(raw, pos + t.itemsize, t))
+        constructor = _extended.WideComplex if n == 32 else complex
+        return constructor(_decode(raw, pos, t), _decode(raw, pos + t.itemsize, t))
     data = raw[pos : pos + n]
     if kind == "S":
         return bytes(data).rstrip(b"\0")

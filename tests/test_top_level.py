@@ -11,6 +11,26 @@ import pcc_numpy as np
 
 
 class TopLevel(unittest.TestCase):
+    def test_long_double_formats(self):
+        from pcc_numpy._extended import encode, decode
+
+        for p, one in ((63, 0x3FFF8000000000000000), (112, 0x3FFF << 112)):
+            with self.subTest(precision=p):
+                self.assertEqual(encode(1, p), one)
+                x = decode(one, p)
+                eps = 2.0**-p
+                self.assertEqual((x + eps).bits, one + 1)
+                self.assertEqual(x + eps / 2, x)
+                self.assertEqual(x + eps - eps, x)
+                self.assertEqual((x + eps) * 2 - 2, eps * 2)
+                self.assertEqual((x + eps) / 2 - 0.5, eps / 2)
+                self.assertEqual(decode(1, p) * 2, decode(2, p))
+                self.assertEqual(encode(decode(1, p), p), 1)
+                self.assertGreater(decode(encode("1.000000000000000001", p), p), x)
+                for v in (1.0, -1.0, 0.0, -0.0, 2.0**-1074, 1e300, np.inf, -np.inf):
+                    self.assertEqual(decode(encode(v, p), p), v)
+                self.assertTrue(np.isnan(decode(encode(np.nan, p), p)))
+
     def test_aliases_and_orders(self):
         x = np.arange(12).reshape(3, 4)
         f = np.asfortranarray(x)

@@ -15,8 +15,9 @@ The [NumPy 2.4.4 inventory](docs/numpy-2.4.4/README.md) tracks the
 and the [C API slots](docs/numpy-2.4.4/c-api.tsv). To pick an issue, start
 with the [migration guide](docs/migration.md).
 
-All 497 names in NumPy 2.4.4's top-level `__all__` resolve in
-`pcc_numpy`. The [coverage guide](docs/top-level.md) describes the behavior
+All 497 names in NumPy 2.4.4's top-level `__all__` on macOS arm64 resolve
+in `pcc_numpy`. Linux x86-64 also exposes `float128` and `complex256`.
+The [coverage guide](docs/top-level.md) describes the behavior
 we test and the limits of the implementations. A module name counts once,
 regardless of how many functions it contains.
 

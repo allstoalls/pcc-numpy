@@ -55,7 +55,8 @@ numeric loops in Python. Keep `type-contract`, `reference-test`, `tooling`,
    dtype resolution, ufuncs and reductions. Check mixed precision, structured
    fields and exceptional inputs as more Python modules begin using them.
    The [top-level coverage guide](top-level.md) lists the tests and the
-   remaining limits of the 497 exported names.
+   remaining limits of the 497 exports on macOS arm64 and the two extra
+   Linux x86-64 aliases.
 3. **Verify an extension boundary.** Start with a consumer that reads strides
    and writes through a view. Keep the base alive until the last consumer
    releases it. This requires PCC support for the binary interface.

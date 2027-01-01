@@ -1,10 +1,15 @@
 # Top-level coverage for NumPy 2.4.4
 
 The [inventory](numpy-2.4.4/api.tsv) records every entry in NumPy 2.4.4's
-`__all__`. All 497 names resolve with the expected category in `pcc_numpy`.
-They comprise 284 callables, 106 ufunc names, 71 classes, 19 values and
-17 namespaces. Aliases count separately. The package reports its own release
+`__all__` on macOS arm64. All 497 names resolve with the expected category in
+`pcc_numpy`. They comprise 284 callables, 106 ufunc names, 71 classes,
+19 values and 17 namespaces. Aliases count separately. The package reports its own release
 in `__version__`. The source inventory uses NumPy only as a reference.
+
+Linux x86-64 has two additional aliases, `float128` and `complex256`, giving
+499 names. They refer to `longdouble` and `clongdouble`. The size in an alias
+includes any padding. The [layout notes](numerics.md#representation-and-casts)
+describe the precision of each component.
 
 ## Try a round trip
 

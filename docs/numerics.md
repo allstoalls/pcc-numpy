@@ -33,8 +33,13 @@ can take its precision from the array. For example, adding 1 to an int8 array
 keeps int8. Adding an int64 array can change the result to int64.
 
 Tests cover bool, signed and unsigned 8/16/32/64-bit integers, binary16/32/64,
-complex64 and complex128. The long-double names currently use binary64
-components, as on macOS arm64. Extended precision on other machines is open.
+complex64 and complex128. Long double uses binary64 components on macOS
+arm64. On Linux x86-64 each component occupies 16 bytes with an 80-bit x87
+value and six padding bytes. The Linux arm64 layout uses IEEE binary128.
+The [extended formats](../pcc_numpy/_extended.py) use integer ratios and
+round-to-nearest-even for finite arithmetic in addition, subtraction,
+multiplication and division. Other operations, including transcendental
+functions and display, may still round through Python's binary64 float.
 String, datetime, timedelta, object and structured dtypes have narrower
 coverage. Nested object fields, full calendar and missing-value behavior,
 and the complete set of casting and layout options still need work.

@@ -38,7 +38,8 @@ class TopLevelComparison(unittest.TestCase):
 
     def test_exports(self):
         self.assertEqual(ref.__version__, "2.4.4")
-        self.assertEqual(len(np.__all__), 497)
+        expected = 499 if ref.dtype(ref.longdouble).itemsize == 16 else 497
+        self.assertEqual(len(np.__all__), expected)
         self.assertCountEqual(np.__all__, ref.__all__)
         for name in ref.__all__:
             with self.subTest(name=name):
@@ -54,6 +55,42 @@ class TopLevelComparison(unittest.TestCase):
             np.__array_namespace_info__().capabilities(),
             ref.__array_namespace_info__().capabilities(),
         )
+
+    def test_platform_long_double(self):
+        for code in ("g", "G"):
+            a, b = np.dtype(code), ref.dtype(code)
+            with self.subTest(code=code):
+                self.assertEqual(a.name, b.name)
+                self.assertEqual(a.str, b.str)
+                self.assertEqual(a.alignment, b.alignment)
+                self.assertEqual(a.itemsize, b.itemsize)
+                self.assertEqual(np.finfo(a).nmant, ref.finfo(b).nmant)
+                if a.itemsize > (8 if code == "g" else 16):
+                    self.assertIs(getattr(np, a.name), a.type)
+                    self.assertIs(np.sctypeDict[a.name], a.type)
+                values = [-0.0, 1.125, -3.75, 1e200, 1e-250]
+                if code == "G":
+                    values = [complex(x, -0.25) for x in values]
+                for prefix in ("<", ">"):
+                    x = np.array(values, dtype=prefix + code)
+                    y = ref.array(values, dtype=prefix + code)
+                    ref.testing.assert_array_equal(
+                        ref.frombuffer(x.tobytes(), dtype=y.dtype), y
+                    )
+                    self.check(np.frombuffer(y.tobytes(), dtype=x.dtype), y)
+        eps = np.finfo(np.longdouble).eps
+        for code in ("g", "G"):
+            x = np.array([1], dtype=code)
+            delta = ((x + eps) - x)[0]
+            self.assertEqual(delta, eps)
+            self.assertEqual((x + eps / 2)[0], 1)
+        if ref.dtype("g").itemsize == 16:
+            x = np.array(["1.000000000000000001"], dtype="g")
+            self.assertGreater(x[0], 1.0)
+            ref.testing.assert_array_equal(
+                ref.frombuffer(x.tobytes(), dtype="g"),
+                ref.array(["1.000000000000000001"], dtype="g"),
+            )
 
     def test_shape_and_layout(self):
         for name in (

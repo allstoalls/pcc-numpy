@@ -1019,3 +1019,11 @@ __all__ = [
     "zeros",
     "zeros_like",
 ]
+
+
+# NumPy exposes these sized aliases only on targets with wide long doubles.
+if dtype(longdouble).itemsize == 16:
+    float128 = longdouble
+    complex256 = clongdouble
+    sctypeDict.update(float128=float128, complex256=complex256)
+    __all__.extend(("float128", "complex256"))
