@@ -491,7 +491,7 @@ class ufunc:
             dt.kind in "iu"
             and not shape
             and not any(isinstance(arg, ndarray) for arg in args)
-            and name in ("add", "subtract", "multiply")
+            and name in ("add", "subtract", "multiply", "negative", "absolute")
         )
         if dt.kind in "fc":
             for arg in args:

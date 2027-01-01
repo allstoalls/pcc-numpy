@@ -236,10 +236,17 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     def __array__(self, dtype=None, copy=None):
         return asarray(self, dtype, copy=copy)
 
-    def _string_equality(self, other, value):
-        if self.dtype.kind in "SU" and isinstance(other, (ndarray, str, bytes)):
-            b = asarray(other)
-            if {self.dtype.kind, b.dtype.kind} == {"S", "U"}:
+    def _equality_fallback(self, other, value):
+        if isinstance(other, (ndarray, generic, str, bytes, int, float, complex)):
+            from ._loops import comparable
+
+            other_dt = (
+                other.dtype
+                if isinstance(other, (ndarray, generic))
+                else _dtype(type(other))
+            )
+            if not comparable(self.dtype, other_dt):
+                b = asarray(other)
                 from ._layout import broadcast_shape
                 from ._ufunc import finish
 
@@ -249,11 +256,11 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         return NotImplemented
 
     def __eq__(self, other):
-        answer = self._string_equality(other, False)
+        answer = self._equality_fallback(other, False)
         return super().__eq__(other) if answer is NotImplemented else answer
 
     def __ne__(self, other):
-        answer = self._string_equality(other, True)
+        answer = self._equality_fallback(other, True)
         return super().__ne__(other) if answer is NotImplemented else answer
 
     def __array_function__(self, func, types, args, kwargs):

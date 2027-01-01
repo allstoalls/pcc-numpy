@@ -500,6 +500,8 @@ class dtype(metaclass=_DTypeMeta):
     def component(self):
         if self.kind != "c":
             return self
+        if self.char == "G":
+            return dtype(self.byteorder + "g")
         return dtype(self.byteorder + "f" + str(self.itemsize // 2))
 
     @property

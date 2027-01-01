@@ -183,27 +183,22 @@ class floating(inexact):
 
 
 class complexfloating(inexact):
-    def _order(self, other, operation):
-        if isinstance(other, generic):
-            other = other.item()
-        if not isinstance(other, (int, float, complex)):
-            return NotImplemented
-        left, right = complex(self), complex(other)
-        if left != left or right != right:
-            return False
-        return operation((left.real, left.imag), (right.real, right.imag))
+    def _real_part(self):
+        import warnings
+        from .exceptions import ComplexWarning
 
-    def __lt__(self, other):
-        return self._order(other, tuple.__lt__)
+        warnings.warn(
+            "Casting complex values to real discards the imaginary part",
+            ComplexWarning,
+            stacklevel=3,
+        )
+        return self.item().real
 
-    def __le__(self, other):
-        return self._order(other, tuple.__le__)
+    def __int__(self):
+        return int(self._real_part())
 
-    def __ge__(self, other):
-        return self._order(other, tuple.__ge__)
-
-    def __gt__(self, other):
-        return self._order(other, tuple.__gt__)
+    def __float__(self):
+        return float(self._real_part())
 
 
 class flexible(generic):
@@ -213,6 +208,22 @@ class flexible(generic):
 class character(flexible):
     def __radd__(self, other):
         return NotImplemented
+
+
+def _float_divmod(a, b):
+    """Common finite scalar case without constructing two zero-dimensional arrays."""
+    if type(a) is not type(b) or type(a) not in (float16, float32, float64, longdouble):
+        return None
+    left, right = a.item(), b.item()
+    inf = float("inf")
+    if not right or not -inf < left < inf or not -inf < right < inf:
+        return None
+    q, r = divmod(left, right)
+    # Let the ufunc report any overflow in the destination format.
+    dt = a.dtype
+    if abs(dt.convert(q)) == inf or abs(dt.convert(r)) == inf:
+        return None
+    return q, r
 
 
 class _Value:
@@ -237,10 +248,14 @@ class _Value:
         return self._value
 
     def __int__(self):
-        return int(self._value)
+        return int(
+            self._real_part() if isinstance(self, complexfloating) else self._value
+        )
 
     def __float__(self):
-        return float(self._value)
+        return float(
+            self._real_part() if isinstance(self, complexfloating) else self._value
+        )
 
     def __complex__(self):
         return complex(self._value)
@@ -305,11 +320,19 @@ class _Value:
     def __mul__(self, other):
         from ._ops import multiply
 
+        if isinstance(other, (tuple, list, str, bytes)) and not isinstance(
+            other, generic
+        ):
+            return NotImplemented
         return multiply(self, other)
 
     def __rmul__(self, other):
         from ._ops import multiply
 
+        if isinstance(other, (tuple, list, str, bytes)) and not isinstance(
+            other, generic
+        ):
+            return NotImplemented
         return multiply(other, self)
 
     def __truediv__(self, other):
@@ -325,6 +348,10 @@ class _Value:
     def __floordiv__(self, other):
         from ._ops import floor_divide
 
+        pair = _float_divmod(self, other)
+        if pair is not None:
+            return type(self)(pair[0])
+
         return floor_divide(self, other)
 
     def __rfloordiv__(self, other):
@@ -335,12 +362,29 @@ class _Value:
     def __mod__(self, other):
         from ._ops import remainder
 
+        pair = _float_divmod(self, other)
+        if pair is not None:
+            return type(self)(pair[1])
+
         return remainder(self, other)
 
     def __rmod__(self, other):
         from ._ops import remainder
 
         return remainder(other, self)
+
+    def __divmod__(self, other):
+        from ._ops import divmod
+
+        pair = _float_divmod(self, other)
+        if pair is not None:
+            return (type(self)(pair[0]), type(self)(pair[1]))
+        return divmod(self, other)
+
+    def __rdivmod__(self, other):
+        from ._ops import divmod
+
+        return divmod(other, self)
 
     def __pow__(self, other):
         from ._ops import power
@@ -402,31 +446,76 @@ class _Value:
 
         return right_shift(other, self)
 
+    def _comparison(self, other, method):
+        from ._time import _Time
+
+        if getattr(type(other), "__array_ufunc__", True) is None or isinstance(
+            other, _Time
+        ):
+            return NotImplemented
+        if isinstance(other, (tuple, list)):
+            return method(self._array_view(), other)
+        if not isinstance(other, (Number, bool_)):
+            return NotImplemented
+        left = self.item()
+        if isinstance(other, generic):
+            right = other.item()
+        elif isinstance(other, (int, float, complex)):
+            # Normalize Python subclasses before invoking rich comparison.
+            if type(other) not in (int, float, bool, complex):
+                other = next(
+                    cls for cls in (int, float, complex) if isinstance(other, cls)
+                )(other)
+            if isinstance(self, inexact) and type(other) in (float, complex, int):
+                from ._dtype import result_type
+
+                common = result_type(self, other)
+                right = common.convert(other)
+                left = common.convert(left)
+            else:
+                right = other
+        else:
+            right = other
+        # Complex ordering compares components lexicographically. Keep the
+        # original precision here, including both long double components.
+        if isinstance(left, complex) or isinstance(right, complex):
+            if left != left or right != right:
+                import operator
+
+                return bool_(method is operator.ne)
+            left = left.real, left.imag
+            right = right.real, right.imag
+        return bool_(method(left, right))
+
     def __eq__(self, other):
-        return self._value == (other._value if isinstance(other, _Value) else other)
+        import operator
+
+        return self._comparison(other, operator.eq)
 
     def __ne__(self, other):
-        return self._value != (other._value if isinstance(other, _Value) else other)
+        import operator
 
-    def __lt__(self, other):
-        if isinstance(self, complexfloating):
-            return complexfloating.__lt__(self, other)
-        return self._value < (other._value if isinstance(other, _Value) else other)
-
-    def __gt__(self, other):
-        if isinstance(self, complexfloating):
-            return complexfloating.__gt__(self, other)
-        return self._value > (other._value if isinstance(other, _Value) else other)
+        return self._comparison(other, operator.ne)
 
     def __le__(self, other):
-        if isinstance(self, complexfloating):
-            return complexfloating.__le__(self, other)
-        return self._value <= (other._value if isinstance(other, _Value) else other)
+        import operator
+
+        return self._comparison(other, operator.le)
+
+    def __lt__(self, other):
+        import operator
+
+        return self._comparison(other, operator.lt)
 
     def __ge__(self, other):
-        if isinstance(self, complexfloating):
-            return complexfloating.__ge__(self, other)
-        return self._value >= (other._value if isinstance(other, _Value) else other)
+        import operator
+
+        return self._comparison(other, operator.ge)
+
+    def __gt__(self, other):
+        import operator
+
+        return self._comparison(other, operator.gt)
 
     def __neg__(self):
         from ._ops import negative
@@ -471,46 +560,6 @@ class _IntValue(_Value):
             type(self), type(self).__name__
         )
         return f"np.{name}({self._value})"
-
-    # Python integers compare exactly even beyond the fixed-width range.
-    def _comparison(self, other, method):
-        if isinstance(other, _Value):
-            other = other.item()
-        if not isinstance(other, Number):
-            return NotImplemented
-        return bool_(method(self._value, other))
-
-    def __eq__(self, other):
-        import operator
-
-        return self._comparison(other, operator.eq)
-
-    def __ne__(self, other):
-        import operator
-
-        return self._comparison(other, operator.ne)
-
-    def __le__(self, other):
-        import operator
-
-        return self._comparison(other, operator.le)
-
-    def __lt__(self, other):
-        import operator
-
-        return self._comparison(other, operator.lt)
-
-    def __ge__(self, other):
-        import operator
-
-        return self._comparison(other, operator.ge)
-
-    def __gt__(self, other):
-        import operator
-
-        return self._comparison(other, operator.gt)
-
-    __hash__ = _Value.__hash__
 
     def __index__(self):
         return self._value
@@ -647,16 +696,6 @@ class complex128(complexfloating, complex):
         text = repr(complex(self))
         return text if _legacy() <= 125 else f"np.complex128({text.strip('()')})"
 
-    def __pow__(self, other):
-        from ._ops import power
-
-        return power(self, other)
-
-    def __rpow__(self, other):
-        from ._ops import power
-
-        return power(other, self)
-
     def __new__(cls, value=0, imag=_UNSET):
         value = _complex_parts(value, imag)
         if (
@@ -672,24 +711,34 @@ class complex128(complexfloating, complex):
         return complex.__new__(cls, value)
 
 
-def _native_arithmetic(method):
-    # Python float and complex drop subclasses in scalar arithmetic.
-    # Preserve the declared width while allowing reflected array operations.
+def _native_arithmetic(operation):
+    # Defer to the reflected operator when the other scalar opts out of
+    # ufuncs. Otherwise use the same promotion and exception rules as arrays.
     def calculate(self, other):
-        value = method(self, other)
-        if type(value) is float:
-            return float64(value)
-        if type(value) is complex:
-            return complex128(value)
-        return value
+        if getattr(type(other), "__array_ufunc__", True) is None:
+            return NotImplemented
+        return operation(self, other)
 
     return calculate
 
 
-for _scalar, _builtin in ((float64, float), (complex128, complex)):
-    for _op in ("add", "sub", "mul", "truediv", "radd", "rsub", "rmul", "rtruediv"):
-        _name = "__" + _op + "__"
-        setattr(_scalar, _name, _native_arithmetic(getattr(_builtin, _name)))
+for _scalar in (float64, complex128):
+    for _op in ("add", "sub", "mul", "truediv", "floordiv", "mod", "divmod", "pow"):
+        for _name in ("__" + _op + "__", "__r" + _op + "__"):
+            setattr(_scalar, _name, _native_arithmetic(getattr(_Value, _name)))
+    for _name in (
+        "__abs__",
+        "__neg__",
+        "__pos__",
+        "_comparison",
+        "__lt__",
+        "__le__",
+        "__gt__",
+        "__ge__",
+        "__eq__",
+        "__ne__",
+    ):
+        setattr(_scalar, _name, getattr(_Value, _name))
 
 
 class str_(str, character):

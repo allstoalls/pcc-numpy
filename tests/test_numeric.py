@@ -141,6 +141,42 @@ class DTypes(unittest.TestCase):
 
 
 class Ufuncs(unittest.TestCase):
+    def test_scalar_operators(self):
+        self.assertIs(np.float16(0.1) == 0.1, np.True_)
+        self.assertIs(np.complex64(2j) > 1j, np.True_)
+        self.assertEqual(np.int32(2) * [1, 3], [1, 3, 1, 3])
+        with self.assertRaises(TypeError):
+            [1, 3] * np.float64(2)
+        for cls in (np.float16, np.float32, np.float64, np.longdouble):
+            q, r = divmod(cls(2), cls(-2))
+            self.assertIs(type(r), cls)
+            self.assertEqual(q, -1)
+            self.assertTrue(np.signbit(r))
+        with np.errstate(over="raise"):
+            with self.assertRaises(FloatingPointError):
+                -np.int8(-128)
+            with self.assertRaises(FloatingPointError):
+                abs(np.int16(-32768))
+        with np.errstate(all="ignore"):
+            result = np.complex128(complex(1, np.nan)) / np.complex128(0)
+            self.assertTrue(np.isposinf(result.real))
+            self.assertTrue(np.isnan(result.imag))
+
+    def test_extended_divmod_preserves_lower_bits(self):
+        from pcc_numpy._extended import decode, _pack
+
+        for precision in (63, 112):
+            denominator = 1 << precision
+            a = decode(_pack(denominator + 1, denominator, precision), precision)
+            b = decode(_pack(1, 1, precision), precision)
+            q, r = divmod(a, b)
+            self.assertEqual(q, 1)
+            self.assertEqual(r.as_integer_ratio(), (1, denominator))
+            self.assertEqual(
+                divmod(-a, b)[1].as_integer_ratio(), (denominator - 1, denominator)
+            )
+            self.assertEqual(divmod(1, a), (0, 1))
+
     def test_call_and_overlap(self):
         self.assertIsInstance(np.add, np.ufunc)
         self.assertIs(np.divide, np.true_divide)

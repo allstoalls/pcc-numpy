@@ -28,6 +28,20 @@ EXTREMA = ("maximum", "minimum", "fmax", "fmin")
 MATRIX = ("matmul", "matvec", "vecmat", "vecdot")
 
 
+def comparable(a, b):
+    """Whether a pair has a typed comparison loop, before any string casts."""
+    if a.kind == b.kind or "O" in (a.kind, b.kind):
+        return True
+    if "m" in (a.kind, b.kind):
+        other = a if b.kind == "m" else b
+        return other.kind in "biu" and other.char not in "LQ"
+    if "M" in (a.kind, b.kind):
+        return False
+    if a.kind in "SUT" or b.kind in "SUT":
+        return a.kind in "UT" and b.kind in "UT"
+    return True
+
+
 def loop_types(name, inputs, common, requested=None):
     """Return the input calculation type and output types for one loop."""
     dt = common if requested is None else dtype(requested)
@@ -37,8 +51,8 @@ def loop_types(name, inputs, common, requested=None):
         and name not in PREDICATES + ("spacing", "frexp", "modf")
     ):
         return dt, (dt,)
-    if common.kind in "mM" and name in COMPARISONS and inputs[0].kind != inputs[1].kind:
-        raise TypeError("cannot compare datetime with another kind")
+    if name in COMPARISONS and not comparable(*inputs):
+        raise TypeError("incompatible comparison operands")
     if name in COMPARISONS + LOGICAL + PREDICATES:
         if requested is not None and dt.kind == "O" and name in COMPARISONS:
             return dt, (dt,)
@@ -183,6 +197,8 @@ def _divide(x, y, flags):
     if isinstance(x, complex):
 
         def part(z):
+            if z != z:
+                return z
             if z == 0:
                 flags.add("invalid")
                 return el.nan

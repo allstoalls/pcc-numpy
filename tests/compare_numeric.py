@@ -76,6 +76,32 @@ class NumericComparison(unittest.TestCase):
         else:
             self.check_values(operation(np, *args), expected)
 
+    def test_scalar_operators(self):
+        import operator
+
+        for code, val in product("efdgFDG", [1, 1.125, 1.25 + 1j]):
+            for op in (
+                operator.eq,
+                operator.lt,
+                operator.ge,
+                operator.add,
+                operator.truediv,
+                operator.pow,
+            ):
+                with self.subTest(code=code, operation=op.__name__, rhs=val):
+                    self.compare(lambda xp: op(xp.dtype(code).type(2), val))
+        for code in "efdg":
+            for a, b in ((-0.0, -2.0), (2.0, -2.0), (-3.0, 2.0), (1.0, 0.1)):
+
+                def divide(xp):
+                    cast = xp.dtype(code).type
+                    q, r = divmod(cast(a), cast(b))
+                    return q, r, xp.signbit(q), xp.signbit(r)
+
+                self.compare(divide)
+        for a, b in (("M8[D]", "i4"), ("m8[Y]", "?"), ("m8[D]", "M8[D]"), ("S1", "i1")):
+            self.compare(lambda xp: xp.array([1], a) == xp.array([1], b))
+
     def test_numeric_promotion_and_casts(self):
         for a, b in product(CODES, repeat=2):
             with self.subTest(left=a, right=b):

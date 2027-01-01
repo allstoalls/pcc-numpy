@@ -257,6 +257,35 @@ class WideFloat(float):
         n, d = ratio
         return self._rounded(n * self.d, d * self.n)
 
+    def __divmod__(self, other):
+        ratio = self._ratio(other)
+        if ratio is None or not ratio[0]:
+            return divmod(float(self), other)
+        n, d = ratio
+        quotient, remainder = divmod(self.n * d, n * self.d)
+        q = self._rounded(quotient, 1)
+        r = self._rounded(remainder, d * self.d)
+        if not remainder and n < 0:
+            r = -0.0
+        return q, r
+
+    def __rdivmod__(self, other):
+        ratio = self._ratio(other)
+        if ratio is None:
+            return divmod(other, float(self))
+        n, d = ratio
+        quotient, remainder = divmod(n * self.d, self.n * d)
+        q = self._rounded(quotient, 1)
+        r = self._rounded(remainder, d * self.d)
+        if not n:
+            import math
+
+            if (math.copysign(1, other) < 0) != (self.n < 0):
+                q = -0.0
+        if not remainder and self.n < 0:
+            r = -0.0
+        return q, r
+
 
 class WideComplex(complex):
     """Preserve both long double components during basic complex operations."""
@@ -298,23 +327,33 @@ class WideComplex(complex):
         return WideComplex(-self.real, -self.imag)
 
     def __add__(self, other):
+        if not isinstance(other, (float, int, complex)):
+            return NotImplemented
         return WideComplex(self.real + other.real, self.imag + other.imag)
 
     __radd__ = __add__
 
     def __sub__(self, other):
+        if not isinstance(other, (float, int, complex)):
+            return NotImplemented
         return self + (-other)
 
     def __rsub__(self, other):
+        if not isinstance(other, (float, int, complex)):
+            return NotImplemented
         return -self + other
 
     def __mul__(self, other):
+        if not isinstance(other, (float, int, complex)):
+            return NotImplemented
         a, b, c, d = self.real, self.imag, other.real, other.imag
         return WideComplex(a * c - b * d, a * d + b * c)
 
     __rmul__ = __mul__
 
     def __truediv__(self, other):
+        if not isinstance(other, (float, int, complex)):
+            return NotImplemented
         a, b, c, d = self.real, self.imag, other.real, other.imag
         if abs(c) >= abs(d):
             ratio = d / c
@@ -325,4 +364,6 @@ class WideComplex(complex):
         return WideComplex((a * ratio + b) / scale, (b * ratio - a) / scale)
 
     def __rtruediv__(self, other):
+        if not isinstance(other, (float, int, complex)):
+            return NotImplemented
         return WideComplex(other.real, other.imag) / self

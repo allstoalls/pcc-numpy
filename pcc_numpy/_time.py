@@ -411,6 +411,19 @@ class _Time(generic):
                 other = type(self)(other)
             elif not date and isinstance(other, int):
                 return op(self._ticks, other)
+            elif (
+                not date
+                and isinstance(other, generic)
+                and other.dtype.kind in "biu"
+                and other.dtype.char not in "LQ"
+            ):
+                from ._scalars import bool_
+
+                return bool_(
+                    op is operator.ne
+                    if self._ticks == NAT
+                    else op(self._ticks, int(other))
+                )
             else:
                 return NotImplemented
         if isinstance(other, datetime64) != date:
@@ -459,11 +472,15 @@ class _Time(generic):
     def __mul__(self, other):
         from ._ops import multiply
 
+        if isinstance(other, (list, tuple)):
+            return NotImplemented
         return multiply(self, other)
 
     def __rmul__(self, other):
         from ._ops import multiply
 
+        if isinstance(other, (list, tuple)):
+            return NotImplemented
         return multiply(other, self)
 
     def __truediv__(self, other):
