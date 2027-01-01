@@ -175,6 +175,19 @@ class Modules(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "could only read 1 elements"):
             np.load(io.BytesIO(data.getvalue()[:-1]))
 
+    def test_text_rows_and_units(self):
+        text = io.StringIO('1,"name, with\nnewline",3\n2,"a""b",4')
+        a = np.loadtxt(
+            text, delimiter=",", quotechar='"', usecols=(-1, 1), dtype="i,U24"
+        )
+        self.assertEqual(a.tolist(), [(3, "name, with\nnewline"), (4, 'a"b')])
+        months = np.loadtxt(["2012-03", "2013-01-15"], dtype="M8", max_rows=1)
+        np.testing.assert_array_equal(months, np.datetime64("2012-03-01"))
+        with self.assertRaises(AssertionError):
+            np.testing.assert_array_equal(months, np.datetime64("2012-03-02"))
+        with self.assertRaisesRegex(ValueError, "row 1, column 2"):
+            np.loadtxt(["1 2", "3 4_5"])
+
     def test_binary_formats(self):
         with TemporaryDirectory() as tmp:
             f = Path(tmp) / "array.npy"

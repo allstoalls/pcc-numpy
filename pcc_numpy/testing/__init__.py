@@ -36,7 +36,11 @@ def _check(actual, desired, predicate, err_msg, strict=False):
         )
     # Mixed floating and integer comparisons use the same common dtype
     # as equal. Two integral arrays always retain their exact values.
-    if {a.dtype.kind, b.dtype.kind} in ({"f", "i"}, {"f", "u"}):
+    if {a.dtype.kind, b.dtype.kind} in ({"f", "i"}, {"f", "u"}) or (
+        a.dtype.kind == b.dtype.kind
+        and a.dtype.kind in "mM"
+        and a.dtype.unit != b.dtype.unit
+    ):
         from .._dtype import promote_types
 
         dt = promote_types(a.dtype, b.dtype)
@@ -313,9 +317,13 @@ def assert_array_compare(
     *,
     strict=False,
 ):
+    import operator
+
     def check(a, b):
         if equal_nan and a != a and b != b:
             return True
+        if comparison is operator.eq:
+            return a == b
         if (
             equal_inf
             and isinstance(a, (float, complex))

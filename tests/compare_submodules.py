@@ -416,6 +416,20 @@ class ModuleComparison(unittest.TestCase):
                 self.assertEqual(restored.tolist(), a.tolist())
                 self.assertEqual(restored.dtype, np.dtype(object))
 
+    def test_text_reading_fields(self):
+        lines = ['"one, two",1+2j,4', '"three",3+-4j,8']
+
+        def read(m):
+            return m.loadtxt(
+                lines,
+                dtype=[("key", "U10"), ("z", "c16"), ("q", "i2")],
+                converters={-1: lambda s: int(s) + 1},
+                delimiter=",",
+                quotechar='"',
+            )
+
+        self.same(read(np), read(ref))
+
     def test_text_masks_and_npy(self):
         for m, other in ((np, ref), (ref, np)):
             with self.subTest(module=m.__name__):

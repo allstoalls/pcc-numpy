@@ -2,7 +2,9 @@
 # Copyright (c) 2005-2025, NumPy Developers. All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
 
-import csv
+import warnings
+import operator
+from ._core._multiarray_umath import _load_from_filelike
 import os
 import re
 import sys
@@ -73,7 +75,6 @@ def _read_text(
     fill=None,
     loose=False,
     invalid_raise=True,
-    quotechar=None,
     usemask=False,
     case_sensitive=True,
     deletechars=None,
@@ -111,14 +112,7 @@ def _read_text(
             if comments and not isinstance(comments, str):
                 for token in comments:
                     line = line.split(token, 1)[0]
-            if quotechar is not None and delimiter is not None:
-                if isinstance(comments, str) and line.lstrip().startswith(comments):
-                    continue
-                cells = next(
-                    csv.reader([line], delimiter=delimiter, quotechar=quotechar)
-                )
-            else:
-                cells = splitter(line)
+            cells = splitter(line)
             if not cells:
                 continue
             if names is True:
@@ -285,6 +279,182 @@ def _read_text(
     return x.T if unpack else x
 
 
+def _ensure_ndmin_ndarray_check_param(ndmin):
+
+    # Check correctness of the values of `ndmin`
+    if ndmin not in [0, 1, 2]:
+        raise ValueError(f"Illegal value of ndmin keyword: {ndmin}")
+
+
+def _ensure_ndmin_ndarray(a, *, ndmin: int):
+
+    # Verify that the array has at least dimensions `ndmin`.
+    # Tweak the size and shape of the arrays - remove extraneous dimensions
+    if a.ndim > ndmin:
+        a = np.squeeze(a)
+    # and ensure we have the minimum number of dimensions asked for
+    # - has to be in this order for the odd case ndmin=1, a.squeeze().ndim=0
+    if a.ndim < ndmin:
+        if ndmin == 1:
+            a = np.atleast_1d(a)
+        elif ndmin == 2:
+            a = np.atleast_2d(a).T
+
+    return a
+
+
+def _check_nonneg_int(value, name="argument"):
+    try:
+        operator.index(value)
+    except TypeError:
+        raise TypeError(f"{name} must be an integer") from None
+    if value < 0:
+        raise ValueError(f"{name} must be nonnegative")
+
+
+def _preprocess_comments(iterable, comments, encoding):
+
+    for line in iterable:
+        if isinstance(line, bytes):
+            # Need to handle conversion here, or the splitting would fail
+            line = line.decode(encoding)
+
+        for c in comments:
+            line = line.split(c, 1)[0]
+
+        yield line
+
+
+def _read(
+    fname,
+    *,
+    delimiter=",",
+    comment="#",
+    quote='"',
+    imaginary_unit="j",
+    usecols=None,
+    skiplines=0,
+    max_rows=None,
+    converters=None,
+    ndmin=None,
+    unpack=False,
+    dtype=np.float64,
+    encoding=None,
+):
+
+    # Handle special 'bytes' keyword for encoding
+    byte_converters = False
+    if encoding == "bytes":
+        encoding = None
+        byte_converters = True
+
+    if dtype is None:
+        raise TypeError("a dtype must be provided.")
+    dtype = np.dtype(dtype)
+
+    if usecols is not None:
+        # Allow usecols to be a single int or a sequence of ints, the C-code
+        # handles the rest
+        try:
+            usecols = list(usecols)
+        except TypeError:
+            usecols = [usecols]
+
+    _ensure_ndmin_ndarray_check_param(ndmin)
+
+    if comment is None:
+        comments = None
+    else:
+        # assume comments are a sequence of strings
+        if "" in comment:
+            raise ValueError(
+                "comments cannot be an empty string. Use comments=None to "
+                "disable comments."
+            )
+        comments = tuple(comment)
+        comment = None
+        if len(comments) == 0:
+            comments = None  # No comments at all
+        elif len(comments) == 1:
+            # If there is only one comment, and that comment has one character,
+            # the normal parsing can deal with it just fine.
+            if isinstance(comments[0], str) and len(comments[0]) == 1:
+                comment = comments[0]
+                comments = None
+        # Input validation if there are multiple comment characters
+        elif delimiter in comments:
+            raise TypeError(
+                f"Comment characters '{comments}' cannot include the "
+                f"delimiter '{delimiter}'"
+            )
+
+    # comment is now either a 1 or 0 character string or a tuple:
+    if comments is not None:
+        # Note: An earlier version support two character comments (and could
+        #       have been extended to multiple characters, we assume this is
+        #       rare enough to not optimize for.
+        if quote is not None:
+            raise ValueError(
+                "when multiple comments or a multi-character comment is "
+                "given, quotes are not supported.  In this case quotechar "
+                "must be set to None."
+            )
+
+    if len(imaginary_unit) != 1:
+        raise ValueError("len(imaginary_unit) must be 1.")
+
+    _check_nonneg_int(skiplines)
+    if max_rows is not None:
+        _check_nonneg_int(max_rows)
+    else:
+        # Passing -1 to the C code means "read the entire file".
+        max_rows = -1
+
+    with _open(fname, "r", encoding) as data:
+        filelike = isinstance(fname, (str, bytes, os.PathLike))
+        encoding = encoding or getattr(data, "encoding", None) or "latin1"
+        if comments is not None:
+            data = _preprocess_comments(iter(data), comments, encoding)
+            filelike = False
+        # The Python reader discovers a common unit or width from all rows.
+        arr = _load_from_filelike(
+            data,
+            delimiter=delimiter,
+            comment=comment,
+            quote=quote,
+            imaginary_unit=imaginary_unit,
+            usecols=usecols,
+            skiplines=skiplines,
+            max_rows=max_rows,
+            converters=converters,
+            dtype=dtype,
+            encoding=encoding,
+            filelike=filelike,
+            byte_converters=byte_converters,
+        )
+
+    arr = _ensure_ndmin_ndarray(arr, ndmin=ndmin)
+
+    if arr.shape:
+        if arr.shape[0] == 0:
+            warnings.warn(
+                f'loadtxt: input contained no data: "{fname}"',
+                category=UserWarning,
+                stacklevel=3,
+            )
+
+    if unpack:
+        # Unpack structured dtypes if requested:
+        dt = arr.dtype
+        if dt.names is not None:
+            # For structured arrays, return an array for each field.
+            return [arr[field] for field in dt.names]
+        else:
+            return arr.T
+    else:
+        return arr
+
+
 def loadtxt(
     fname,
     dtype=float,
@@ -301,25 +471,35 @@ def loadtxt(
     quotechar=None,
     like=None,
 ):
-    if delimiter is not None and (
-        not isinstance(delimiter, str) or len(delimiter) != 1
-    ):
-        raise TypeError("delimiter must be a single character")
-    return _read_text(
+
+    if dtype is None:
+        dtype = np.float64
+
+    comment = comments
+    # Control character type conversions for Py3 convenience
+    if comment is not None:
+        if isinstance(comment, (str, bytes)):
+            comment = [comment]
+        comment = [x.decode("latin1") if isinstance(x, bytes) else x for x in comment]
+    if isinstance(delimiter, bytes):
+        delimiter = delimiter.decode("latin1")
+
+    arr = _read(
         fname,
-        dtype,
-        comments,
-        delimiter,
-        converters,
-        skiprows,
-        0,
-        usecols,
-        unpack,
-        ndmin,
-        encoding,
-        max_rows,
-        quotechar=quotechar,
+        dtype=dtype,
+        comment=comment,
+        delimiter=delimiter,
+        converters=converters,
+        skiplines=skiprows,
+        usecols=usecols,
+        unpack=unpack,
+        ndmin=ndmin,
+        encoding=encoding,
+        max_rows=max_rows,
+        quote=quotechar,
     )
+
+    return arr
 
 
 def genfromtxt(

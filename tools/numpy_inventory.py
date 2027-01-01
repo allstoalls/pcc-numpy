@@ -239,7 +239,11 @@ SELECTION = [
     ),
     ("matrixlib/defmatrix", "_classes", "matrix asmatrix bmat"),
     ("_core/records", "_classes", "record recarray"),
-    ("lib/_npyio_impl", "_text", "fromregex loadtxt genfromtxt savetxt"),
+    (
+        "lib/_npyio_impl",
+        "_text",
+        "fromregex loadtxt genfromtxt savetxt _ensure_ndmin_ndarray_check_param _ensure_ndmin_ndarray _check_nonneg_int _preprocess_comments _read",
+    ),
     ("lib/_npyio_impl", "_io", "load save savez savez_compressed"),
     ("_core/memmap", "_io", "memmap"),
     (

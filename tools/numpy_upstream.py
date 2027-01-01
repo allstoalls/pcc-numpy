@@ -41,7 +41,7 @@ GROUPS = {
     "storage": """
         _core/print _core/longdouble _core/memmap _core/scalarprint _core/dlpack
         lib/_datasource matrixlib/defmatrix matrixlib/masked_matrix ma/subclassing
-        _core/casting_floatingpoint_errors lib/nanfunctions lib/index_tricks lib/format
+        _core/casting_floatingpoint_errors lib/nanfunctions lib/index_tricks lib/format lib/loadtxt
     """.split(),
     "scalars": """
         _core/nep50_promotions _core/protocols _core/scalar_ctors ma/regression

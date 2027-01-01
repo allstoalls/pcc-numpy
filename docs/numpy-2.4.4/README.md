@@ -6,7 +6,7 @@ The PyPI archive contains 8,247 regular files. [files.tsv](files.tsv) covers all
 
 ## Python reuse
 
-[reuse.tsv](reuse.tsv) records 14 identical modules, 17 modules with namespace changes and 543 definitions from 44 more files. Of these definitions, 220 have the same body after removing docstrings and outer decorators. The other 323 have local adaptations.
+[reuse.tsv](reuse.tsv) records 14 identical modules, 17 modules with namespace changes and 548 definitions from 44 more files. Of these definitions, 224 have the same body after removing docstrings and outer decorators. The other 324 have local adaptations.
 
 [python.tsv](python.tsv) lists dependencies and remaining top-level definitions. 57 Python modules still need their dependencies or package wiring. Selected files can also contain pending definitions.
 
