@@ -61,6 +61,25 @@ def _log(n, d):
 _LN10 = _log(10, 1)
 
 
+def log_magnitude(a, b, add_one=False):
+    """Compute log of the norm without rounding a near-unit norm to 1."""
+    x, dx = float(a).as_integer_ratio()
+    y, dy = float(b).as_integer_ratio()
+    if add_one:
+        x += dx
+    scale = max(dx, dy)
+    x *= scale // dx
+    y *= scale // dy
+    norm = x * x + y * y
+    if not norm:
+        return -_INF
+    square = scale * scale
+    delta = norm - square
+    if (abs(delta) << 54) < square:
+        return delta / (2 * square)
+    return _log(norm, square) / (2 * _ONE)
+
+
 def logarithm(x, base):
     if x != x or x < 0:
         return _NAN

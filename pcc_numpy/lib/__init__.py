@@ -54,6 +54,8 @@ tracemalloc_domain = 0
 
 
 def add_docstring(obj, doc):
+    if obj.__doc__ == doc:
+        return
     if obj.__doc__ is not None:
         raise RuntimeError("object already has a docstring")
     obj.__doc__ = doc

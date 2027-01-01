@@ -24,6 +24,8 @@ def output_tuple(out, n):
     if out is None:
         return (None,) * n
     if not isinstance(out, tuple):
+        if n != 1:
+            raise TypeError("out must be a tuple for multiple outputs")
         out = (out,)
     if len(out) != n:
         raise ValueError("incorrect number of outputs")
@@ -161,7 +163,7 @@ def _operands(args):
 
 def _loop_dtype(spec):
     if isinstance(spec, type) and issubclass(spec, descriptor):
-        spec = spec()
+        spec = spec.type if spec._parametric and spec._legacy else spec()
     dt = descriptor(spec)
     if not dt.isnative or (dt.kind in "mM" and dt.unit != "generic"):
         raise TypeError(
@@ -464,55 +466,105 @@ def _wrap_output(owner, value, context, scalar):
         raise
 
 
-def _override(f, method, operands, kwargs):
-    """Consult foreign array implementations before coercing the operands."""
+def _override_candidates(operands, kwargs):
     from ._array import ndarray
 
     out = kwargs.get("out")
     targets = () if out is None else (out if isinstance(out, tuple) else (out,))
     candidates = []
-    for value in operands + targets:
+    for value in operands + targets + (kwargs.get("where"),):
         typ = type(value)
-        if (
-            typ in (ndarray, int, bool, float, complex, list, tuple)
-            or typ in candidates
-        ):
+        if typ in (ndarray, int, bool, float, complex, list, tuple, type(None)):
             continue
         handler = getattr(typ, "__array_ufunc__", _MISSING)
-        if handler is _MISSING:
+        if handler is _MISSING or handler is ndarray.__array_ufunc__:
             continue
         if handler is None:
-            raise TypeError("operand refuses ufunc dispatch")
+            raise TypeError(f"operand '{typ.__name__}' does not support ufuncs")
+        if any(type(v) is typ for v in candidates):
+            continue
         pos = next(
-            (i for i, t in enumerate(candidates) if issubclass(typ, t)), len(candidates)
+            (i for i, v in enumerate(candidates) if issubclass(typ, type(v))),
+            len(candidates),
         )
-        candidates.insert(pos, typ)
+        candidates.insert(pos, value)
+    return candidates
+
+
+def _override(f, method, operands, kwargs):
+    """Dispatch once per operand class, with subclasses before parents."""
+    out = kwargs.get("out")
+    nout = getattr(f, "nout", 1) if method in ("__call__", "outer") else 1
+    if out is not None and out is not Ellipsis:
+        if not isinstance(out, tuple):
+            if nout != 1:
+                raise TypeError("out must be a tuple for multiple outputs")
+            out = (out,)
+        if len(out) != nout:
+            raise ValueError("incorrect number of outputs")
+        if any(v is not None for v in out):
+            kwargs["out"] = out
+        else:
+            kwargs.pop("out", None)
+    elif out is None:
+        kwargs.pop("out", None)
+    candidates = _override_candidates(operands, kwargs)
     if not candidates:
         return _MISSING
-    if targets:
-        kwargs["out"] = targets
-    for typ in candidates:
-        value = next(v for v in operands + targets if type(v) is typ)
+    for value in candidates:
         result = value.__array_ufunc__(f, method, *operands, **kwargs)
         if result is not NotImplemented:
             return result
-    raise TypeError(f"all operands returned NotImplemented for {f.__name__}")
+    from ._core._internal import array_ufunc_errmsg_formatter
+
+    raise TypeError(array_ufunc_errmsg_formatter(None, f, method, *operands, **kwargs))
 
 
-def _keyword_ellipsis(method):
+def _reduction_override(method):
+    """Keep explicitly supplied defaults when dispatching reduction methods."""
     from functools import wraps
+    from ._globals import _NoValue
+
+    count = 2 if method.__name__ == "reduceat" else 1
+    keys = ("axis", "dtype", "out", "keepdims", "initial", "where")
+    if method.__name__ != "reduce":
+        keys = keys[:3]
 
     @wraps(method)
     def check(self, *args, **kwargs):
-        if len(args) > 3 and args[3] is Ellipsis:
+        if len(args) > count + 2 and args[count + 2] is Ellipsis:
             raise TypeError("out=... is only allowed as a keyword argument.")
+        if len(args) >= count:
+            options = dict(kwargs)
+            if len(args) > count + len(keys):
+                raise TypeError("too many arguments")
+            for key, value in zip(keys, args[count:]):
+                if key in options:
+                    raise TypeError(f"multiple values for {key}")
+                options[key] = value
+            if options.get("initial") is _NoValue:
+                del options["initial"]
+            result = _override(self, method.__name__, args[:count], options)
+            if result is not _MISSING:
+                return result
         return method(self, *args, **kwargs)
 
     return check
 
 
+class _UfuncDoc:
+    def __get__(self, obj, cls=None):
+        if obj is None:
+            return (
+                "A scalar operation with dtype selection and strided array iteration."
+            )
+        from ._core._internal import _ufunc_doc_signature_formatter
+
+        return _ufunc_doc_signature_formatter(obj)
+
+
 class ufunc:
-    """A scalar operation with dtype selection and a strided array interface."""
+    __doc__ = _UfuncDoc()
 
     @property
     def identity(self):
@@ -526,12 +578,23 @@ class ufunc:
         return self._identity
 
     __signature__ = _signature_descriptor
-    __slots__ = ("_identity", "nargs", "nin", "nout", "signature", "__dict__")
+    __slots__ = (
+        "_identity",
+        "__name__",
+        "_reorderable",
+        "_function",
+        "nargs",
+        "nin",
+        "nout",
+        "signature",
+        "__dict__",
+    )
 
     def __init__(
         self, name, nin, identity=None, nout=1, function=None, reorderable=False
     ):
         self.__name__ = self.__qualname__ = name
+        self.__module__ = __package__
         self.nin = nin
         self.nout = nout
         self.nargs = nin + nout
@@ -647,7 +710,7 @@ class ufunc:
     def __call__(
         self,
         *args,
-        out=None,
+        out=_MISSING,
         where=True,
         casting="same_kind",
         dtype=None,
@@ -662,8 +725,15 @@ class ufunc:
         from ._array import asarray, ndarray
 
         name = self.__name__
+        if out is _MISSING:
+            out = None
+        elif out is None and self.nout > 1:
+            raise TypeError("out must be a tuple for multiple outputs")
         if not self.nin <= len(args) <= self.nargs:
-            raise TypeError(f"{name} expects {self.nin} inputs")
+            verb = "was" if len(args) == 1 else "were"
+            raise TypeError(
+                f"{name}() takes from {self.nin} to {self.nargs} positional arguments but {len(args)} {verb} given"
+            )
         if len(args) > self.nin:
             if name in ("maximum", "minimum"):
                 import warnings
@@ -844,6 +914,21 @@ class ufunc:
                     raise _UFuncNoLoopError(self, inputs + [None] * self.nout) from None
                 raise
             _inputs(name, args, arrays, dt, casting)
+            if (
+                name in ("gcd", "lcm")
+                and dtype is None
+                and all(type(v) is int for v in args)
+                and dt.kind == "O"
+            ):
+                raise OverflowError("Python integer out of bounds for int64")
+            if (
+                name in COMPARISONS
+                and dt.kind == "f"
+                and all(a.dtype.kind in "iu" for a in arrays)
+            ):
+                # Mixed signed/unsigned int64 compares must not lose low bits
+                # to the binary64 dtype used for ordinary arithmetic.
+                dt = descriptor(object)
         for index, (t, o) in enumerate(zip(types, outputs, strict=True)):
             if o is not None and not can_cast(t, o.dtype, casting):
                 raise _UFuncOutputCastingError(self, casting, t, o.dtype, index)
@@ -871,7 +956,7 @@ class ufunc:
                 return t
             if o is not None and type(o).__array_wrap__ is not ndarray.__array_wrap__:
                 finish(t, asarray(o), mask)
-                return _wrap_output(o, o, (self, args, i), False)
+                return _wrap_output(o, o, (self, args + outputs, i), False)
             if o is not None or owner is None:
                 return finish(t, o, mask)
             return _wrap_output(
@@ -1064,7 +1149,7 @@ class ufunc:
         )
         return values[0] if self.nout == 1 else values
 
-    @_keyword_ellipsis
+    @_reduction_override
     def reduce(
         self,
         array,
@@ -1077,34 +1162,21 @@ class ufunc:
     ):
         from ._reductions import reduce
 
-        options = {}
-        for key, value, default in (
-            ("axis", axis, 0),
-            ("dtype", dtype, None),
-            ("out", out, None),
-            ("keepdims", keepdims, False),
-            ("initial", initial, _MISSING),
-            ("where", where, True),
-        ):
-            if value is not default:
-                options[key] = value
-        overridden = _override(self, "reduce", (array,), options)
-        if overridden is not _MISSING:
-            return overridden
         return reduce(self, array, axis, dtype, out, keepdims, initial, where)
 
+    @_reduction_override
     def accumulate(self, array, axis=0, dtype=None, out=None):
         from ._reductions import scan
 
         return scan(self, array, axis, dtype, out, None)
 
+    @_reduction_override
     def reduceat(self, array, indices, axis=0, dtype=None, out=None):
         from ._reductions import scan
 
         return scan(self, array, axis, dtype, out, indices)
 
     def outer(self, a, b, **kwargs):
-        from ._array import asarray
 
         if self.nin != 2 or self.signature:
             raise ValueError("outer requires a binary elementwise ufunc")
@@ -1112,8 +1184,19 @@ class ufunc:
 
         if isinstance(a, matrix) or isinstance(b, matrix):
             raise TypeError("matrix operands are not supported by ufunc.outer")
-        left, right = asarray(a), asarray(b)
-        return self(left.reshape(left.shape + (1,) * right.ndim), right, **kwargs)
+        if "sig" in kwargs and "signature" in kwargs:
+            raise TypeError("cannot specify both sig and signature")
+        result = _override(self, "outer", (a, b), dict(kwargs))
+        if result is not _MISSING:
+            return result
+        from ._construction import asanyarray
+
+        left, right = asanyarray(a), asanyarray(b)
+        shape = left.shape + (1,) * right.ndim
+        extended = left.reshape(shape)
+        if extended.shape != shape:
+            raise TypeError("subclass changed the shape of the outer product")
+        return self(extended, right, **kwargs)
 
     def at(self, a, indices, b=_MISSING):
         from ._array import asarray, ndarray
@@ -1145,11 +1228,16 @@ class ufunc:
             a._storage[index] = a.dtype.convert(v, casting=True)
 
 
-def frompyfunc(func, nin, nout, *, identity=None):
+def frompyfunc(func, nin, nout, *, identity=_MISSING):
     if not callable(func) or nin < 1 or nout < 0 or nin + nout > 64:
         raise ValueError(
             "expected a callable, at least one input, and at most 64 operands"
         )
     return ufunc(
-        getattr(func, "__name__", "?") + " (vectorized)", nin, identity, nout, func
+        getattr(func, "__name__", "?") + " (vectorized)",
+        nin,
+        None if identity is _MISSING else identity,
+        nout,
+        func,
+        reorderable=identity is not _MISSING,
     )

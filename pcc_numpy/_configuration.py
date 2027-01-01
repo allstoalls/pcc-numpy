@@ -33,6 +33,8 @@ def getbufsize():
 
 def setbufsize(size):
     size = operator.index(size)
+    if size < 0:
+        raise ValueError("buffer size must be non-negative")
     if not 16 <= size <= 16000000 or size % 16:
         raise ValueError("buffer size must be a multiple of 16 between 16 and 16000000")
     old = _size.get()

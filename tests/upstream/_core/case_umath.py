@@ -4066,7 +4066,7 @@ class TestSpecialMethods:
         original_doc = np.add.__doc__
         new_doc = "new docs"
         expected_dict = (
-            {} if IS_PYPY else {"__module__": "numpy", "__qualname__": "add"}
+            {} if IS_PYPY else {"__module__": "pcc_numpy", "__qualname__": "add"}
         )
         expected_dict["__signature__"] = inspect.signature(np.add)
 

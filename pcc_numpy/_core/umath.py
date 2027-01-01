@@ -29,6 +29,8 @@ def _add_newdoc_ufunc(func, text):
     warnings.warn(
         "Adding docstrings to ufuncs is deprecated", DeprecationWarning, stacklevel=2
     )
+    if not isinstance(func, ufunc) or not isinstance(text, str):
+        raise TypeError("expected a ufunc and a string")
     if func.__doc__ is not None:
         raise ValueError("cannot replace an existing ufunc docstring")
     func.__doc__ = text

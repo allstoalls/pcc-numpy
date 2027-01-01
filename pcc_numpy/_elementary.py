@@ -242,8 +242,66 @@ def atan2(y, x):
     return copysign(a, y)
 
 
-def _complex_log(z):
-    return complex(log(hypot(z.real, z.imag)), atan2(z.imag, z.real))
+def _complex_log(z, add_one=False):
+    a, b = z.real, z.imag
+    x = (1 + a) if add_one else a
+    if finite(a) and finite(b):
+        real = _wide_math.log_magnitude(a, b, add_one)
+    else:
+        real = log(hypot(x, b))
+    return complex(real, atan2(b, x))
+
+
+def _inverse_sine(a, b, cosine=False):
+    # The average distance to the foci +1 and -1 is cosh(|imag|).
+    # Rationalize the two subtractions to retain the small distance
+    # corrections and the sign of the lip of each branch cut.
+    x, y = abs(a), abs(b)
+    if not x:
+        imag = _wide_math.hyperbolic("arcsinh", b)
+        return complex(pi / 2, -imag) if cosine else complex(a, imag)
+    if not y and x <= 1:
+        return complex(_wide_math.inverse_sine(a, cosine), -b if cosine else b)
+    if x != x or y != y:
+        return complex(nan, nan)
+    if max(x, y) > 2.0**500:
+        imag = copysign(_complex_log(complex(a, b)).real + _ln2, b)
+        return complex(atan2(y, a), -imag) if cosine else complex(atan2(a, y), imag)
+    u, v = 1 + x, abs(1 - x)
+    extra = 0.0
+    if y:
+        extra = 0.5 * y * (y / (hypot(u, y) + u) + y / (hypot(v, y) + v))
+    delta = max(0.0, x - 1) + extra
+    near = max(0.0, 1 - x) + extra
+    other = sqrt(near) * sqrt(1 + delta + x)
+    height = _wide_math.log1p(delta + sqrt(delta) * sqrt(2 + delta))
+    if not delta and y and x < 1:
+        height = y / sqrt((1 - x) * (1 + x))
+    if cosine:
+        return complex(atan2(other, a), -copysign(height, b))
+    return complex(atan2(a, other), copysign(height, b))
+
+
+def _inverse_tanh(a, b):
+    x, y = abs(a), abs(b)
+    if not y and x <= 1:
+        return complex(_wide_math.hyperbolic("arctanh", a), b)
+    if not x:
+        return complex(a, atan(b))
+    if max(x, y) > 2.0**500:
+        scale = max(x, y)
+        real = (
+            (x / scale) / ((x / scale) ** 2 + (y / scale) ** 2) / scale
+            if finite(scale)
+            else 0.0
+        )
+        return complex(copysign(real, a), copysign(pi / 2, b))
+    r = (1 - x) * (1 - x) + y * y
+    if r < 2.0**-900:
+        real = 0.5 * (_ln2 - _complex_log(complex(1 - x, y)).real)
+    else:
+        real = 0.25 * _wide_math.log1p(4 * x / r)
+    return complex(copysign(real, a), 0.5 * atan2(2 * b, (1 - x) * (1 + x) - y * y))
 
 
 def _complex_sqrt(z):
@@ -265,7 +323,7 @@ def complex_unary(name, x):
         return _complex_sqrt(x)
     if name in ("log", "log1p", "log2", "log10"):
         if name == "log1p":
-            return _complex_log(1 + x)
+            return _complex_log(x, True)
         result = _complex_log(x)
         if name == "log":
             return result
@@ -298,17 +356,18 @@ def complex_unary(name, x):
         v = complex_unary(name[:-1], 1j * x)
         return v if name == "cosh" else -1j * v
     if name == "arctan":
-        return 0.5j * (_complex_log(1 - 1j * x) - _complex_log(1 + 1j * x))
+        z = _inverse_tanh(-b, a)
+        return complex(z.imag, -z.real)
     if name == "arctanh":
-        return 0.5 * (_complex_log(1 + x) - _complex_log(1 - x))
+        return _inverse_tanh(a, b)
     if name == "arcsinh":
-        return _complex_log(x + _complex_sqrt(1 + x * x))
+        z = _inverse_sine(-b, a)
+        return complex(z.imag, -z.real)
     if name == "arccosh":
-        return _complex_log(x + _complex_sqrt(x + 1) * _complex_sqrt(x - 1))
-    if name == "arcsin":
-        return -1j * complex_unary("arcsinh", 1j * x)
-    if name == "arccos":
-        return pi / 2 - complex_unary("arcsin", x)
+        z = _inverse_sine(a, b, True)
+        return complex(abs(z.imag), copysign(z.real, b))
+    if name in ("arcsin", "arccos"):
+        return _inverse_sine(a, b, name == "arccos")
     raise TypeError("unsupported complex operation")
 
 

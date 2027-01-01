@@ -401,6 +401,52 @@ class Ufuncs(unittest.TestCase):
             self.assertEqual(str(np.datetime64("today")), "2001-01-01")
             self.assertEqual(str(np.datetime64("now")), "2000-12-31T17:00:00")
 
+    def test_signed_zero_and_time_interpolation(self):
+        negative_zero = np.clongdouble(complex(-0.0, -0.0))
+        total = np.sum(np.array([negative_zero], "G"), initial=negative_zero)
+        self.assertTrue(np.signbit(total.real))
+        self.assertTrue(np.signbit(total.imag))
+        times = np.array([2, 4, 6], dtype="m8[s]")
+        self.assertEqual(int(np.percentile(times, 25).astype("i8")), 3)
+        self.assertEqual(
+            np.subtract(times, times, dtype=type(times.dtype)).dtype, times.dtype
+        )
+        self.assertRaises(TypeError, np.subtract, times, times, dtype=times.dtype)
+
+    def test_exact_comparisons_and_division_status(self):
+        a, b = np.array([2**60], "q"), np.array([2**60 + 1], "Q")
+        self.assertTrue(np.less(a, b)[0])
+        self.assertFalse(np.equal(a, b)[0])
+        x = np.array([-128, 0, 127], np.int8)
+        with np.errstate(over="raise"):
+            self.assertRaises(FloatingPointError, np.floor_divide, x, -1)
+            self.assertEqual(np.remainder(x, -1).tolist(), [0, 0, 0])
+        self.assertEqual(
+            np.arange(6).reshape(2, 3).flatten("f").tolist(), [0, 3, 1, 4, 2, 5]
+        )
+
+    def test_complex_branch_lips_and_log_magnitude(self):
+        self.assertAlmostEqual(np.log(1 + 1e-12j).real / 5e-25, 1, places=14)
+        for y in (0.0, -0.0):
+            self.assertEqual(np.signbit(np.arcsin(complex(2, y)).imag), np.signbit(y))
+            self.assertEqual(np.signbit(np.arctanh(complex(2, y)).imag), np.signbit(y))
+        self.assertEqual(np.arcsinh(complex(1e-20, 0)).real, 1e-20)
+
+    def test_override_methods_and_where(self):
+        class Custom(np.ndarray):
+            def __array_ufunc__(self, f, method, *args, **kwargs):
+                return method, kwargs
+
+        a = np.arange(3).view(Custom)
+        self.assertEqual(
+            np.add.reduce(a, 0, None), ("reduce", {"axis": 0, "dtype": None})
+        )
+        self.assertEqual(np.add.accumulate(a, axis=0), ("accumulate", {"axis": 0}))
+        self.assertEqual(np.multiply.outer(a, [2]), ("outer", {}))
+        method, options = np.negative(np.arange(3), where=a)
+        self.assertEqual(method, "__call__")
+        self.assertIs(options["where"], a)
+
     def test_generalized_ufunc_axes_and_signature(self):
         import inspect
         import pickle

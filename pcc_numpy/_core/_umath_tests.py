@@ -136,6 +136,29 @@ def conv1d_full(x, y, out=None):
     return _result(result, out)
 
 
+def inner1d(x, y, out=None, *, axis=None, axes=None, keepdims=False):
+    from .. import asarray
+    from .._gufunc import prepare
+    from .._ufunc import _MISSING, _override
+
+    if axis is not None and axes is not None:
+        raise TypeError("only one of axis and axes may be given")
+    options = {
+        k: v for k, v in (("out", out), ("axis", axis), ("axes", axes)) if v is not None
+    }
+    if keepdims:
+        options["keepdims"] = True
+    override = _override(inner1d, "__call__", (x, y), options)
+    if override is not _MISSING:
+        return override
+    (a, b), restore = prepare(
+        (asarray(x), asarray(y)), (1, 1), 0, axis=axis, axes=axes, keepdims=keepdims
+    )
+    if a.shape[-1] != b.shape[-1]:
+        raise ValueError("the inner dimensions must agree")
+    return _result(restore((a * b).sum(axis=-1)), out)
+
+
 def inner1d_no_doc(x, y, out=None):
     """(i),(i)->()"""
     from .. import asarray
@@ -157,3 +180,14 @@ class _IndexedNegative(_ufunc):
 
 
 indexed_negative = _IndexedNegative("negative", 1)
+
+
+def _fail(*args):
+    """The upstream test loops deliberately signal an error on every call."""
+    raise RuntimeError("How unexpected :)!")
+
+
+always_error = _ufunc("always_error", 2, function=_fail)
+always_error_unary = _ufunc("always_error_unary", 1, function=_fail)
+always_error_gufunc = _ufunc("always_error_gufunc", 2, function=_fail)
+always_error_gufunc.signature = "(n),()->(n)"

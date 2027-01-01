@@ -45,6 +45,32 @@ def reduction(xp, name, code, axis):
 
 
 class NumericComparison(unittest.TestCase):
+    def test_umath_integer_and_complex_boundaries(self):
+        for dtype in ("b", "h", "i", "l"):
+            for op in ("floor_divide", "remainder"):
+
+                def observe(xp):
+                    with xp.errstate(all="ignore"):
+                        a = xp.array([xp.iinfo(dtype).min, 1, -5], dtype)
+                        return getattr(xp, op)(a, -1).tolist()
+
+                self.assertEqual(observe(np), observe(ref))
+        z = [
+            1 + 1e-12j,
+            complex(-2, -0.0),
+            complex(-2, 0.0),
+            complex(2, -0.0),
+            2j,
+            1e-5 + 1e-5j,
+        ]
+        for name in ("arcsin", "arccos", "arctanh", "arcsinh", "arccosh", "log"):
+            actual = getattr(np, name)(z).tolist()
+            expected = getattr(ref, name)(z)
+            ref.testing.assert_allclose(actual, expected, rtol=3e-15, atol=1e-16)
+        self.assertAlmostEqual(
+            float(np.log(z[0]).real) / float(ref.log(z[0]).real), 1, places=14
+        )
+
     def test_generalized_axes_and_object_loops(self):
         def observe(xp):
             x = xp.array([[1 + 2j, 3], [4j, -1], [5, 6 - 3j]])

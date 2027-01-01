@@ -309,9 +309,21 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             raise TypeError(f"Too {msg} arguments for {cls.__name__}")
         return GenericAlias(cls, key)
 
+    def __new__(cls, *args, **kwargs):
+        result = object.__new__(cls)
+        if (
+            cls is not ndarray
+            and cls.__new__ is not ndarray.__new__
+            and (args or "shape" in kwargs)
+        ):
+            # A subclass may explicitly allocate via ndarray.__new__ and
+            # work with the storage before its own constructor returns.
+            ndarray.__init__(result, *args, **kwargs)
+        return result
+
     def __init__(
         self,
-        shape,
+        shape=None,
         dtype=float,
         buffer=None,
         offset=0,
@@ -321,6 +333,8 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     ):
         if type(self) is not ndarray and "_storage" in self.__dict__:
             return
+        if shape is None:
+            raise TypeError("ndarray requires a shape")
         if kwargs:
             raise TypeError("unsupported ndarray constructor arguments")
         if order not in ("C", "F", None):
@@ -474,6 +488,22 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
 
     def __bytes__(self):
         return self.tobytes()
+
+    def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
+        from ._ufunc import ufunc as ufunc_type, _override_candidates
+
+        if not isinstance(ufunc, ufunc_type) or method not in (
+            "__call__",
+            "reduce",
+            "accumulate",
+            "reduceat",
+            "outer",
+            "at",
+        ):
+            raise TypeError("expected a ufunc and a valid ufunc method")
+        if _override_candidates(inputs, kwargs):
+            return NotImplemented
+        return getattr(ufunc, method)(*inputs, **kwargs)
 
     def __array_wrap__(self, obj, context=None, return_scalar=False, /):
         if type(self) is ndarray and return_scalar and not obj.ndim:
@@ -869,6 +899,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
 
     @property
     def flat(self):
+        """Return a one-dimensional iterator over the elements in C order."""
         return flatiter(self)
 
     @flat.setter
@@ -976,7 +1007,9 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
                 and type(self) is not ndarray
                 and type(self).__getitem__ is ndarray.__getitem__
             ):
-                return self.__array_wrap__(result)
+                from ._ufunc import _wrap_output
+
+                return _wrap_output(self, result, None, False)
             return result
         shape, strides, start, scalar = index_layout(
             self._shape, self._strides, self._offset, key
@@ -1211,6 +1244,8 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         return self.round(ndigits)
 
     def ravel(self, /, order="C"):
+        if isinstance(order, str):
+            order = order.upper()
         if order == "K":
             from ._sorting import _merge
 
@@ -1684,6 +1719,29 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
         if dtype is not None
         else None
     )
+    if (
+        type(obj) in (list, tuple)
+        and obj
+        and type(obj[0]) is ndarray
+        and obj[0].dtype.kind in "biufc"
+        and obj[0].dtype.isnative
+        and (dt is None or dt == obj[0].dtype)
+        and copy is not False
+        and order != "F"
+        and ndmin in (0, 1)
+        and all(
+            type(a) is ndarray and a.shape == obj[0].shape and a.dtype == obj[0].dtype
+            for a in obj
+        )
+    ):
+        # Stacking homogeneous numeric arrays need not expand every item
+        # into a Python scalar. Copy each contiguous row as one byte span.
+        first = obj[0]
+        result = ndarray((len(obj),) + first.shape, first.dtype)
+        row = first.nbytes
+        for i, a in enumerate(obj):
+            result._storage.raw[i * row : (i + 1) * row] = a.tobytes()
+        return result
     if (
         dt is None
         and copy is not False

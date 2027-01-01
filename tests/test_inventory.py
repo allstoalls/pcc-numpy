@@ -52,6 +52,11 @@ class InventoryTests(unittest.TestCase):
             source.replace(b"'numpy.fft'", b"'pcc_numpy.fft'"),
         )
 
+    def test_ufunc_module_identity_in_metadata(self):
+        source = b"metadata = {'__module__': 'numpy', 'other': 'numpy'}"
+        expected = b"metadata = {'__module__': 'pcc_numpy', 'other': 'numpy'}"
+        self.assertEqual(inventory.numpy_upstream.relocate(source), expected)
+
     def test_pickle_import_relocation(self):
         source = rb'import pickle; dt = b"cnumpy\ndtype\np0\n(S\'M8\'\nnumpy\n"'
         self.assertEqual(
@@ -150,6 +155,23 @@ class InventoryTests(unittest.TestCase):
             selected = list(nodes)
             OverlapPartition(part).pytest_collection_modifyitems(Mock(), selected)
             self.assertTrue(selected)
+            seen.extend(selected)
+        self.assertCountEqual(seen, nodes)
+
+    def test_universal_math_partition_coverage(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from tools.numpy_upstream import UmathPartition
+
+        nodes = [
+            SimpleNamespace(originalname="test_" + part + "_float32")
+            for part in ("exp", "log", "sincos", "strided")
+        ]
+        seen = []
+        for part in ("exp", "log", "sincos", "other"):
+            selected = list(nodes)
+            UmathPartition(part).pytest_collection_modifyitems(Mock(), selected)
+            self.assertEqual(len(selected), 1)
             seen.extend(selected)
         self.assertCountEqual(seen, nodes)
 

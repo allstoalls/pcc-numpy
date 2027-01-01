@@ -2,6 +2,13 @@
 
 from ._ufunc import ufunc
 
+pi = 3.141592653589793
+e = 2.718281828459045
+euler_gamma = 0.5772156649015329
+PZERO = 0.0
+NZERO = -0.0
+FLOATING_POINT_SUPPORT = 1
+UFUNC_BUFSIZE_DEFAULT = 8192
 MAXDIMS = 64
 BUFSIZE = 8192
 
@@ -112,3 +119,15 @@ conj = conjugate
 mod = remainder
 pow = power
 true_divide = divide
+
+
+def add_docstring(obj, doc):
+    from .lib import add_docstring
+
+    return add_docstring(obj, doc)
+
+
+def _add_newdoc_ufunc(func, text):
+    from ._core.umath import _add_newdoc_ufunc
+
+    return _add_newdoc_ufunc(func, text)

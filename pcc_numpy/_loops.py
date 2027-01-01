@@ -70,7 +70,9 @@ def loop_types(name, inputs, common, requested=None):
         if requested is not None and dt.kind == "O" and name in COMPARISONS:
             return dt, (dt,)
         if requested is not None and dt.kind != "b":
-            raise TypeError("predicate output must be boolean")
+            raise TypeError(
+                "No loop matching the specified signature and casting was found"
+            )
         if name == "isnat" and common.kind not in "mM":
             raise TypeError("isnat requires a datetime or timedelta")
         if name == "signbit" and common.kind not in "biuf":
@@ -230,7 +232,8 @@ def _divide(x, y, flags):
     if x == 0:
         flags.add("invalid")
         return el.nan
-    flags.add("divide")
+    if abs(x) != el.inf:
+        flags.add("divide")
     return -el.inf if el.signbit(x) != el.signbit(y) else el.inf
 
 
@@ -338,9 +341,14 @@ def compute(name, x, y, dt, flags):
             if x == x and result != result:
                 flags.add("invalid")
             return result
+        if not x and dt.kind == "c":
+            if y.real > 0:
+                return 0j
+            flags.add("invalid")
+            return complex(el.nan, el.nan)
         if not x and y.real < 0:
             return _divide(1.0, 0.0, flags)
-        if isinstance(x, float) and x < 0 and not y.is_integer():
+        if isinstance(x, float) and x < 0 and el.finite(y) and not y.is_integer():
             flags.add("invalid")
             return el.nan
         try:
@@ -349,6 +357,11 @@ def compute(name, x, y, dt, flags):
             flags.add("over")
             return el.inf
     if name in ("floor_divide", "remainder", "divmod", "fmod"):
+        if dt.kind == "f" and (x != x or y != y):
+            return (el.nan, el.nan) if name == "divmod" else el.nan
+        if dt.kind == "f" and abs(x) == el.inf and y:
+            flags.add("invalid")
+            return (el.nan, el.nan) if name == "divmod" else el.nan
         if y == 0:
             if dt.kind in "biu":
                 flags.add("divide")
@@ -359,8 +372,19 @@ def compute(name, x, y, dt, flags):
                 if name != "floor_divide":
                     flags.add("invalid")
                 r = el.nan
+        elif dt.kind == "i" and y == -1 and x == -(1 << (8 * dt.itemsize - 1)):
+            if name in ("floor_divide", "divmod"):
+                flags.add("over")
+            q, r = x, 0
         else:
             q, r = divmod(x, y)
+            if (
+                dt.kind == "f"
+                and name in ("floor_divide", "divmod")
+                and abs(q) == el.inf
+                and abs(x) != el.inf
+            ):
+                flags.update(("over", "invalid"))
         if name == "divmod":
             return q, r
         if name == "floor_divide":
@@ -388,6 +412,10 @@ def compute(name, x, y, dt, flags):
             return a > b
         return a >= b
     if name in EXTREMA:
+        if dt.kind == "O":
+            if name in ("maximum", "fmax"):
+                return x if x >= y else y
+            return x if x <= y else y
         if x != x:
             return y if name.startswith("f") else x
         if y != y:
@@ -432,12 +460,12 @@ def compute(name, x, y, dt, flags):
             raise ValueError("gcd and lcm require finite arguments")
         while b:
             a, b = b, a % b
-        return a if name == "gcd" or not a else abs(x * y) // a
+        return a if name == "gcd" or not a else abs((x // a) * y)
     if name == "signbit":
         return el.signbit(x)
     if name == "sign":
         if isinstance(x, complex):
-            if x != x:
+            if x != x or abs(x.real) == abs(x.imag) == el.inf:
                 return complex(el.nan, el.nan)
             if abs(x.real) == el.inf:
                 return complex(el.copysign(1, x.real), 0)
@@ -445,9 +473,18 @@ def compute(name, x, y, dt, flags):
                 return complex(0, el.copysign(1, x.imag))
             return x / el.hypot(x.real, x.imag) if x else 0j
         if x != x:
+            if dt.kind == "O":
+                raise TypeError("unorderable types for sign")
             return x
         return int(x > 0) - int(x < 0)
     if name in ("ceil", "floor", "rint", "trunc"):
+        if dt.kind == "O" and name != "rint":
+            method = getattr(type(x), "__" + name + "__", None)
+            if method is not None:
+                return method(x)
+            if name == "trunc":
+                raise TypeError("object does not define __trunc__")
+            return int(_round(float(x), name))
         if isinstance(x, complex):
             return complex(_round(x.real, name), _round(x.imag, name))
         return _round(x, name)

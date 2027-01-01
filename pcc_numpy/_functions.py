@@ -871,7 +871,7 @@ def _lerp(a, b, t, out=None):
         out=lerp_interpolation,
         where=t >= 0.5,
         casting="unsafe",
-        dtype=lerp_interpolation.dtype,
+        dtype=type(lerp_interpolation.dtype),
     )
     if lerp_interpolation.ndim == 0 and out is None:
         lerp_interpolation = lerp_interpolation[()]  # unpack 0d arrays

@@ -25,6 +25,7 @@ GROUPS = {
     "vectors": ["_core/simd", "_core/simd_module"],
     "overlap": ["_core/mem_overlap"],
     "ufunc": ["_core/ufunc"],
+    "umath": ["_core/umath"],
     "regression": ["_core/regression", "_core/scalarbuffer"],
     "commands": ["package/configtool", "package/scripts"],
     "platform": """
@@ -130,7 +131,12 @@ def relocate(data, source_stem=None):
     edits = []
 
     def module_identity(target, values):
-        if not isinstance(target, ast.Attribute) or target.attr != "__module__":
+        if not (
+            isinstance(target, ast.Attribute)
+            and target.attr == "__module__"
+            or isinstance(target, ast.Constant)
+            and target.value == "__module__"
+        ):
             return
         for rhs in values:
             if not isinstance(rhs, ast.Constant) or not isinstance(rhs.value, str):
@@ -149,6 +155,9 @@ def relocate(data, source_stem=None):
             )
 
     for node in ast.walk(ast.parse(data)):
+        if isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values, strict=True):
+                module_identity(key, [value])
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             # Map executable module names and distribution entry points.
             value = node.value
@@ -515,8 +524,18 @@ class LinalgPartition:
 
 
 class OverlapPartition(LinalgPartition):
+    cases = _OVERLAP_CASES
+
     def bucket(self, item):
-        return _OVERLAP_CASES.get(item.originalname or item.name, "other")
+        return self.cases.get(item.originalname or item.name, "other")
+
+
+class UmathPartition(OverlapPartition):
+    cases = {
+        "test_exp_float32": "exp",
+        "test_log_float32": "log",
+        "test_sincos_float32": "sincos",
+    }
 
 
 def main():
@@ -534,6 +553,7 @@ def main():
     partitions = {
         "linalg": (LinalgPartition, _LINALG_CLASSES),
         "overlap": (OverlapPartition, _OVERLAP_CASES),
+        "umath": (UmathPartition, UmathPartition.cases),
     }
     plugins = []
     if args.part:

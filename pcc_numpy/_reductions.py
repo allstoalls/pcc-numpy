@@ -152,7 +152,7 @@ def _pairwise(values, n, dt, flags=None):
             result += value
         return result
     if n < 8:
-        result = -0.0
+        result = complex(-0.0, -0.0) if dt.kind == "c" else -0.0
         for _ in range(n):
             result = plus(result, next(values))
         return result
@@ -192,6 +192,15 @@ def _fold(f, values, dt, start, flags):
 
 
 def _finish_reduction(source, result, axis, dest):
+    if (
+        dest is None
+        and not isinstance(source, ndarray)
+        and hasattr(source, "__array_wrap__")
+        and not hasattr(source, "dtype")
+    ):
+        from ._ufunc import _wrap_output
+
+        return _wrap_output(source, result, None, not result.ndim)
     if dest is not None or not isinstance(source, ndarray) or type(source) is ndarray:
         return finish(result, dest)
     from ._classes import matrix
@@ -302,7 +311,7 @@ def reduce(f, array, axis, dtype, out, keepdims, initial, where):
         else:
             v = _fold(f, values, dt, start, flags)
         result._storage[i] = v
-    report(flags, f.__name__)
+    report(flags, "reduce")
     if out is Ellipsis and (type(array) is ndarray or not isinstance(array, ndarray)):
         return result
     return _finish_reduction(array, result, axis, dest)
