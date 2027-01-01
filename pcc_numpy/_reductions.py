@@ -292,7 +292,11 @@ def scan(f, array, axis, dtype, out, indices):
     a = asarray(array)
     if not a.ndim:
         raise TypeError("cannot accumulate on a scalar")
-    axis = normalize_axis_index(axis, a.ndim)
+    axes = _axes(a, axis)
+    if len(axes) != 1:
+        name = "accumulate" if indices is None else "reduceat"
+        raise ValueError(f"{name} does not allow multiple axes")
+    axis = axes[0]
     dt = accumulator_dtype(f, a.dtype, dtype)
     length = a.shape[axis]
     shape = list(a.shape)

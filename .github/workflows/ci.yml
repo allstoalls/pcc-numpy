@@ -42,7 +42,7 @@ jobs:
 
   upstream:
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ (matrix.group == 'linalg' || matrix.group == 'iterators') && 25 || 10 }}
+    timeout-minutes: ${{ (matrix.group == 'linalg' || matrix.group == 'iterators' || matrix.group == 'overlap') && 25 || 10 }}
     strategy:
       fail-fast: false
       matrix:
@@ -52,6 +52,14 @@ jobs:
           - {group: linalg, part: eigen}
           - {group: linalg, part: solve}
           - {group: linalg, part: other}
+          - {group: overlap, part: unary}
+          - {group: overlap, part: binary}
+          - {group: overlap, part: slices}
+          - {group: overlap, part: complex}
+          - {group: overlap, part: reduce}
+          - {group: overlap, part: reduceat}
+          - {group: overlap, part: accumulate}
+          - {group: overlap, part: other}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

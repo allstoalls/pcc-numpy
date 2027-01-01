@@ -129,6 +129,30 @@ class InventoryTests(unittest.TestCase):
             seen.extend(selected)
         self.assertCountEqual(seen, nodes)
 
+    def test_memory_overlap_partition_coverage(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from tools.numpy_upstream import OverlapPartition, _OVERLAP_CASES
+
+        names = [*_OVERLAP_CASES, "test_new_case"]
+        nodes = [SimpleNamespace(originalname=name, name=name) for name in names]
+        seen = []
+        for part in (
+            "unary",
+            "binary",
+            "slices",
+            "complex",
+            "reduce",
+            "reduceat",
+            "accumulate",
+            "other",
+        ):
+            selected = list(nodes)
+            OverlapPartition(part).pytest_collection_modifyitems(Mock(), selected)
+            self.assertTrue(selected)
+            seen.extend(selected)
+        self.assertCountEqual(seen, nodes)
+
     def test_upstream_tests(self):
         import hashlib
         from collections import Counter

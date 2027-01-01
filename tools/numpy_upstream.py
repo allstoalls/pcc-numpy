@@ -23,7 +23,8 @@ GROUPS = {
     "io": ["lib/io"],
     "threads": ["_core/multithreading"],
     "vectors": ["_core/simd", "_core/simd_module"],
-    "regression": ["_core/regression"],
+    "overlap": ["_core/mem_overlap"],
+    "regression": ["_core/regression", "_core/scalarbuffer"],
     "commands": ["package/configtool", "package/scripts"],
     "platform": """
         _core/cpu_dispatcher _core/cpu_features package/numpy_config
@@ -484,17 +485,37 @@ _LINALG_CLASSES = {
 }
 
 
+_OVERLAP_CASES = {
+    "test_unary_ufunc_1d_manual": "unary",
+    "test_binary_ufunc_1d_manual": "binary",
+    "test_unary_ufunc_call_fuzz": "slices",
+    "test_unary_ufunc_call_complex_fuzz": "complex",
+    "test_binary_ufunc_reduce_fuzz": "reduce",
+    "test_binary_ufunc_reduceat_fuzz": "reduceat",
+    "test_binary_ufunc_accumulate_fuzz": "accumulate",
+    "test_unary_gufunc_fuzz": "complex",
+}
+
+
 class LinalgPartition:
     def __init__(self, part):
         self.part = part
 
+    def bucket(self, item):
+        return _LINALG_CLASSES.get(getattr(item.cls, "__name__", None), "other")
+
     def pytest_collection_modifyitems(self, config, items):
         selected, other = [], []
         for item in items:
-            group = _LINALG_CLASSES.get(getattr(item.cls, "__name__", None), "other")
+            group = self.bucket(item)
             (selected if group == self.part else other).append(item)
         config.hook.pytest_deselected(items=other)
         items[:] = selected
+
+
+class OverlapPartition(LinalgPartition):
+    def bucket(self, item):
+        return _OVERLAP_CASES.get(item.originalname or item.name, "other")
 
 
 def main():
@@ -507,12 +528,20 @@ def main():
         description="Run complete groups of Python tests without NumPy"
     )
     parser.add_argument("group", choices=GROUPS)
-    parser.add_argument(
-        "part", nargs="?", choices=sorted(set(_LINALG_CLASSES.values()) | {"other"})
-    )
+    parser.add_argument("part", nargs="?")
     args = parser.parse_args()
-    if args.part and args.group != "linalg":
-        parser.error("Only linalg runs in parts")
+    partitions = {
+        "linalg": (LinalgPartition, _LINALG_CLASSES),
+        "overlap": (OverlapPartition, _OVERLAP_CASES),
+    }
+    plugins = []
+    if args.part:
+        if args.group not in partitions:
+            parser.error(f"{args.group} does not run in parts")
+        cls, mapping = partitions[args.group]
+        if args.part not in {*mapping.values(), "other"}:
+            parser.error(f"unknown {args.group} partition: {args.part}")
+        plugins.append(cls(args.part))
     if args.group == "commands":
         import pcc_numpy
 
@@ -559,7 +588,7 @@ def main():
     try:
         status = pytest.main(
             ["--import-mode=importlib", "--tb=short", "-q", "-ra", *files],
-            plugins=[LinalgPartition(args.part)] if args.part else [],
+            plugins=plugins,
         )
     finally:
         for name, module in aliases.items():

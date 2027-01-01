@@ -8,6 +8,17 @@ def _legacy():
 
 
 class generic:
+    def __buffer__(self, flags, /):
+        if flags & 1:
+            raise BufferError("scalar buffer is readonly")
+        if getattr(type(self), "_object_scalar", False):
+            raise TypeError("user-defined scalar has no buffer format")
+        if self.dtype.kind in "mM":
+            return memoryview(self.tobytes())
+        from ._buffer import export
+
+        return export(self._array_view(), flags, scalar=True)
+
     def __array__(self, dtype=None, copy=None):
         from ._array import asarray
 
@@ -953,6 +964,12 @@ class void(bytes, flexible):
         from .ctypeslib import _record_buffer
 
         view = getattr(self, "_view", None)
+        import sys
+
+        if sys.version_info >= (3, 12) and view is not None:
+            from ._buffer import export
+
+            return export(view, flags, scalar=True, source=self)
         if view is not None and not isinstance(view._storage.raw, list):
             data = view._storage
             return _record_buffer(

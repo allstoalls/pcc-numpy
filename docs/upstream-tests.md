@@ -8,7 +8,7 @@ files. Parametrization changes the number of cases that pytest runs.
 ## What runs
 
 Each group runs whole files. The [group list](../tools/numpy_upstream.py)
-and the `group` column in the inventory identify the 135 files enabled in CI.
+and the `group` column in the inventory identify the 137 files enabled in CI.
 Run one group at a time in a fresh interpreter. The runner requires an
 environment without NumPy and disables automatic pytest plugin loading.
 For `display`, `scalarmath`, `statistics`, `operations` and `descriptors`, Hypothesis imports
@@ -23,7 +23,7 @@ tests read historical NumPy object arrays from the verified archive. Object
 loading requires explicit pickle permission. Only enable it for trusted data.
 
 ```sh
-for group in transforms arrays numeric scalars storage strings precision sampling casting display scalarmath statistics assertions operations descriptors linalg randomstate masked iterators io threads platform regression vectors
+for group in transforms arrays numeric scalars storage strings precision sampling casting display scalarmath statistics assertions operations descriptors linalg randomstate masked iterators io threads platform regression vectors overlap
 do
     uv run --no-project --isolated --python 3.14 --with pytest==9.2.0 --with hypothesis==6.179.0 python tools/numpy_upstream.py "$group" || exit 1
 done
@@ -44,7 +44,8 @@ python -S -m unittest tests.test_reference_vectors tests.test_inventory
 | io | 1 | Text and record parsing, NPY and NPZ round trips, archive ownership and large arrays |
 | platform | 9 | CPU detection, dispatch, reloads, build configuration and optional compiled interfaces |
 | commands | 2 | Wheel console scripts, module execution and pkg-config metadata |
-| regression | 1 | Array and scalar serialization, shape and stride rules, object ownership, conversion and numerical edge cases |
+| overlap | 1 | Exact byte overlap, shared output buffers and overlapping views in reductions and universal functions |
+| regression | 2 | Scalar buffer exports, array and scalar serialization, shape and stride rules, object ownership, conversion and numerical edge cases |
 | vectors | 2 | Integer, floating-point and mask lanes, conversions, strided transfers and reductions |
 | threads | 1 | Concurrent array creation, record views, strided indexing, temporary arrays, reductions, random draws and formatting |
 | iterators | 1 | Stride order, axis remapping, cast buffers, overlap, masked writeback, nested loops and reductions |
@@ -120,27 +121,33 @@ with 128-bit and 256-bit vectors. Each lane is computed in Python. These
 targets exercise vector semantics independently of CPU dispatch. Their
 results do not measure SIMD hardware performance.
 
-Twenty-five enabled files originally import native modules. The replacements
+Twenty-seven enabled files originally import native modules. The replacements
 exercise Python arithmetic, descriptor resolution, sequence indexing, argument
 conversion, object identity, iterator size checks and rational scalars. Passing these helpers does
 not establish NumPy C ABI compatibility. Python's ctypes supplies pointer
 and capsule interfaces to Python-owned memory. For plain object arrays the
 owner keeps strong references and recognizes cleared slots. Writing arbitrary
 external addresses into these slots is unsupported.
-On Python 3.12 and newer, fixed-size record views can retain Python-owned
-storage in a read-only scalar buffer. The standard library supplies the
-record layout. The PEP 3118 format string can differ from NumPy’s. For
-example, the buffer describes UCS-4 data as 32-bit code points. The tests
-compare shape, size, strides, permissions and the bytes before and after
-a write through the array.
+On CPython 3.12 and newer, a PEP 688 exporter pins Python-owned storage
+and its PEP 3118 description, including signed strides and record fields.
+Python's ctypes passes the layout to the interpreter's memoryview API.
+The tests check scalar format strings, Unicode, complex values, shape,
+size, strides, permissions and the bytes before and after a write.
+Out-of-bounds layouts created with as_strided support metadata queries
+only. Access to the underlying data is rejected.
+
+CI splits overlap by test function. The eight parts are unary, binary,
+slices, complex, reduce, reduceat, accumulate and other. Each collected
+case runs in one part. Running the group without a part runs the whole file.
+
 A zero-stride broadcast exports a read-only snapshot via Python’s buffer
 protocol. Later writes to the source are visible through the array view,
 but the exported snapshot cannot reflect those updates.
 
 ## Scope of the mirror
 
-- `pending` marks the other 9 mirrored test modules. These files have not
-  passed as a group. The `native_imports` column flags 6 of these files with
+- `pending` marks the other 7 mirrored test modules. These files have not
+  passed as a group. The `native_imports` column flags 4 of these files with
   explicit imports of native NumPy modules such as `_multiarray_tests`.
   This includes function-local imports. Dynamic imports and indirect
   dependencies can impose additional requirements.

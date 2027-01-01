@@ -363,8 +363,7 @@ def assert_array_compare(
         and x.shape == y.shape
         and x.dtype == y.dtype
         and x.dtype.kind in "biufcMm"
-        and x.flags.c_contiguous
-        and y.flags.c_contiguous
+        and (x.ndim == 1 or (x.flags.c_contiguous and y.flags.c_contiguous))
         and x.tobytes() == y.tobytes()
     ):
         return

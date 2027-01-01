@@ -60,13 +60,16 @@ class ArrayMethods:
             pointers._array_owner = self
             _object_exports[ctypes.addressof(pointers)] = self
             return memoryview(pointers).toreadonly()
-        if self.dtype.hasobject or (
-            self._storage.typed is None and self.dtype.kind not in "USV"
-        ):
+        if self.dtype.hasobject:
             raise BufferError("dtype cannot be represented by a Python memoryview")
         if getattr(self, "_warn_on_write", False) and not flags & 1:
-            # Python memoryview cannot construct a zero-stride export.
             return self.copy().data.toreadonly()
+        if sys.version_info >= (3, 12):
+            from ._buffer import export
+
+            return export(self, flags)
+        if self._storage.typed is None and self.dtype.kind not in "USV":
+            raise BufferError("dtype cannot be represented by a Python memoryview")
         if self.dtype.fields is not None and self.flags.c_contiguous:
             from .ctypeslib import _record_buffer
 
@@ -164,12 +167,16 @@ class ArrayMethods:
 
     @property
     def ctypes(self):
+        if getattr(self._storage, "unbacked", False):
+            raise BufferError("view would exceed the array buffer")
         from .ctypeslib import _ArrayCTypes
 
         return _ArrayCTypes(self)
 
     @property
     def data(self):
+        if getattr(self._storage, "unbacked", False):
+            raise BufferError("view would exceed the array buffer")
         if self.dtype.hasobject:
             raise TypeError("object storage has no raw buffer")
         start = self._offset * self._storage.pitch + self._storage.offset

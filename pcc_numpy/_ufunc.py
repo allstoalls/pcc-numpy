@@ -227,6 +227,88 @@ def _store(value, dt, flags):
     return v
 
 
+def _packed_loop(name, arrays, target, flags):
+    """Compute native strided operands into a separate, contiguous result."""
+    from itertools import repeat
+
+    if not target.ndim or not target.flags.c_contiguous:
+        return False
+    dt = target.dtype
+    if any(a.dtype != dt for a in arrays):
+        return False
+    count = target.size
+    if not count:
+        return True
+
+    def stream(a, component=None):
+        data = a._storage
+        if component is None:
+            values = data.typed
+            start = a._offset
+            unit = 1
+        else:
+            values = data.components
+            start = 2 * a._offset + component
+            unit = 2
+        if a.size == 1:
+            return repeat(values[start], count)
+        if a.ndim == 1:
+            step = unit * a._strides[0]
+            return values[start::step][:count] if step else repeat(values[start], count)
+        if a.flags.c_contiguous:
+            return values[start::unit][:count]
+        return (
+            values[unit * j + (component or 0)]
+            for j in offsets(a.shape, a._strides, a._offset)
+        )
+
+    if any(a.size != 1 and a.shape != target.shape for a in arrays):
+        return False
+    if dt.kind == "c":
+        if target._storage.components is None or any(
+            a._storage.components is None for a in arrays
+        ):
+            return False
+    elif target._storage.typed is None or any(a._storage.typed is None for a in arrays):
+        return False
+
+    out = target._storage.typed
+    if dt.kind in "iu":
+        bits = dt.itemsize * 8
+        mask = (1 << bits) - 1
+        bias = (1 << (bits - 1)) if dt.kind == "i" else 0
+        if name == "invert":
+            for i, x in enumerate(stream(arrays[0])):
+                out[i] = ~x if bias else x ^ mask
+        elif name == "add":
+            for i, (x, y) in enumerate(
+                zip(stream(arrays[0]), stream(arrays[1]), strict=True)
+            ):
+                out[i] = ((x + y + bias) & mask) - bias
+        else:
+            return False
+        return True
+    if name != "add" or dt.kind not in "fc":
+        return False
+
+    # Real and imaginary components have the same precision and stride.
+    infinity = float("inf")
+    for component in (0, 1) if dt.kind == "c" else (None,):
+        left, right = (stream(a, component) for a in arrays)
+        dest = (
+            target._storage.components[component::2] if component is not None else out
+        )
+        for i, (x, y) in enumerate(zip(left, right, strict=True)):
+            z = x + y
+            dest[i] = z
+            if z != z:
+                if x == x and y == y:
+                    flags.add("invalid")
+            elif abs(dest[i]) == infinity and abs(x) != infinity and abs(y) != infinity:
+                flags.add("over")
+    return True
+
+
 def _contiguous_doubles(name, arrays, target, flags):
     """Evaluate native binary64 operands directly in a Python loop."""
     import operator
@@ -718,6 +800,15 @@ class ufunc:
             and dt.char == "d"
             and name in ("add", "subtract", "multiply")
             and _contiguous_doubles(name, arrays, results[0], flags)
+        ):
+            report(flags, name)
+            return wrap(results[0], outputs[0], 0)
+        if (
+            self._function is None
+            and mask is None
+            and name in ("invert", "add")
+            and dt == results[0].dtype
+            and _packed_loop(name, arrays, results[0], flags)
         ):
             report(flags, name)
             return wrap(results[0], outputs[0], 0)

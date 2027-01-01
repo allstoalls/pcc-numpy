@@ -576,6 +576,8 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         if hasattr(steps, "__index__"):
             steps = (steps,)
         view = as_strided(self, strides=steps)
+        if getattr(view._storage, "unbacked", False):
+            raise ValueError("strides would exceed the array buffer")
         self._strides = view._strides
         self._storage = view._storage
         self._offset = view._offset
@@ -1095,6 +1097,14 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             raise ValueError(
                 f"could not broadcast input array from shape {source.shape} into shape {target_shape}"
             ) from None
+        if (
+            key is Ellipsis
+            and self.shape == source.shape
+            and self.dtype.kind in "biufcMm"
+            and self.dtype == source.dtype
+            and _copy_packed(self, source)
+        ):
+            return
         reads = offsets(shape, steps, source._offset)
         if self.dtype.kind == "\0" or source.dtype.kind == "\0":
             if self.dtype.char in ("\0", "d") and source.dtype.char in ("\0", "d"):
@@ -1410,6 +1420,41 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         return ptp(self, *args, **kwargs)
 
 
+def _has_buffer(value):
+    if (
+        isinstance(
+            value,
+            (
+                ndarray,
+                generic,
+                str,
+                bytes,
+                type,
+                list,
+                tuple,
+                int,
+                float,
+                complex,
+                dict,
+                range,
+            ),
+        )
+        or value is None
+    ):
+        return False
+    if isinstance(value, memoryview):
+        return True
+    if sys.version_info >= (3, 12):
+        from collections.abc import Buffer
+
+        return isinstance(value, Buffer)
+    try:
+        memoryview(value)
+    except TypeError:
+        return False
+    return True
+
+
 def _nested_view(value):
     if (
         isinstance(
@@ -1432,7 +1477,7 @@ def _nested_view(value):
         or value is None
     ):
         return value
-    if isinstance(value, memoryview) or any(
+    if _has_buffer(value) or any(
         hasattr(value, k)
         for k in ("__array__", "__array_struct__", "__array_interface__")
     ):
@@ -1446,6 +1491,50 @@ def _nested_view(value):
             return value
         return [value[i] for i in range(n)]
     return value
+
+
+def _copy_packed(dst, src):
+    """Copy complete elements without interpreting floats or changing padding."""
+    if not src.size:
+        return True
+    a, b = src._storage, dst._storage
+    if (
+        isinstance(a.raw, list)
+        or isinstance(b.raw, list)
+        or getattr(a, "unbacked", False)
+        or getattr(b, "unbacked", False)
+    ):
+        return False
+    start = a.offset + a.pitch * src._offset
+    dest = b.offset + b.pitch * dst._offset
+    if src.strides == dst.strides and src.flags.forc and dst.flags.forc:
+        size = src.nbytes
+        b.raw[dest : dest + size] = a.raw[start : start + size]
+        return True
+    if src.ndim == 1:
+        step, write = src.strides[0], dst.strides[0]
+        count = src.size
+        if not step or abs(write) < src.itemsize:
+            return False
+        if (
+            a.typed is not None
+            and b.typed is not None
+            and a.typed.format == b.typed.format
+        ):
+            b.typed[dst._offset :: dst._strides[0]][:count] = a.typed[
+                src._offset :: src._strides[0]
+            ][:count]
+        else:
+            srcbytes, dstbytes = (
+                memoryview(a.raw).cast("B"),
+                memoryview(b.raw).cast("B"),
+            )
+            for lane in range(src.itemsize):
+                dstbytes[dest + lane :: write][:count] = srcbytes[start + lane :: step][
+                    :count
+                ]
+        return True
+    return False
 
 
 def _flatten(value, flat, record, depth=0):
@@ -1607,17 +1696,10 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
         result = ndarray((len(obj),), bool)
         result._storage.raw[:] = bytes(obj)
         return result
-    if isinstance(obj, memoryview):
-        from ._io import frombuffer
+    if _has_buffer(obj):
+        from ._buffer import import_view
 
-        if obj.format.endswith("O"):
-            from ._interop import object_buffer
-
-            obj = object_buffer(obj)
-        elif obj.c_contiguous:
-            obj = frombuffer(obj, dtype=obj.format).reshape(obj.shape)
-        else:
-            obj = array(obj.tolist(), dtype=obj.format)
+        obj = import_view(memoryview(obj))
     if (
         not isinstance(obj, (ndarray, generic))
         and not hasattr(obj, "__array__")
@@ -1646,8 +1728,8 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
                 fields = None
             view_dt = _dtype(fields or interface["typestr"])
             if (
-                view_dt.hasobject and view_dt != base.dtype
-            ) or view_dt.itemsize != base.itemsize:
+                (view_dt.hasobject or base.dtype.hasobject) and view_dt != base.dtype
+            ) or view_dt.itemsize > base.itemsize:
                 raise TypeError("incompatible record layout")
             strides = interface.get("strides")
             if strides is not None and tuple(strides) != base.strides:

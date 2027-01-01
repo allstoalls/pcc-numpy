@@ -385,7 +385,19 @@ class _GeneratorMethods(Distributions):
                 if product & mask >= threshold:
                     return lo + (product >> width)
 
-        result = _broadcast_draw(draw, size, dt, low, high)
+        if isinstance(low, (int, int64)) and isinstance(high, (int, int64)):
+            if size is None:
+                result = draw(low, high)
+            else:
+                result = ndarray(size, dt)
+                if result._storage.typed is None:
+                    result = _broadcast_draw(draw, size, dt, low, high)
+                else:
+                    target = result._storage.typed
+                    for i in range(result.size):
+                        target[i] = draw(low, high)
+        else:
+            result = _broadcast_draw(draw, size, dt, low, high)
         if isinstance(result, ndarray):
             return result
         return dtype(result) if dtype is int or dtype is bool else dt.scalar(result)

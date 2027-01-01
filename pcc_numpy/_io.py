@@ -48,7 +48,10 @@ def frombuffer(buffer, dtype=None, count=-1, offset=0, *, like=None):
     dt = descriptor(dtype)
     if dt.fields != {} or dt.itemsize or count < 0:
         dt = _fixed(dt)
-    data = memoryview(buffer).cast("B")
+    view = memoryview(buffer)
+    if view.suboffsets:
+        raise BufferError("NumPy currently does not support buffers with suboffsets")
+    data = view.cast("B")
     offset, count = operator.index(offset), operator.index(count)
     if not 0 <= offset <= len(data):
         raise ValueError("offset is outside the buffer")

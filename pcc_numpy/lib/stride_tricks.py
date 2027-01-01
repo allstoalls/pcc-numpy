@@ -6,6 +6,7 @@ import operator
 from .._axes import normalize_axis_tuple
 from .._layout import normalize_shape
 from .._overlap import _bounds
+from .._storage import Buffer
 
 np = sys.modules[__package__.rpartition(".")[0]]
 __all__ = ["as_strided", "sliding_window_view"]
@@ -21,8 +22,27 @@ class DummyArray:
         self.base = base
 
 
+class _UnbackedView(Buffer):
+    """Keep shape and stride metadata without exposing an invalid address."""
+
+    unbacked = True
+
+    def __init__(self, data, readonly):
+        super().__init__(data.dtype, 0, data.raw, data.offset, data.pitch, readonly)
+        self.typed = self.components = None
+
+    def __getitem__(self, i):
+        raise ValueError("view would exceed the array buffer")
+
+    def __setitem__(self, i, value):
+        raise ValueError("view would exceed the array buffer")
+
+    def toreadonly(self):
+        return type(self)(self, True)
+
+
 def as_strided(x, shape=None, strides=None, subok=False, writeable=True):
-    """Make a checked strided view. The address range must stay within storage."""
+    """Make a strided view. Out-of-bounds layouts support metadata queries only."""
     a = np.array(x, copy=None, subok=subok)
     shape = a.shape if shape is None else normalize_shape(shape)
     strides = (
@@ -40,8 +60,10 @@ def as_strided(x, shape=None, strides=None, subok=False, writeable=True):
     lo, hi = _bounds(view)
     limit = len(a._storage.raw) * (pitch if isinstance(a._storage.raw, list) else 1)
     if view.size and (lo < 0 or hi > limit):
-        raise ValueError("view would exceed the array buffer")
-    if not writeable:
+        if view.dtype.hasobject:
+            raise ValueError("view would exceed the array buffer")
+        view._storage = _UnbackedView(view._storage, True)
+    elif not writeable:
         view._storage = view._storage.toreadonly()
     return view
 

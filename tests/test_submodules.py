@@ -12,6 +12,58 @@ from pcc_numpy.lib import recfunctions as rf
 
 
 class Modules(unittest.TestCase):
+    def test_memory_overlap_and_strided_outputs(self):
+        from pcc_numpy._core._multiarray_tests import (
+            internal_overlap,
+            solve_diophantine,
+        )
+        from pcc_numpy._core._umath_tests import euclidean_pdist
+
+        self.assertIsNone(solve_diophantine((6, 10), (100, 100), 7))
+        self.assertEqual(solve_diophantine((9, 11), (2, 2), 20), (1, 1))
+        x = np.arange(120, dtype="i1").reshape(4, 5, 6)
+        with self.assertRaises(np.exceptions.TooHardError):
+            np.shares_memory(x[:, ::2, ::3], x[:, ::3, ::2], max_work=1)
+        self.assertFalse(np.shares_memory(x[..., 0::2], x[..., -1::-2]))
+        grid = np.lib.stride_tricks.as_strided(x, shape=(5, 4), strides=(-3, 4))
+        self.assertTrue(internal_overlap(grid))
+        self.assertFalse(internal_overlap(x.T))
+        buf = bytearray(range(40))
+        left = np.frombuffer(buf, "i4", count=2, offset=2)
+        self.assertTrue(np.shares_memory(left, np.frombuffer(buf, "u1")[9:]))
+        self.assertFalse(np.shares_memory(left, np.frombuffer(buf, "u1")[10:]))
+        points = np.array([[0.0, 0.0], [3.0, 0.0], [3.0, 4.0]])
+        out = points[:, 0]
+        self.assertIs(euclidean_pdist(points, out), out)
+        self.assertEqual(out.tolist(), [3.0, 5.0, 4.0])
+        self.assertRaises(ValueError, euclidean_pdist, points)
+        self.assertEqual(
+            np.add.accumulate(np.arange(4), axis=None).tolist(), [0, 1, 3, 6]
+        )
+        self.assertRaises(ValueError, np.add.reduceat, x, [0], axis=None)
+
+    @unittest.skipUnless(
+        hasattr(int, "__buffer__") or hasattr(bytes, "__buffer__"), "PEP 688"
+    )
+    def test_exported_buffer_lifetime(self):
+        import gc
+
+        a = np.arange(12, dtype="i4")
+        v = memoryview(a[::-2])
+        other = np.asarray(v)
+        self.assertTrue(np.shares_memory(other, a))
+        v[1] = -5
+        self.assertEqual(other[1], -5)
+        self.assertEqual(a[-3], -5)
+        child = v[1::2]
+        del a, v, other
+        gc.collect()
+        self.assertEqual(child.tolist(), [-5, 5, 1])
+        view = memoryview(np.complex64(2 + 3j)).cast("B")[:]
+        gc.collect()
+        self.assertEqual(view.tobytes(), np.array([2, 3], "f").tobytes())
+        self.assertTrue(view.readonly)
+
     def test_software_vectors(self):
         from pcc_numpy._core import _simd
 
@@ -605,9 +657,16 @@ class Modules(unittest.TestCase):
         view = np.lib.stride_tricks.sliding_window_view(a, 3)
         self.assertFalse(view.flags.writeable)
         self.assertEqual(view[1].tolist(), [1, 2, 3])
-        self.assertRaises(
-            ValueError, np.lib.stride_tricks.as_strided, a, shape=(9,), strides=(4,)
-        )
+        outside = np.lib.stride_tricks.as_strided(a, shape=(9,), strides=(4,))
+        self.assertEqual(outside.shape, (9,))
+        with self.assertRaises(ValueError):
+            outside[8]
+        with self.assertRaises(ValueError):
+            outside[8] = 10
+        with self.assertRaises(BufferError):
+            outside.ctypes
+        with self.assertRaises(BufferError):
+            outside.data
         lo, hi = np.lib.array_utils.byte_bounds(a[::-1])
         self.assertEqual(hi - lo, 32)
         self.assertEqual(lo, a.ctypes.data)

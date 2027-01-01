@@ -10,6 +10,37 @@ from tools.numpy_inventory import public_rows
 
 
 class ModuleComparison(unittest.TestCase):
+    def test_strided_buffers_and_overlap(self):
+        def observe(xp):
+            a = xp.arange(80, dtype="i2")
+            left, right = a[::-3], a[1::6]
+            observations = [
+                xp.shares_memory(left, right),
+                xp.shares_memory(left, a[2::6]),
+                xp.shares_memory(left, a.view("u1")[3::12]),
+            ]
+            for dtype in ("i1", "u2", "i4", "f4", "f8", "c8", "c16"):
+                values = xp.arange(100).astype(dtype)
+                xp.add(values[::2], values[-1:], out=values[::-2])
+                xp.add(values[::-2], values[::2], out=values[::2])
+                observations.append(values.tolist())
+            if hasattr(bytes, "__buffer__"):
+                for scalar in (
+                    xp.int16(-1),
+                    xp.float16(0.5),
+                    xp.complex64(1 + 2j),
+                    xp.str_("汉字"),
+                ):
+                    v = memoryview(scalar)
+                    observations.append(
+                        (v.format, v.shape, v.strides, v.readonly, v.tobytes())
+                    )
+                b = memoryview(a[::-3])
+                observations.append((b.format, b.shape, b.strides, b.tobytes()))
+            return observations
+
+        self.assertEqual(observe(np), observe(ref))
+
     def test_vector_lanes_against_arrays(self):
         from pcc_numpy._core._simd import targets
 

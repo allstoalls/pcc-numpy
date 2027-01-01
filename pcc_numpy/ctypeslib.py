@@ -162,21 +162,7 @@ def load_library(libname, loader_path):
 
 def _buffer_address(buf):
     if memoryview(buf).readonly:
-
-        class PyBuffer(ctypes.Structure):
-            _fields_ = [
-                ("buf", ctypes.c_void_p),
-                ("obj", ctypes.c_void_p),
-                ("len", ctypes.c_ssize_t),
-                ("itemsize", ctypes.c_ssize_t),
-                ("readonly", ctypes.c_int),
-                ("ndim", ctypes.c_int),
-                ("format", ctypes.c_void_p),
-                ("shape", ctypes.c_void_p),
-                ("strides", ctypes.c_void_p),
-                ("suboffsets", ctypes.c_void_p),
-                ("internal", ctypes.c_void_p),
-            ]
+        from ._buffer import PyBuffer
 
         info = PyBuffer()
         ctypes.pythonapi.PyObject_GetBuffer(

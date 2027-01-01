@@ -331,3 +331,69 @@ def fromstring_null_term_c_api(data):
     if not isinstance(data, bytes):
         raise TypeError("expected bytes")
     return fromstring(data.partition(b"\0")[0], sep=" ")
+
+
+def solve_diophantine(
+    A, U, b, max_work=-1, simplify=False, require_ub_nontrivial=False
+):
+    from .._overlap import _combined, _solve
+
+    terms = [(_index(a), _index(u)) for a, u in zip(A, U, strict=True)]
+    if require_ub_nontrivial:
+        b = sum(a * u // 2 for a, u in terms)
+    elif simplify:
+        terms = _combined(terms, b)
+    return _solve(
+        terms, _index(b), budget=_index(max_work), distinct=require_ub_nontrivial
+    )
+
+
+def internal_overlap(a, max_work=-1):
+    from .._overlap import internal_overlap as check
+
+    if max_work < -2:
+        raise ValueError("Invalid value for max_work")
+    return check(a, _index(max_work))
+
+
+def get_buffer_info(obj, flags):
+    from .._array import ndarray
+    from .._layout import c_strides
+    from .._scalars import generic
+
+    if isinstance(obj, generic):
+        if "WRITABLE" in flags:
+            raise BufferError("scalar buffer is readonly")
+        if "FORMAT" not in flags:
+            return (), ()
+    elif isinstance(obj, ndarray):
+        if "WRITABLE" in flags and not obj.flags.writeable:
+            raise ValueError("buffer source array is read-only")
+        if "FORMAT" in flags and getattr(obj.dtype.type, "_object_scalar", False):
+            raise ValueError("user-defined dtype has no buffer format")
+        for flag, ok in (
+            ("C_CONTIGUOUS", obj.flags.c_contiguous),
+            ("SIMPLE", obj.flags.c_contiguous),
+            ("F_CONTIGUOUS", obj.flags.f_contiguous),
+            ("ANY_CONTIGUOUS", obj.flags.forc),
+        ):
+            if flag in flags and not ok:
+                raise ValueError("array does not satisfy the requested contiguity")
+        if "F_CONTIGUOUS" in flags:
+            return obj.shape, tuple(
+                s * obj.itemsize for s in c_strides(obj.shape[::-1])[::-1]
+            )
+        if "FORMAT" not in flags:
+            if "C_CONTIGUOUS" in flags:
+                return obj.shape, tuple(s * obj.itemsize for s in c_strides(obj.shape))
+            return obj.shape, obj.strides
+    view = memoryview(obj)
+    return view.shape, view.strides
+
+
+def corrupt_or_fix_bufferinfo(obj):
+    """Exercise validation of the exporter's cached layout without touching memory."""
+    if getattr(obj, "_buffer_info", None) is _UNSET:
+        del obj._buffer_info
+    else:
+        obj._buffer_info = _UNSET
