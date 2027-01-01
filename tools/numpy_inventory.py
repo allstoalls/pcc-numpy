@@ -215,6 +215,7 @@ SELECTION = [
         "_functions",
         "append angle asarray_chkfinite blackman hanning hamming bartlett kaiser sinc piecewise meshgrid diff gradient trapezoid unwrap _arg_trim_zeros trim_zeros _chbevl _i0_1 _i0_2 i0 interp _lerp",
     ),
+    ("_core/numeric", "_array", "isscalar"),
     ("_core/numeric", "_functions", "roll cross correlate convolve"),
     ("_core/function_base", "_functions", "linspace geomspace logspace"),
     ("lib/_shape_base_impl", "_functions", "row_stack"),
@@ -368,7 +369,7 @@ SELECTION = [
     (
         "testing/_private/utils",
         "testing/__init__",
-        "_assert_valid_refcount assert_ assert_equal assert_almost_equal assert_array_compare assert_array_equal assert_array_almost_equal assert_array_less check_support_sve assert_raises assert_raises_regex measure assert_allclose assert_array_almost_equal_nulp assert_array_max_ulp assert_warns assert_no_warnings assert_no_gc_cycles",
+        "_assert_valid_refcount assert_ assert_equal assert_almost_equal assert_array_compare assert_array_equal assert_array_almost_equal assert_array_less check_support_sve assert_raises assert_raises_regex measure assert_allclose assert_array_almost_equal_nulp assert_array_max_ulp assert_warns assert_no_warnings assert_no_gc_cycles nulp_diff _integer_repr integer_repr _assert_warns_context _assert_no_warnings_context _assert_no_gc_cycles_context",
     ),
     (
         "linalg/_linalg",

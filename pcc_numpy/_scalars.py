@@ -140,7 +140,7 @@ class generic:
         return self._array_view().astype(dtype, order, casting, subok, copy)[()]
 
     def __getitem__(self, key):
-        if key == ():
+        if isinstance(key, tuple) and not key:
             return self
         from ._array import asarray
 
@@ -569,7 +569,11 @@ class bool_(_Value, generic):
     _instances = {}
 
     def __new__(cls, value=False):
-        if cls is not bool_ or isinstance(value, (list, tuple)):
+        if (
+            cls is not bool_
+            or isinstance(value, (list, tuple))
+            or (hasattr(value, "_storage") and value.ndim)
+        ):
             return super().__new__(cls, value)
         flag = bool(value)
         if flag not in cls._instances:

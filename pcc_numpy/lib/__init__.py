@@ -18,7 +18,7 @@ def __getattr__(name):
         from importlib import import_module
 
         return import_module("._nanfunctions_impl", __name__)
-    if name == "_index_tricks_impl":
+    if name in ("_index_tricks_impl", "_shape_base_impl"):
         from .. import _index_helpers
 
         return _index_helpers

@@ -10,6 +10,42 @@ from tools.numpy_inventory import public_rows
 
 
 class ModuleComparison(unittest.TestCase):
+    def test_assertion_diagnostics_and_ulp_distance(self):
+        for code in ("f2", "f4", "f8"):
+
+            def distances(lib):
+                values = lib.array([1.0, -1.0, 0.0, lib.inf], dtype=code)
+                target = lib.nextafter(
+                    values, lib.array([2.0, -2.0, 1.0, lib.inf], dtype=code)
+                )
+                return lib.testing.assert_array_max_ulp(values, target, maxulp=1)
+
+            self.same(distances(np), distances(ref))
+
+        from decimal import Decimal
+        from fractions import Fraction
+        from numbers import Number
+
+        class Text(str):
+            pass
+
+        for value in (
+            Decimal("1.5"),
+            Fraction(0),
+            Number(),
+            Text("word"),
+            memoryview(b"x"),
+            bytearray(),
+        ):
+            self.assertEqual(np.isscalar(value), ref.isscalar(value))
+
+        def message(lib):
+            with self.assertRaises(AssertionError) as exc:
+                lib.testing.assert_array_equal([1, 3], [1, 2])
+            return str(exc.exception)
+
+        self.assertEqual(message(np), message(ref))
+
     def test_formatting_and_scalar_representations(self):
         def samples(lib):
             for code in "bhiqlBHIQLefdgFDG":

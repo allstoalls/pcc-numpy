@@ -19,7 +19,7 @@ _core/function_base.py	selected	array	.numeric,numpy,numpy._core,numpy._core._mu
 _core/getlimits.py	python-port	dtype	._multiarray_umath,.numeric,.numerictypes,numpy._utils	_fr0,_fr1,finfo,iinfo
 _core/memmap.py	selected	io	.numeric,numpy,numpy._utils	-
 _core/multiarray.py	python-port	array	._multiarray_umath,.overrides	_override___module__,bincount,busday_count,busday_offset,can_cast,concatenate,copyto,datetime_as_string,dot,empty_like,inner,is_busday,lexsort,may_share_memory,min_scalar_type,packbits,putmask,ravel_multi_index,result_type,shares_memory,unpackbits,unravel_index,vdot,where
-_core/numeric.py	selected	array	._asarray,._ufunc_config,.arrayprint,.fromnumeric,.multiarray,.numerictypes,.overrides,.shape_base,.umath,numpy,numpy.exceptions	_allclose_dispatcher,_argwhere_dispatcher,_array_equal_dispatcher,_array_equiv_dispatcher,_astype_dispatcher,_convolve_dispatcher,_correlate_dispatcher,_count_nonzero_dispatcher,_cross_dispatcher,_dtype_cannot_hold_nan,_flatnonzero_dispatcher,_frombuffer,_full_dispatcher,_full_like_dispatcher,_isclose_dispatcher,_maketup,_moveaxis_dispatcher,_ones_like_dispatcher,_outer_dispatcher,_roll_dispatcher,_rollaxis_dispatcher,_tensordot_dispatcher,_zeros_like_dispatcher,astype,count_nonzero,extend_all,full,full_like,isscalar,ones,ones_like,zeros_like
+_core/numeric.py	selected	array	._asarray,._ufunc_config,.arrayprint,.fromnumeric,.multiarray,.numerictypes,.overrides,.shape_base,.umath,numpy,numpy.exceptions	_allclose_dispatcher,_argwhere_dispatcher,_array_equal_dispatcher,_array_equiv_dispatcher,_astype_dispatcher,_convolve_dispatcher,_correlate_dispatcher,_count_nonzero_dispatcher,_cross_dispatcher,_dtype_cannot_hold_nan,_flatnonzero_dispatcher,_frombuffer,_full_dispatcher,_full_like_dispatcher,_isclose_dispatcher,_maketup,_moveaxis_dispatcher,_ones_like_dispatcher,_outer_dispatcher,_roll_dispatcher,_rollaxis_dispatcher,_tensordot_dispatcher,_zeros_like_dispatcher,astype,count_nonzero,extend_all,full,full_like,ones,ones_like,zeros_like
 _core/numerictypes.py	selected	dtype	._dtype,._string_helpers,._type_aliases,.multiarray,numpy._utils	_PreprocessDTypeError,_preprocess_dtype,_register_types,_scalar_type_key,isdtype,issubdtype,issubsctype
 _core/overrides.py	selected	array	numpy._core._multiarray_umath,numpy._utils,numpy._utils._inspect	array_function_from_dispatcher,finalize_array_function_like,get_array_function_like_doc
 _core/printoptions.py	copied	array	-	-
@@ -127,7 +127,7 @@ random/__init__.py	python-port	random	._bounded_integers,._common,._generator,._
 random/_pickle.py	python-port	random	._generator,._mt19937,._pcg64,._philox,._sfc64,.bit_generator,.mtrand	__bit_generator_ctor,__generator_ctor,__randomstate_ctor
 rec/__init__.py	python-port	records	numpy._core.records	-
 strings/__init__.py	python-port	strings	numpy._core.strings	-
-testing/_private/utils.py	selected	package	numpy,numpy._core,numpy._core.numerictypes,numpy.distutils.misc_util,numpy.linalg._umath_linalg	_Dummy,_assert_no_gc_cycles_context,_assert_no_warnings_context,_assert_warns_context,_integer_repr,_no_tracing,integer_repr,nulp_diff
+testing/_private/utils.py	selected	package	numpy,numpy._core,numpy._core.numerictypes,numpy.distutils.misc_util,numpy.linalg._umath_linalg	_Dummy,_no_tracing
 testing/overrides.py	relocated	package	numpy,numpy._core.overrides,numpy._core.umath,numpy.lib	-
 typing/__init__.py	python-port	typing	numpy._pytesttester,numpy._typing,numpy._typing._add_docstring	__dir__,__getattr__
 typing/mypy_plugin.py	selected	typing	numpy	_get_c_intp_name,_get_extended_precision_list

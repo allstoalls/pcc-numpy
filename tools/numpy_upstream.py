@@ -20,6 +20,7 @@ GROUPS = {
     "display": ["_core/arrayprint"],
     "scalarmath": ["_core/scalarmath"],
     "statistics": ["lib/function_base"],
+    "assertions": ["testing/utils"],
     "transforms": """
         polynomial/chebyshev polynomial/classes polynomial/hermite
         polynomial/hermite_e polynomial/laguerre polynomial/legendre

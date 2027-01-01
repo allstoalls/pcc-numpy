@@ -1676,8 +1676,18 @@ def astype(x, dtype, /, *, copy=True, device=None):
     return x.astype(dtype, copy=copy)
 
 
-def isscalar(value):
-    return isinstance(value, (int, float, complex, bool, str, bytes, generic))
+# Adapted from NumPy 2.4.4, numpy/_core/numeric.py. See licenses/NUMPY.txt.
+# Copyright (c) 2005-2025, NumPy Developers. All rights reserved.
+# SPDX-License-Identifier: BSD-3-Clause
+def isscalar(element):
+    import numbers
+    from ._math_extra import ScalarType
+
+    return (
+        isinstance(element, generic)
+        or type(element) in ScalarType
+        or isinstance(element, numbers.Number)
+    )
 
 
 def iscomplexobj(x):

@@ -482,7 +482,7 @@ class ufunc:
             for a in args
             if type(a) is not ndarray
             and hasattr(a, "__array_wrap__")
-            and not isinstance(a, np_generic)
+            and not isinstance(a, (np_generic, type))
         ]
         owner = (
             max(

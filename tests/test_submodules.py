@@ -465,6 +465,23 @@ class Modules(unittest.TestCase):
             ["ell", "rld"],
         )
 
+    def test_numerical_assertions_detect_mismatches(self):
+        check = np.testing
+        with self.assertRaises(AssertionError):
+            check.assert_equal(0.0, -0.0)
+        with self.assertRaises(AssertionError):
+            check.assert_equal(complex(np.nan, 1), complex(1, np.nan))
+        with self.assertRaisesRegex(AssertionError, "Mismatched elements: 1 / 2"):
+            check.assert_array_almost_equal([1.49, 1.5], [0.0, 0.0], decimal=0)
+        with self.assertRaises(AssertionError):
+            check.assert_array_max_ulp([1.0], [1.0 + 2**-51], maxulp=1)
+        with self.assertRaises(AssertionError):
+            check.assert_allclose(np.array([1], "i4"), np.array([1], "i8"), strict=True)
+        check.assert_array_equal(
+            np.ma.array([1.0, 3.0], mask=[False, True]), [1.0, np.nan]
+        )
+        check.assert_equal(np.bool(np.array([0, 1])), [False, True])
+
     def test_support_and_strings(self):
         t = np.testing
         self.assertTrue(t.overrides.allows_array_ufunc_override(np.add))
