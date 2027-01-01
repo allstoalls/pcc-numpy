@@ -20,7 +20,7 @@ GROUPS = {
     "display": ["_core/arrayprint"],
     "scalarmath": ["_core/scalarmath"],
     "statistics": ["lib/function_base"],
-    "operations": ["_core/numeric"],
+    "operations": ["_core/numeric", "matrixlib/matrix_linalg"],
     "descriptors": ["_core/dtype", "_core/custom_dtypes"],
     "assertions": ["testing/utils"],
     "transforms": """
@@ -160,6 +160,34 @@ def relocate(data):
                 part,
             )
             edits.append((start, stop, part))
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "format"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "template"
+        ):
+            # Imports inserted on either side of another import in a
+            # subprocess template are executable source, too.
+            for keyword in node.keywords:
+                arg = keyword.value
+                if (
+                    keyword.arg in ("before", "after")
+                    and isinstance(arg, ast.Constant)
+                    and isinstance(arg.value, str)
+                    and arg.value.startswith("import numpy as ")
+                ):
+                    start = starts[arg.lineno - 1] + arg.col_offset
+                    stop = starts[arg.end_lineno - 1] + arg.end_col_offset
+                    edits.append(
+                        (
+                            start,
+                            stop,
+                            data[start:stop].replace(
+                                b"import numpy ", b"import pcc_numpy ", 1
+                            ),
+                        )
+                    )
         elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
             start = starts[node.lineno - 1] + node.col_offset
             if not (node.module == "numpy" or node.module.startswith("numpy.")):

@@ -2063,12 +2063,12 @@ def test_sdot_bug_8577():
     """)
 
     for bad_lib in bad_libs:
-        code = template.format(before="import numpy as np", after="",
+        code = template.format(before="import pcc_numpy as np", after="",
                                bad_lib=bad_lib)
         subprocess.check_call([sys.executable, "-c", code])
 
         # Swapped import order
-        code = template.format(after="import numpy as np", before="",
+        code = template.format(after="import pcc_numpy as np", before="",
                                bad_lib=bad_lib)
         subprocess.check_call([sys.executable, "-c", code])
 

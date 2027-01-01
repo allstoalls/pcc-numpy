@@ -127,21 +127,30 @@ def _multi_dot_three(A, B, C, out=None):
         return dot(A, dot(B, C), out=out)
 
 
-def _multi_dot_matrix_chain_order(arrays):
-    """Use integer costs so choosing a split never requires floating point."""
+def _multi_dot_matrix_chain_order(arrays, return_costs=False):
+
     n = len(arrays)
+    # p stores the dimensions of the matrices
+    # Example for p: A_{10x100}, B_{100x5}, C_{5x50} --> p = [10, 100, 5, 50]
     p = [a.shape[0] for a in arrays] + [arrays[-1].shape[1]]
-    costs = [[0] * n for _ in range(n)]
-    splits = {}
-    for width in range(1, n):
-        for i in range(n - width):
-            j = i + width
+    # m is a matrix of costs of the subproblems
+    # m[i,j]: min number of scalar multiplications needed to compute A_{i..j}
+    m = zeros((n, n), dtype=double)
+    # s is the actual ordering
+    # s[i, j] is the value of k at which we split the product A_i..A_j
+    s = empty((n, n), dtype=intp)
+
+    for l in range(1, n):
+        for i in range(n - l):
+            j = i + l
+            m[i, j] = inf
             for k in range(i, j):
-                cost = costs[i][k] + costs[k + 1][j] + p[i] * p[k + 1] * p[j + 1]
-                if k == i or cost < costs[i][j]:
-                    costs[i][j] = cost
-                    splits[i, j] = k
-    return splits
+                q = m[i, k] + m[k + 1, j] + p[i] * p[k + 1] * p[j + 1]
+                if q < m[i, j]:
+                    m[i, j] = q
+                    s[i, j] = k  # Note that Cormen uses 1-based index
+
+    return (s, m) if return_costs else s
 
 
 def _multi_dot(arrays, order, i, j, out=None):
@@ -162,6 +171,11 @@ import operator
 from .. import (
     asarray,
     asanyarray,
+    double,
+    empty,
+    inf,
+    intp,
+    zeros,
     empty_like,
     eye,
     prod,

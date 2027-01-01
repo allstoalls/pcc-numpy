@@ -46,6 +46,16 @@ class ArrayTests(unittest.TestCase):
         self.assertEqual(np.zeros((2, 0, 3)).tolist(), [[], []])
         self.assertEqual(np.arange(0).reshape(-1, 3).shape, (0, 3))
 
+    def test_reinterpret_empty_and_singleton_axes(self):
+        empty = np.empty((0, 3)).view("u4")
+        self.assertEqual((empty.shape, empty.strides), ((0, 6), (0, 4)))
+        a = np.zeros((3, 2), dtype="u8")
+        halves = a[:, ::3].view("u4")
+        halves[...] = 1
+        self.assertEqual(a.tolist(), [[2**32 + 1, 0]] * 3)
+        with self.assertRaises(ValueError):
+            a[:, ::-1].view("u4")
+
     def test_views_keep_the_owner(self):
         owner = np.arange(12)
         view = owner.reshape(3, 4).T[::-2, ..., np.newaxis]

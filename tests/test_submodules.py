@@ -78,6 +78,40 @@ class Modules(unittest.TestCase):
         self.assertRaises(ValueError, np.fft.fft, x, norm="unknown")
         self.assertRaises(ValueError, np.fft.fft, x, out=out)
 
+    def test_linear_algebra_boundaries(self):
+        class Constructors:
+            make = np.array
+
+        a = Constructors().make([np.eye(2), np.zeros((2, 2))])
+        self.assertEqual(np.linalg.cond(a, 1).tolist(), [1.0, np.inf])
+        self.assertEqual(np.linalg.matrix_rank(a, rtol=[0.1, 2.0]).tolist(), [2, 0])
+        self.assertEqual(np.linalg.matrix_norm(np.empty((0, 2)), ord=2), 0)
+        self.assertEqual(np.linalg.vector_norm(np.empty(0), ord=np.inf), 0)
+        coef = [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]
+        x, residuals, rank, _ = np.linalg.lstsq(coef, [1.0, 2.0, 6.0])
+        np.testing.assert_allclose(x, [2.0, 3.0])
+        np.testing.assert_allclose(residuals, [3.0])
+        self.assertEqual(rank, 2)
+
+    def test_matrix_subclass_outputs(self):
+        a = np.matrix([[3.0, 1.0], [1.0, 2.0]])
+        b = np.array([[4.0], [3.0]])
+        self.assertIs(type(np.linalg.solve(a, b)), np.ndarray)
+        self.assertIs(type(np.linalg.solve(a.A, np.asmatrix(b))), np.matrix)
+        q, r = np.linalg.qr(a)
+        self.assertIs(type(q), np.matrix)
+        self.assertIs(type(r), np.matrix)
+        np.testing.assert_allclose(q * r, a)
+        u, s, vh = np.linalg.svd(a)
+        self.assertIs(type(s), np.ndarray)
+        self.assertIs(type(u), np.matrix)
+        self.assertIs(type(vh), np.matrix)
+        chain = [np.zeros((3, 2)), np.zeros((2, 4)), np.zeros((4, 1))]
+        splits, costs = np.linalg._multi_dot_matrix_chain_order(
+            chain, return_costs=True
+        )
+        self.assertEqual((splits[0, 2], costs[0, 2]), (0, 14))
+
     def test_factorization_edges(self):
         l = np.linalg
         a = np.array([[1.0, 2.0, 3.0], [2.0, 4.0, 6.0]])

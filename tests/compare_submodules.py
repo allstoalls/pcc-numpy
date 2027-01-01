@@ -225,6 +225,44 @@ class ModuleComparison(unittest.TestCase):
                         tol,
                     )
 
+    def test_projected_least_squares(self):
+        a = [[3.0, 1.0], [1.0, 4.0], [-2.0, 5.0], [3.0, 0.0]]
+        b = [[4.0, -1.0], [3.0, 4.0], [-2.0, 1.0], [2.0, 3.0]]
+        for dtype in ("d", "D"):
+            left = np.array(a, dtype=dtype)
+            if dtype == "D":
+                left[:, 1] += 1.0j
+            for rcond in (None, -1.0, 0.8):
+                got = np.linalg.lstsq(left, b, rcond=rcond)
+                expected = ref.linalg.lstsq(ref.array(left.tolist()), b, rcond=rcond)
+                for x, y in zip(got, expected, strict=True):
+                    self.same(x, y)
+
+    def test_linear_algebra_subclass_results(self):
+        def results(xp):
+            class MatrixSubclass(xp.ndarray):
+                pass
+
+            a = xp.array([[3.0, 1.0], [1.0, 2.0]]).view(MatrixSubclass)
+            b = xp.array([[4.0], [3.0]]).view(MatrixSubclass)
+            la = xp.linalg
+            outputs = (
+                la.solve(a, xp.asarray(b)),
+                la.solve(xp.asarray(a), b),
+                la.inv(a),
+                la.pinv(a),
+                la.cholesky(a),
+                *la.eig(a),
+                *la.eigh(a),
+                *la.qr(a),
+                *la.qr(a, mode="raw"),
+                *la.svd(a),
+                *la.lstsq(a, b)[:2],
+            )
+            return [(type(v).__name__, v.shape, v.dtype.str) for v in outputs]
+
+        self.assertEqual(results(np), results(ref))
+
     def test_solve_and_norm(self):
         def cases(m):
             a = m.array([[[3.0, 1.0], [1.0, 4.0]], [[5.0, 2.0], [2.0, 7.0]]])

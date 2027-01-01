@@ -479,7 +479,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             return self._field(dt, 0)
         if (
             not self.ndim
-            or self.strides[-1] != self.itemsize
+            or (self.size and self.shape[-1] > 1 and self.strides[-1] != self.itemsize)
             or self._storage.pitch != self.itemsize
         ):
             raise ValueError("changing itemsize requires a contiguous last axis")

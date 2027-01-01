@@ -7,6 +7,8 @@ from collections import namedtuple
 import sys
 
 from . import LinAlgError
+from .._array import asarray
+from .._axes import normalize_axis_index
 from .._elementary import sqrt, log, _complex_sqrt
 from .._polynomials import _orthogonalize
 from .._sorting import _merge
@@ -20,6 +22,12 @@ SVDResult = namedtuple("SVDResult", "U S Vh")
 SlogdetResult = namedtuple("SlogdetResult", "sign logabsdet")
 
 
+def _makearray(a):
+    new = asarray(a)
+    wrap = getattr(a, "__array_wrap__", new.__array_wrap__)
+    return new, wrap
+
+
 def _input(a, square=False):
     a = np.asarray(a)
     if a.ndim < 2:
@@ -27,7 +35,7 @@ def _input(a, square=False):
     if square and a.shape[-1] != a.shape[-2]:
         raise LinAlgError("expected square matrices")
     if a.dtype.char in "egG" or a.dtype.kind not in "biufc":
-        raise TypeError(f"unsupported dtype {a.dtype}")
+        raise TypeError(f"array type {a.dtype} is unsupported in linalg")
     return a
 
 
@@ -108,7 +116,8 @@ def slogdet(a):
 
 
 def solve(a, b):
-    a, b = _input(a, True), np.asarray(b)
+    b, wrap = _makearray(b)
+    a = _input(a, True)
     n = a.shape[-1]
     vector = b.ndim == 1
     if vector:
@@ -122,15 +131,17 @@ def solve(a, b):
     for idx in np.ndindex(batch):
         if n:
             out[idx] = _eliminate(a[idx].tolist(), b[idx].tolist())
-    return out[..., 0] if vector else out
+    return wrap(out[..., 0] if vector else out)
 
 
 def inv(a):
+    a, wrap = _makearray(a)
     a = _input(a, True)
-    return solve(a, np.eye(a.shape[-1], dtype=_dtype(a)))
+    return wrap(solve(a, np.eye(a.shape[-1], dtype=_dtype(a))))
 
 
 def cholesky(a, *, upper=False):
+    a, wrap = _makearray(a)
     a = _input(a, True)
     n = a.shape[-1]
 
@@ -151,14 +162,16 @@ def cholesky(a, *, upper=False):
                     result[i][j] = rest / result[j][j]
         return (_adj(result) if upper else result,)
 
-    return _batched(a, factor, ((n, n), _dtype(a)))[0]
+    return wrap(_batched(a, factor, ((n, n), _dtype(a)))[0])
 
 
-def _qr(a):
+def _qr(a, *, project=None):
     """Householder QR. Store reflector tails below R for raw mode."""
     m = len(a)
     n = len(a[0]) if m else 0
-    q = _id(m)
+    # For least squares, transform the right hand side in place as each
+    # reflector is generated. Avoid allocating a square matrix of order m.
+    q = _id(m) if project is None else []
     raw = [row[:] for row in a]
     taus = []
     for k in range(min(m, n)):
@@ -176,6 +189,13 @@ def _qr(a):
                 )
                 for i, x in enumerate(v):
                     a[k + i][j] -= x * dot
+            if project is not None:
+                for j in range(len(project[0])):
+                    dot = tau.conjugate() * sum(
+                        x.conjugate() * project[k + i][j] for i, x in enumerate(v)
+                    )
+                    for i, x in enumerate(v):
+                        project[k + i][j] -= x * dot
             for row in q:
                 dot = tau * sum(x * row[k + i] for i, x in enumerate(v))
                 for i, x in enumerate(v):
@@ -189,6 +209,7 @@ def _qr(a):
 
 
 def qr(a, mode="reduced"):
+    a, wrap = _makearray(a)
     a = _input(a)
     m, n = a.shape[-2:]
     dt = _dtype(a)
@@ -200,17 +221,15 @@ def qr(a, mode="reduced"):
             f"QR mode {mode!r} is deprecated", DeprecationWarning, stacklevel=2
         )
         if mode.startswith("e"):
-            return _batched(a, lambda rows: (_qr(rows)[2],), ((n, m), dt))[0].swapaxes(
-                -1, -2
-            )
+            raw = _batched(a, lambda rows: (_qr(rows)[2],), ((n, m), dt))[0]
+            return wrap(raw.swapaxes(-1, -2))
         mode = "reduced"
     if mode not in ("reduced", "complete", "r", "raw"):
         raise ValueError("invalid QR mode")
     if mode == "raw":
         dt = complex if dt.kind == "c" else float
-        return QRResult(
-            *_batched(a, lambda rows: _qr(rows)[2:], ((n, m), dt), ((r,), dt))
-        )
+        raw, tau = _batched(a, lambda rows: _qr(rows)[2:], ((n, m), dt), ((r,), dt))
+        return wrap(raw), tau
     k = m if mode == "complete" else r
 
     def factor(rows):
@@ -218,7 +237,7 @@ def qr(a, mode="reduced"):
         return [row[:k] for row in q], upper[:k]
 
     q, upper = _batched(a, factor, ((m, k), dt), ((k, n), dt))
-    return upper if mode == "r" else QRResult(q, upper)
+    return wrap(upper) if mode == "r" else QRResult(wrap(q), wrap(upper))
 
 
 def _complete(cols, m):
@@ -256,6 +275,7 @@ def _svd(rows, m, n, full):
 
 
 def svd(a, full_matrices=True, compute_uv=True, hermitian=False):
+    a, wrap = _makearray(a)
     a = _input(a, hermitian)
     m, n = a.shape[-2:]
     k = min(m, n)
@@ -277,7 +297,7 @@ def svd(a, full_matrices=True, compute_uv=True, hermitian=False):
         ((k,), dt.component),
         ((n if full_matrices else k, n), dt),
     )
-    return SVDResult(u, s, vh) if compute_uv else s
+    return SVDResult(wrap(u), s, wrap(vh)) if compute_uv else s
 
 
 def svdvals(x, /):
@@ -297,18 +317,20 @@ def _pseudo(a, cutoff, hermitian=False):
 
 
 def pinv(a, rcond=None, hermitian=False, *, rtol=_NoValue):
+    a, wrap = _makearray(a)
     a = _input(a)
     if rtol is not _NoValue:
         if rcond is not None:
-            raise ValueError("choose one of rcond and rtol")
+            raise ValueError("`rtol` and `rcond` can't be both set.")
         rcond = (
             rtol if rtol is not None else max(a.shape[-2:]) * np.finfo(_dtype(a)).eps
         )
-    return _pseudo(a, 1e-15 if rcond is None else rcond, hermitian)[0]
+    return wrap(_pseudo(a, 1e-15 if rcond is None else rcond, hermitian)[0])
 
 
 def lstsq(a, b, rcond=None):
-    a, b = _input(a), np.asarray(b)
+    b, wrap = _makearray(b)
+    a = _input(a)
     if a.ndim != 2 or b.ndim not in (1, 2):
         raise LinAlgError("expected two dimensional data")
     if a.shape[0] != b.shape[0]:
@@ -316,30 +338,48 @@ def lstsq(a, b, rcond=None):
     if rcond is None:
         rcond = np.finfo(_dtype(a, b)).eps * max(a.shape)
     if rcond < 0:
-        rcond = np.finfo(_dtype(a, b)).eps
-    inverse, s, keep = _pseudo(a, rcond)
-    x = inverse @ b
-    rank = int(keep.sum())
+        # The legacy threshold uses unit roundoff in double precision.
+        rcond = np.finfo(float).eps / 2
     m, n = a.shape
+    coef, rhs = a, b
+    if m > n and n:
+        dt = _dtype(a, b)
+        projected = b.reshape((m, -1)).tolist()
+        _, upper, _, _ = _qr(a.tolist(), project=projected)
+        coef = np.asarray(upper[:n], dtype=dt)
+        rhs = np.asarray(projected[:n], dtype=dt)
+        if b.ndim == 1:
+            rhs = rhs[:, 0]
+    inverse, s, keep = _pseudo(coef, rcond)
+    x = inverse @ rhs
+    rank = int(keep.sum())
     if rank == n and m > n:
         residuals = np.atleast_1d((abs(b - a @ x) ** 2).sum(axis=0))
     else:
         residuals = np.empty(0, dtype=_dtype(a, b).component)
-    return x, residuals, np.int32(rank), s
+    return wrap(x), wrap(residuals), np.int32(rank), s
 
 
 def matrix_rank(A, tol=None, hermitian=False, *, rtol=None):
-    a = np.asarray(A)
-    if tol is not None and rtol is not None:
-        raise ValueError("choose tol or rtol")
-    if a.ndim < 2:
-        return int(np.any(a != 0))
-    s = svd(a, False, False, hermitian)
+
+    if rtol is not None and tol is not None:
+        raise ValueError("`tol` and `rtol` can't be both set.")
+
+    A = asarray(A)
+    if A.ndim < 2:
+        return int(not np.all(A == 0))
+    S = svd(A, compute_uv=False, hermitian=hermitian)
+
     if tol is None:
         if rtol is None:
-            rtol = max(a.shape[-2:]) * np.finfo(s.dtype).eps
-        tol = np.asarray(rtol) * s.max(axis=-1, initial=0)
-    return (s > np.asarray(tol)[..., None]).sum(axis=-1)
+            rtol = max(A.shape[-2:]) * np.finfo(S.dtype).eps
+        else:
+            rtol = asarray(rtol)[..., np.newaxis]
+        tol = S.max(axis=-1, keepdims=True) * rtol
+    else:
+        tol = asarray(tol)[..., np.newaxis]
+
+    return np.count_nonzero(S > tol, axis=-1)
 
 
 def _hermitian(a, upper):
@@ -382,19 +422,19 @@ def _hermitian(a, upper):
 
 
 def eigh(a, UPLO="L"):
+    a, wrap = _makearray(a)
     a = _input(a, True)
     if UPLO.upper() not in ("L", "U"):
         raise ValueError("UPLO must be L or U")
     n = a.shape[-1]
     dt = _dtype(a)
-    return EighResult(
-        *_batched(
-            a,
-            lambda rows: _hermitian(rows, UPLO.upper() == "U"),
-            ((n,), dt.component),
-            ((n, n), dt),
-        )
+    w, v = _batched(
+        a,
+        lambda rows: _hermitian(rows, UPLO.upper() == "U"),
+        ((n,), dt.component),
+        ((n, n), dt),
     )
+    return EighResult(w, wrap(v))
 
 
 def eigvalsh(a, UPLO="L"):
@@ -493,6 +533,7 @@ def _eigen(a):
 
 
 def eig(a):
+    a, wrap = _makearray(a)
     a = _input(a, True)
     if not np.all(np.isfinite(a)):
         raise LinAlgError("Array must not contain infs or NaNs")
@@ -508,58 +549,129 @@ def eig(a):
                 if z:
                     col[...] = col * (z.conjugate() / abs(z))
         v = v.real.copy()
-    return EigResult(w, v)
+    return EigResult(w, wrap(v))
 
 
 def eigvals(a):
     return eig(a)[0]
 
 
-def norm(x, ord=None, axis=None, keepdims=False):
-    x = np.asarray(x)
-    if x.dtype.kind in "iub":
-        x = x.astype(float)
-    if axis is None:
-        if ord is None:
-            return np.sqrt((abs(x) ** 2).sum(keepdims=keepdims))
-        axis = tuple(range(x.ndim))
-    from .._axes import normalize_axis_tuple
+def isComplexType(t):
+    return issubclass(t, np.complexfloating)
 
-    axes = normalize_axis_tuple(axis, x.ndim)
-    if len(axes) == 1:
-        y = abs(x)
-        kw = dict(axis=axes[0], keepdims=keepdims)
+
+def _multi_svd_norm(x, row_axis, col_axis, op, initial=None):
+
+    y = np.moveaxis(x, (row_axis, col_axis), (-2, -1))
+    result = op(svd(y, compute_uv=False), axis=-1, initial=initial)
+    return result
+
+
+def norm(x, ord=None, axis=None, keepdims=False):
+
+    x = asarray(x)
+
+    if not issubclass(x.dtype.type, (np.inexact, np.object_)):
+        x = x.astype(float)
+
+    # Immediately handle some default, simple, fast, and common cases.
+    if axis is None:
+        ndim = x.ndim
+        if (
+            (ord is None)
+            or (ord in ("f", "fro") and ndim == 2)
+            or (ord == 2 and ndim == 1)
+        ):
+            x = x.ravel(order="K")
+            if isComplexType(x.dtype.type):
+                x_real = x.real
+                x_imag = x.imag
+                sqnorm = x_real.dot(x_real) + x_imag.dot(x_imag)
+            else:
+                sqnorm = x.dot(x)
+            ret = np.sqrt(sqnorm)
+            if keepdims:
+                ret = ret.reshape(ndim * [1])
+            return ret
+
+    # Normalize the `axis` argument to a tuple.
+    nd = x.ndim
+    if axis is None:
+        axis = tuple(range(nd))
+    elif not isinstance(axis, tuple):
+        try:
+            axis = int(axis)
+        except Exception as e:
+            raise TypeError(
+                "'axis' must be None, an integer or a tuple of integers"
+            ) from e
+        axis = (axis,)
+
+    if len(axis) == 1:
         if ord == np.inf:
-            return y.max(**kw)
-        if ord == -np.inf:
-            return y.min(**kw)
-        if ord == 0:
-            return (x != 0).astype(x.dtype.component).sum(**kw)
-        if ord == 1:
-            return y.sum(**kw)
-        if ord in (2, None):
-            return np.sqrt((y**2).sum(**kw))
-        if isinstance(ord, str):
-            raise ValueError("invalid order for vectors")
-        return (y**ord).sum(**kw) ** (1.0 / ord)
-    if len(axes) != 2:
-        raise ValueError("improper number of dimensions to norm")
-    a = np._manipulation.moveaxis(x, axes, (-2, -1))
-    if ord in (None, "fro", "f"):
-        v = np.sqrt((abs(a) ** 2).sum(axis=(-2, -1)))
-    elif ord in (1, -1, np.inf, -np.inf):
-        sums = abs(a).sum(axis=-2 if abs(ord) == 1 else -1)
-        v = sums.max(axis=-1) if ord > 0 else sums.min(axis=-1)
-    elif ord in (2, -2, "nuc"):
-        s = svdvals(a)
-        v = s.sum(axis=-1) if ord == "nuc" else s[..., 0 if ord == 2 else -1]
+            return abs(x).max(axis=axis, keepdims=keepdims, initial=0)
+        elif ord == -np.inf:
+            return abs(x).min(axis=axis, keepdims=keepdims)
+        elif ord == 0:
+            # Zero norm
+            return (x != 0).astype(x.real.dtype).sum(axis=axis, keepdims=keepdims)
+        elif ord == 1:
+            # special case for speedup
+            return np.add.reduce(abs(x), axis=axis, keepdims=keepdims)
+        elif ord is None or ord == 2:
+            # special case for speedup
+            s = (x.conj() * x).real
+            return np.sqrt(np.add.reduce(s, axis=axis, keepdims=keepdims))
+        # None of the str-type keywords for ord ('fro', 'nuc')
+        # are valid for vectors
+        elif isinstance(ord, str):
+            raise ValueError(f"Invalid norm order '{ord}' for vectors")
+        else:
+            absx = abs(x)
+            absx **= ord
+            ret = np.add.reduce(absx, axis=axis, keepdims=keepdims)
+            ret **= np.reciprocal(ord, dtype=ret.dtype)
+            return ret
+    elif len(axis) == 2:
+        row_axis, col_axis = axis
+        row_axis = normalize_axis_index(row_axis, nd)
+        col_axis = normalize_axis_index(col_axis, nd)
+        if row_axis == col_axis:
+            raise ValueError("Duplicate axes given.")
+        if ord == 2:
+            ret = _multi_svd_norm(x, row_axis, col_axis, np.amax, 0)
+        elif ord == -2:
+            ret = _multi_svd_norm(x, row_axis, col_axis, np.amin)
+        elif ord == 1:
+            if col_axis > row_axis:
+                col_axis -= 1
+            ret = np.add.reduce(abs(x), axis=row_axis).max(axis=col_axis, initial=0)
+        elif ord == np.inf:
+            if row_axis > col_axis:
+                row_axis -= 1
+            ret = np.add.reduce(abs(x), axis=col_axis).max(axis=row_axis, initial=0)
+        elif ord == -1:
+            if col_axis > row_axis:
+                col_axis -= 1
+            ret = np.add.reduce(abs(x), axis=row_axis).min(axis=col_axis)
+        elif ord == -np.inf:
+            if row_axis > col_axis:
+                row_axis -= 1
+            ret = np.add.reduce(abs(x), axis=col_axis).min(axis=row_axis)
+        elif ord in [None, "fro", "f"]:
+            ret = np.sqrt(np.add.reduce((x.conj() * x).real, axis=axis))
+        elif ord == "nuc":
+            ret = _multi_svd_norm(x, row_axis, col_axis, np.sum, 0)
+        else:
+            raise ValueError("Invalid norm order for matrices.")
+        if keepdims:
+            ret_shape = list(x.shape)
+            ret_shape[axis[0]] = 1
+            ret_shape[axis[1]] = 1
+            ret = ret.reshape(ret_shape)
+        return ret
     else:
-        raise ValueError("invalid matrix norm")
-    if keepdims:
-        return np.asarray(v).reshape(
-            tuple(1 if k in axes else d for k, d in enumerate(x.shape))
-        )
-    return v
+        raise ValueError("Improper number of dimensions to norm.")
 
 
 def cond(x, p=None):
@@ -571,7 +683,15 @@ def cond(x, p=None):
         with np.errstate(all="ignore"):
             ratio = s[..., -1] / s[..., 0] if p == -2 else s[..., 0] / s[..., -1]
         return np.asarray(np.where(np.isnan(ratio), np.inf, ratio))[()]
-    try:
-        return norm(x, p, axis=(-2, -1)) * norm(inv(x), p, axis=(-2, -1))
-    except LinAlgError:
-        return np.float64(np.inf)
+    if x.shape[-1] != x.shape[-2]:
+        raise LinAlgError("Last 2 dimensions of the array must be square")
+    # A singular slice has infinite condition number without changing
+    # the results for the remaining matrices in the stack.
+    result = np.empty(x.shape[:-2], dtype=_dtype(x).component)
+    for index in np.ndindex(result.shape):
+        a = x[index]
+        try:
+            result[index] = norm(a, p) * norm(inv(a), p)
+        except LinAlgError:
+            result[index] = np.inf
+    return result[()]

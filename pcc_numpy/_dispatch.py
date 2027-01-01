@@ -36,13 +36,27 @@ def _get_implementing_args(operands):
     return ordered
 
 
+# NumPy exposes these constructors as built-in functions. When used as
+# class attributes they keep the same argument list as at module scope.
+_UNBOUND_CONSTRUCTORS = frozenset(
+    "array asarray asanyarray ascontiguousarray asfortranarray arange empty "
+    "frombuffer fromfile fromiter fromstring zeros".split()
+)
+
+
 class _ArrayFunctionDispatcher:
     def __init__(self, dispatcher, implementation):
         self._dispatcher = dispatcher
         self._implementation = implementation
 
     def __get__(self, instance, owner=None):
-        return self if instance is None else MethodType(self, instance)
+        if (
+            instance is None
+            or self._dispatcher is _like
+            and self.__name__ in _UNBOUND_CONSTRUCTORS
+        ):
+            return self
+        return MethodType(self, instance)
 
     def __repr__(self):
         return repr(self._implementation)

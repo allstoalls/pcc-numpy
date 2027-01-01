@@ -381,7 +381,7 @@ SELECTION = [
     (
         "linalg/_linalg",
         "linalg/_decomp",
-        "solve inv cholesky qr eigvals eigvalsh eig eigh svd svdvals cond matrix_rank pinv slogdet det lstsq norm",
+        "_makearray isComplexType _multi_svd_norm solve inv cholesky qr eigvals eigvalsh eig eigh svd svdvals cond matrix_rank pinv slogdet det lstsq norm",
     ),
     ("typing/mypy_plugin", "typing/mypy_plugin", "_get_precision_dict"),
 ]
