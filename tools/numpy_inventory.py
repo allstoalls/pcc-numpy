@@ -103,6 +103,11 @@ SELECTION = [
     ),
     ("_core/records", "rec/__init__", "find_duplicate"),
     (
+        "_core/defchararray",
+        "char",
+        "array asarray chararray multiply partition rpartition",
+    ),
+    (
         "ma/core",
         "ma/core",
         "MaskedArrayFutureWarning MAError MaskError is_string_or_list_of_strings",
@@ -261,7 +266,7 @@ SELECTION = [
         "linalg/__init__",
         "_assert_stacked_square cross matrix_power tensorinv tensorsolve matrix_norm vector_norm",
     ),
-    ("lib/_stride_tricks_impl", "lib/stride_tricks", "sliding_window_view"),
+    ("lib/_stride_tricks_impl", "lib/stride_tricks", "DummyArray sliding_window_view"),
     (
         "lib/recfunctions",
         "lib/recfunctions",

@@ -43,6 +43,6 @@ def array_equal(a1, a2, equal_nan=False):
     if a1.shape != a2.shape:
         return False
     same = equal(a1, a2)
-    if equal_nan and a1.dtype.kind in "fcmM" and a2.dtype.kind in "fcmM":
+    if equal_nan and a1.dtype.kind in "fcmMT" and a2.dtype.kind in "fcmMT":
         same = same | (isnan(a1) & isnan(a2))
     return builtins.bool(all(same))

@@ -46,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [transforms, arrays, numeric, scalars, storage]
+        group: [transforms, arrays, numeric, scalars, storage, strings]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,6 +55,8 @@ jobs:
         with:
           python-version: "3.14"
       - name: Run Python tests from NumPy 2.4.4
+        env:
+          NPY_AVAILABLE_MEM: 2GiB
         run: |
           python -m pip install pytest==9.2.0 hypothesis==6.179.0
           python tools/numpy_upstream.py ${{ matrix.group }}

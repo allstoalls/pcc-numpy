@@ -38,6 +38,16 @@ def order_key(dt, order=None):
     if dt.subdtype:
         key = order_key(dt.base)
         return lambda values: tuple(key(x) for x in values)
+    if dt.kind == "T" and hasattr(dt, "na_object"):
+
+        def string_key(x):
+            if dt.matches_na(x) and not isinstance(x, str):
+                if not dt.nan_like():
+                    raise ValueError("Cannot compare null that is not a nan-like value")
+                return (True, "")
+            return (False, x)
+
+        return string_key
     if dt.kind == "c":
         return _complex_key
     if dt.kind == "f":

@@ -32,11 +32,12 @@ GROUPS = {
         ma/arrayobject matrixlib/numeric matrixlib/multiarray linalg/deprecations
     """.split(),
     "numeric": """
-        _core/abc _core/arrayobject _core/finfo _core/function_base _core/getlimits
+        _core/abc _core/arrayobject _core/finfo _core/function_base _core/getlimits _core/half
         _core/scalarinherit _core/unicode lib/arraysetops lib/histograms
         matrixlib/interaction matrixlib/regression ma/deprecations
         package/numpy_version
     """.split(),
+    "strings": "_core/strings _core/defchararray _core/stringdtype".split(),
     "storage": """
         _core/print _core/longdouble _core/memmap _core/scalarprint _core/dlpack
         lib/_datasource matrixlib/defmatrix matrixlib/masked_matrix ma/subclassing

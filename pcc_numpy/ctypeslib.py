@@ -132,7 +132,7 @@ class _ArrayCTypes:
         a = self._array
         if not a.size:
             return 0
-        if a.dtype.hasobject:
+        if isinstance(a._storage.raw, list):
             raise TypeError("object arrays have no C pointer table")
         buf = a._storage.raw
         if memoryview(buf).readonly:

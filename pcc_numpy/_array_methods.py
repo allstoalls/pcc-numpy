@@ -8,6 +8,14 @@ from ._dtype import dtype as descriptor
 from ._storage import Buffer
 
 
+class _ArrayInterface(dict):
+    """Keep local storage alive while the exported dictionary is in use."""
+
+    def __init__(self, owner, **fields):
+        super().__init__(fields)
+        self.owner = owner
+
+
 class ArrayMethods:
     def __dlpack_device__(self):
         return (1, 0)
@@ -74,15 +82,16 @@ class ArrayMethods:
 
     @property
     def __array_interface__(self):
-        if self.dtype.hasobject:
+        if isinstance(self._storage.raw, list):
             raise AttributeError("object references have no packed buffer")
-        return dict(
+        return _ArrayInterface(
+            self,
             version=3,
             shape=self.shape,
             strides=None if self.flags.c_contiguous else self.strides,
             descr=self.dtype.descr,
             typestr=self.dtype.str,
-            data=(self.ctypes.data, not self.flags.writeable),
+            data=(self.ctypes.data, not self.flags.writeable or self.dtype.kind == "T"),
         )
 
     @property

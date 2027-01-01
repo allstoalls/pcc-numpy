@@ -161,6 +161,26 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     def __array__(self, dtype=None, copy=None):
         return asarray(self, dtype, copy=copy)
 
+    def _string_equality(self, other, value):
+        if self.dtype.kind in "SU" and isinstance(other, (ndarray, str, bytes)):
+            b = asarray(other)
+            if {self.dtype.kind, b.dtype.kind} == {"S", "U"}:
+                from ._layout import broadcast_shape
+                from ._ufunc import finish
+
+                return finish(
+                    full(broadcast_shape(self.shape, b.shape), value, dtype=bool)
+                )
+        return NotImplemented
+
+    def __eq__(self, other):
+        answer = self._string_equality(other, False)
+        return super().__eq__(other) if answer is NotImplemented else answer
+
+    def __ne__(self, other):
+        answer = self._string_equality(other, True)
+        return super().__ne__(other) if answer is NotImplemented else answer
+
     def __array_function__(self, func, types, args, kwargs):
         from ._dispatch import ARRAY_FUNCTIONS
 
@@ -286,7 +306,11 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
 
         start = self._offset * self.itemsize + self._storage.offset
         if start % dt.itemsize or any(x % dt.itemsize for x in self.strides[:-1]):
-            raise ValueError("misaligned reinterpretation")
+            return self._byte_view(
+                dt,
+                self.shape[:-1] + (self.shape[-1] * self.itemsize // dt.itemsize,),
+                self.strides[:-1] + (dt.itemsize,),
+            )
         shape = self.shape[:-1] + (self.shape[-1] * self.itemsize // dt.itemsize,)
         steps = tuple(x // dt.itemsize for x in self.strides[:-1]) + (1,)
         result = self._view(shape, steps, start // dt.itemsize)
@@ -355,7 +379,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         return self._storage[start]
 
     def astype(self, /, dtype, order="K", casting="unsafe", subok=True, copy=True):
-        target = _dtype(dtype)
+        target = dtype if isinstance(dtype, _dtype) else _dtype(dtype)
         if target.kind in "SU" and not target.itemsize:
             from ._dtype import _chars
 
@@ -374,6 +398,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         if (
             not copy
             and target == self.dtype
+            and (target.kind != "T" or target is self.dtype)
             and (order in ("A", "K") or order in ("C", "F") and self.flags[order])
         ):
             return self if subok else asarray(self)
@@ -537,7 +562,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
                 key is Ellipsis
                 and self.size > 1
                 and self._storage.pitch == self.itemsize
-                and not isinstance(self._storage.raw, list)
+                and not self.dtype.hasobject
                 and (self.flags.c_contiguous or self.flags.f_contiguous)
             ):
                 self._storage[self._offset] = number
@@ -571,6 +596,49 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         flags = set()
         for dest, src in zip(targets, reads, strict=True):
             value = source._storage[src]
+            if source.dtype.kind == "T":
+                missing = source.dtype.matches_na(value)
+                if self.dtype.kind in "mM" and (
+                    missing or isinstance(value, str) and value.lower() in ("nat", "")
+                ):
+                    from ._time import NAT
+
+                    value = NAT
+                elif self.dtype.kind == "T" and missing:
+                    value = getattr(self.dtype, "na_object", str(value))
+                elif self.dtype.kind == "b" and missing:
+                    value = source.dtype.nan_like()
+                elif self.dtype.kind == "V" and self.dtype.fields is None:
+                    value = str(value).encode("utf-8")
+                elif self.dtype.kind in "iu":
+                    value = self.dtype.convert(value)
+            elif self.dtype.kind == "T" and source.dtype.kind not in "OU":
+                if source.dtype.kind in "SV":
+                    value = bytes(value).rstrip(b"\0").decode("utf8")
+                elif source.dtype.kind in "mM":
+                    from ._time import NAT
+
+                    if value == NAT:
+                        value = getattr(self.dtype, "na_object", "NaT")
+                    elif source.dtype.kind == "M":
+                        value = str(source.dtype.scalar(value))
+                    else:
+                        value = str(value)
+                elif source.dtype.kind in "fc":
+                    from ._printing import scalar_string
+
+                    if value != value and self.dtype.nan_like():
+                        value = self.dtype.na_object
+                    else:
+                        value = scalar_string(value, source.dtype)
+                else:
+                    value = str(value)
+            elif source.dtype.kind == "M" and self.dtype.kind in "SU":
+                value = str(source.dtype.scalar(value))
+            elif source.dtype.kind in "fc" and self.dtype.kind in "SU":
+                from ._printing import scalar_string
+
+                value = scalar_string(value, source.dtype)
             if source.dtype.kind in "mM" and self.dtype.kind in "mM":
                 value = rescale(
                     value, source.dtype.unit, self.dtype.unit, source.dtype.kind == "M"
@@ -677,6 +745,24 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         if self.ndim == 0:
             return self._storage[self._offset]
         if self.ndim == 1:
+            if (
+                self.dtype.kind in "SU"
+                and self.strides == (self.itemsize,)
+                and self.itemsize
+                and not isinstance(self._storage.raw, list)
+            ):
+                raw = self.tobytes()
+                width = self.itemsize
+                zero = b"\0"
+                if self.dtype.kind == "U":
+                    raw = raw.decode(
+                        "utf-32-le" if self.dtype.order == "little" else "utf-32-be"
+                    )
+                    width //= 4
+                    zero = "\0"
+                return [
+                    raw[i : i + width].rstrip(zero) for i in range(0, len(raw), width)
+                ]
             return [
                 self._storage[i]
                 for i in offsets(self.shape, self._strides, self._offset)
@@ -884,16 +970,57 @@ def _inferred(flat):
 
 
 def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
+    if isinstance(dtype, str) and dtype == "c":
+        dtype = "S1"
+        if isinstance(obj, (bytes, str)):
+            obj = [obj[i : i + 1] for i in range(len(obj))]
     if order not in ("K", "C", "A", "F"):
         raise ValueError("invalid order")
-    dt = _dtype(dtype) if dtype is not None else None
+    dt = (
+        (dtype if isinstance(dtype, _dtype) else _dtype(dtype))
+        if dtype is not None
+        else None
+    )
+    if (
+        dt is None
+        and copy is not False
+        and ndmin in (0, 1)
+        and type(obj) in (list, tuple)
+        and obj
+        and type(obj[0]) is bool
+        and all(type(v) is bool for v in obj)
+    ):
+        result = ndarray((len(obj),), bool)
+        result._storage.raw[:] = bytes(obj)
+        return result
     if (
         not isinstance(obj, ndarray)
         and not hasattr(obj, "__array__")
         and hasattr(obj, "__array_interface__")
     ):
         interface = obj.__array_interface__
+        base = getattr(obj, "base", getattr(interface, "owner", None))
         if (
+            isinstance(base, ndarray)
+            and isinstance(interface, dict)
+            and isinstance(interface.get("data"), tuple)
+        ):
+            address, readonly = interface["data"]
+            if address != base.ctypes.data or tuple(interface["shape"]) != base.shape:
+                raise ValueError("array interface does not match the supplied owner")
+            fields = interface.get("descr")
+            if fields == [("", interface["typestr"])]:
+                fields = None
+            view_dt = _dtype(fields or interface["typestr"])
+            if view_dt.hasobject or view_dt.itemsize != base.itemsize:
+                raise TypeError("incompatible record layout")
+            strides = interface.get("strides")
+            if strides is not None and tuple(strides) != base.strides:
+                raise ValueError("array interface strides differ from the owner")
+            obj = base._byte_view(view_dt, base.shape, base.strides)
+            if readonly or base.dtype.kind == "T":
+                obj._storage = obj._storage.toreadonly()
+        elif (
             isinstance(interface, dict)
             and "data" in interface
             and not isinstance(interface["data"], tuple)
@@ -921,6 +1048,7 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
         if (
             copy is not True
             and dt == obj.dtype
+            and (dt.kind != "T" or dt is obj.dtype)
             and (order in ("K", "A") or obj.flags[order])
         ):
             if subok or type(obj) is ndarray:
@@ -932,13 +1060,17 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
                 result._base = obj
         else:
             if copy is False:
-                raise ValueError("a copy is required")
+                raise ValueError(
+                    "Unable to avoid copy while creating an array as requested"
+                )
             from ._construction import arranged
 
             result = arranged(obj, order, dt)
     else:
         if copy is False:
-            raise ValueError("a copy is required")
+            raise ValueError(
+                "Unable to avoid copy while creating an array as requested"
+            )
         flat = []
         if dt is not None and dt.kind == "O":
             shape, flat = _object_shape(obj)
@@ -1036,7 +1168,7 @@ def ones_like(a, dtype=None, order="K", subok=True, shape=None):
 
 
 def zeros_like(a, dtype=None, order="K", subok=True, shape=None):
-    return full_like(a, 0, dtype, order, subok, shape)
+    return empty_like(a, dtype, order, subok, shape)
 
 
 def arange(start, stop=None, step=1, dtype=None):

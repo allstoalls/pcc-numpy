@@ -172,6 +172,19 @@ def _round(x, name):
 
 
 def compute(name, x, y, dt, flags):
+    if dt.kind == "T":
+        missing = dt.matches_na(x) or (name not in PREDICATES and dt.matches_na(y))
+        if name == "isnan":
+            return missing and dt.nan_like()
+        if missing and not isinstance(dt.na_object, str):
+            if name in ("equal", "not_equal"):
+                same = dt.matches_na(x) and dt.matches_na(y) and not dt.nan_like()
+                return same if name == "equal" else not same
+            if dt.nan_like():
+                if name in COMPARISONS:
+                    return False
+                return dt.na_object
+            raise ValueError("Cannot operate on a null that is not a nan-like value")
     if name == "isnat":
         return x == NAT
     if dt.kind in "mM" and (x == NAT or y == NAT):
@@ -198,6 +211,8 @@ def compute(name, x, y, dt, flags):
     if name == "conjugate":
         return x.conjugate()
     if name == "divide":
+        if dt.kind == "f" and abs(x) == abs(y) == el.inf:
+            flags.add("invalid")
         return _divide(x, y, flags)
     if name == "reciprocal":
         if dt.kind in "iu":
@@ -340,12 +355,18 @@ def compute(name, x, y, dt, flags):
         return el.ldexp(x, int(y))
     if name == "copysign":
         return el.copysign(x, y)
-    if name == "nextafter":
-        return el.nextafter(x, y, dt.itemsize)
-    if name == "spacing":
-        if not el.finite(x):
-            return el.nan
-        return el.nextafter(x, -el.inf if x < 0 else el.inf, dt.itemsize) - x
+    if name in ("spacing", "nextafter"):
+        if name == "spacing":
+            if not el.finite(x):
+                if dt.itemsize == 2:
+                    flags.add("invalid")
+                return el.nan
+            # Half spacing always advances toward positive infinity.
+            y = -el.inf if x < 0 and dt.itemsize != 2 else el.inf
+        adjacent = el.nextafter(x, y, dt.itemsize)
+        if el.finite(x) and abs(adjacent) == el.inf:
+            flags.add("over")
+        return adjacent - x if name == "spacing" else adjacent
     if name == "arctan2":
         return el.atan2(x, y)
     if name == "hypot":

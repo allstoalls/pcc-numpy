@@ -321,6 +321,28 @@ class Modules(unittest.TestCase):
         gc.collect()
         self.assertIsNone(ref())
 
+    def test_variable_utf8_storage(self):
+        missing = float("nan")
+        dt = np.dtypes.StringDType(na_object=missing, coerce=False)
+        a = np.array(["a", "猫" * 6, "", "x" * 300, missing], dtype=dt)
+        b = a[::-1]
+        b[1] = "Ω" * 180
+        b[3] = "x\0y"
+        self.assertEqual(a[1], "x\0y")
+        self.assertIs(a[4], missing)
+        self.assertEqual((a * 2)[3], "Ω" * 360)
+        self.assertIs((a + "!")[4], missing)
+        copy = a.copy()
+        a[:] = ""
+        self.assertEqual(copy[3], "Ω" * 180)
+        self.assertTrue(np.isnan(copy)[4])
+        self.assertRaises(TypeError, copy.astype, "T", casting="safe")
+        self.assertRaises(ValueError, np.array, [1], dtype=dt)
+        self.assertEqual(
+            np.strings.slice(["hello", "world"], [1, 2], [4, 5]).tolist(),
+            ["ell", "rld"],
+        )
+
     def test_support_and_strings(self):
         t = np.testing
         self.assertTrue(t.overrides.allows_array_ufunc_override(np.add))

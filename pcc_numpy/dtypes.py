@@ -132,9 +132,49 @@ class StringDType(dtype):
 
     def __init__(self, spec=None, *, na_object=_NO_NA, coerce=True, **kw):
         super().__init__(spec, **kw)
-        if na_object is not _NO_NA:
+        from ._globals import _NoValue
+
+        if na_object is not _NO_NA and na_object is not _NoValue:
             self.na_object = na_object
-        self.coerce = coerce
+        self.coerce = getattr(spec, "coerce", coerce)
+
+    def __repr__(self):
+        args = []
+        if hasattr(self, "na_object"):
+            args.append(f"na_object={self.na_object!r}")
+        if not self.coerce:
+            args.append("coerce=False")
+        return f"StringDType({', '.join(args)})"
+
+    __str__ = __repr__
+
+    def __hash__(self):
+        na = getattr(self, "na_object", _NO_NA)
+        if isinstance(na, float) and na != na:
+            na = float
+        return hash((self.coerce, na))
+
+    def matches_na(self, value):
+        return hasattr(self, "na_object") and value is self.na_object
+
+    def nan_like(self):
+        if not hasattr(self, "na_object") or isinstance(self.na_object, str):
+            return False
+        try:
+            return bool(self.na_object != self.na_object)
+        except TypeError:
+            return True
+
+    def same_na(self, other):
+        x, y = getattr(self, "na_object", _NO_NA), getattr(other, "na_object", _NO_NA)
+        if x is y:
+            return True
+        if isinstance(x, float) and isinstance(y, float) and x != x and y != y:
+            return True
+        try:
+            return bool(x == y)
+        except (TypeError, ValueError):
+            return False
 
     _code = "T"
     type = _TYPES[_code][3]

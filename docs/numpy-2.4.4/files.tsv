@@ -59,7 +59,7 @@ _core/code_generators/ufunc_docstrings.py	tooling	strings	141940
 _core/code_generators/verify_c_api_version.py	tooling	array	2074
 _core/config.h.in	abi-contract	array	3207
 _core/cversions.py	tooling	array	347
-_core/defchararray.py	python-port	strings	37817
+_core/defchararray.py	selected	strings	37817
 _core/defchararray.pyi	type-contract	strings	28644
 _core/einsumfunc.py	selected	products	57928
 _core/einsumfunc.pyi	type-contract	products	4925

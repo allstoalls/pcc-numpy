@@ -4,6 +4,7 @@ SeedSequence and PCG64 implement the algorithms in NumPy 2.4.4
 random/bit_generator.pyx and random/src/pcg64. See licenses/NUMPY-RANDOM.txt.
 """
 
+import builtins
 import operator
 import threading
 from ._distributions import Distributions, _sample as _broadcast_draw, _scale
@@ -338,9 +339,37 @@ class Generator(Distributions):
 
         if isinstance(x, ndarray):
             x = moveaxis(x, axis, 0)
+        vector = isinstance(x, ndarray) and x.ndim == 1 and type(x) is ndarray
+        fixed_strings = (
+            vector and x.dtype.kind in "SU" and not isinstance(x._storage.raw, list)
+        )
+        if vector:
+            storage = x._storage
+            if storage.readonly:
+                raise ValueError("array is read-only")
+            start, step = x._offset, x._strides[0]
+            if fixed_strings:
+                start = storage.offset + start * storage.pitch
+                step *= storage.pitch
+                raw_strings, width = storage.raw, x.itemsize
+        # NumPy draws a bounded integer by masking and rejecting high words.
+        # Scalar swaps can work directly on the logical storage positions.
+        raw = self.bit_generator._u32
         for i in range(len(x) - 1, 0, -1):
-            j = int(self.integers(i + 1))
-            if isinstance(x, ndarray):
+            mask = (1 << i.bit_length()) - 1
+            while True:
+                j = (raw() if i <= _MASK32 else (raw() << 32) | raw()) & mask
+                if j <= i:
+                    break
+            if vector:
+                a, b = start + i * step, start + j * step
+                if fixed_strings:
+                    first = builtins.bytes(raw_strings[a : a + width])
+                    raw_strings[a : a + width] = raw_strings[b : b + width]
+                    raw_strings[b : b + width] = first
+                else:
+                    storage[a], storage[b] = storage[b], storage[a]
+            elif isinstance(x, ndarray):
                 x[[i, j]] = x[[j, i]]
             else:
                 x[i], x[j] = x[j], x[i]

@@ -405,6 +405,28 @@ class ModuleComparison(unittest.TestCase):
                 x = m.genfromtxt(text, delimiter=",", usemask=True)
                 self.assertEqual(x.tolist(), [[1.0, 2.0, None], [3.0, None, 4.0]])
 
+    def test_string_conversions_and_shuffle(self):
+        for code in "efFdD":
+            for dest in ["U", "T"]:
+
+                def observe(m):
+                    x = m.array([0.1, m.finfo(code).max, m.nan], dtype=code)
+                    return x.astype(dest).tolist()
+
+                self.assertEqual(observe(np), observe(ref))
+        for kind in ["default_rng", "RandomState"]:
+
+            def permutation(m):
+                rng = getattr(m.random, kind)(317)
+                a = m.array(
+                    ["foo", "hel", "élan", "x" * 25, "β", "🚎", " ", "q" * 30],
+                    dtype="T",
+                )
+                rng.shuffle(a[::-2])
+                return a.tolist(), float(rng.random())
+
+            self.assertEqual(permutation(np), permutation(ref))
+
     def test_strings(self):
         for name in (
             "isalpha",

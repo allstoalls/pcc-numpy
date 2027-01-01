@@ -442,6 +442,15 @@ class _Value:
 
 
 class _IntValue(_Value):
+    def __repr__(self):
+        from ._core.printoptions import format_options
+
+        if type(self).__module__ != __name__:
+            return super().__repr__()
+        if format_options.get()["legacy"] <= 125:
+            return str(self)
+        return f"np.{type(self).__name__}({self._value})"
+
     # Python integers compare exactly even beyond the fixed-width range.
     def _comparison(self, other, method):
         if isinstance(other, _Value):
@@ -487,6 +496,16 @@ class _IntValue(_Value):
 
 
 class bool_(_Value, generic):
+    _instances = {}
+
+    def __new__(cls, value=False):
+        if cls is not bool_ or isinstance(value, (list, tuple)):
+            return super().__new__(cls, value)
+        flag = bool(value)
+        if flag not in cls._instances:
+            cls._instances[flag] = super().__new__(cls, flag)
+        return cls._instances[flag]
+
     def __eq__(self, other):
         if isinstance(other, (list, tuple)):
             from ._ops import equal
@@ -609,6 +628,15 @@ for _scalar, _builtin in ((float64, float), (complex128, complex)):
 
 
 class str_(str, character):
+    def __add__(self, other):
+        from ._array import ndarray
+
+        if isinstance(other, ndarray):
+            from ._ops import add
+
+            return add(self, other)
+        return str.__add__(self, other)
+
     def __new__(cls, value="", /, *args, **kwargs):
         return str.__new__(cls, value, *args, **kwargs)
 

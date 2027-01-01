@@ -11,6 +11,16 @@ np = sys.modules[__package__.rpartition(".")[0]]
 __all__ = ["as_strided", "sliding_window_view"]
 
 
+class DummyArray:
+    """Dummy object that just exists to hang __array_interface__ dictionaries
+    and possibly keep alive a reference to a base array.
+    """
+
+    def __init__(self, interface, base=None):
+        self.__array_interface__ = interface
+        self.base = base
+
+
 def as_strided(x, shape=None, strides=None, subok=False, writeable=True):
     """Make a checked strided view. The address range must stay within storage."""
     a = np.array(x, copy=None, subok=subok)
@@ -25,7 +35,7 @@ def as_strided(x, shape=None, strides=None, subok=False, writeable=True):
         raise ValueError("strides must align to the element grid")
     view = a._view(shape, tuple(s // pitch for s in strides), a._offset)
     lo, hi = _bounds(view)
-    limit = len(a._storage.raw) * (pitch if a.dtype.hasobject else 1)
+    limit = len(a._storage.raw) * (pitch if isinstance(a._storage.raw, list) else 1)
     if view.size and (lo < 0 or hi > limit):
         raise ValueError("view would exceed the array buffer")
     if not writeable:

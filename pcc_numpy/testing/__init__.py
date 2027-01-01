@@ -50,7 +50,24 @@ def _check(actual, desired, predicate, err_msg, strict=False):
 
 
 def assert_array_equal(actual, desired, err_msg="", verbose=True, *, strict=False):
-    _check(actual, desired, lambda x, y: x == y or (x != x and y != y), err_msg, strict)
+    from ..char import chararray
+
+    if isinstance(actual, chararray) or isinstance(desired, chararray):
+        a, b = np.asanyarray(actual), np.asanyarray(desired)
+        if (
+            (strict and a.dtype != b.dtype)
+            or (a.shape != b.shape and (strict or a.ndim and b.ndim))
+            or not (a == b).all()
+        ):
+            raise AssertionError("Arrays are not equal " + err_msg)
+        return
+    _check(
+        actual,
+        desired,
+        lambda x, y: x is y or x == y or (x != x and y != y),
+        err_msg,
+        strict,
+    )
 
 
 def assert_equal(actual, desired, err_msg="", verbose=True, *, strict=False):

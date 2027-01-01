@@ -250,3 +250,98 @@ class Buffer:
         view.path = self.path
         view.columns = self.columns
         return view
+
+
+class StringBuffer(Buffer):
+    """Fixed-size headers with inline UTF-8 and an array-owned byte arena.
+
+    The long form holds an offset and byte count. When a value outgrows its
+    reservation, a Python bytes object owns it and the offset field becomes a
+    slot number. No Python object addresses are written to the headers.
+    """
+
+    MISSING = 0x80
+    INITIALIZED = 0x40
+    EXTERNAL = 0x20
+    LONG = 0x10
+
+    def __init__(self, dt, count):
+        super().__init__(dt, count, bytearray(dt.itemsize * count))
+        self.arena = bytearray()
+        self.overflow = {}
+        self.capacity = {}
+
+    def toreadonly(self):
+        from copy import copy
+
+        result = copy(self)
+        result.readonly = True
+        return result
+
+    def _header(self, i):
+        pos = i * self.pitch
+        data = self.raw[pos : pos + self.pitch]
+        if sys.byteorder == "big":
+            data.reverse()
+        return data
+
+    def __getitem__(self, i):
+        data = self._header(i)
+        flags = data[-1]
+        if flags & self.MISSING:
+            return self.dtype.na_object
+        if flags & self.EXTERNAL:
+            if flags & self.LONG:
+                return self.overflow[i].decode("utf8")
+            return data[: flags & 15].decode("utf8")
+        n = self.pitch // 2
+        size = int.from_bytes(data[n:-1], "little")
+        start = int.from_bytes(data[:n], "little")
+        return self.arena[start : start + size].decode("utf8")
+
+    def __setitem__(self, i, value):
+        if self.readonly:
+            raise ValueError("assignment destination is read-only")
+        old = self._header(i)
+        n = self.pitch // 2
+        start = int.from_bytes(old[:n], "little")
+        data = bytearray(self.pitch)
+        self.overflow.pop(i, None)
+        if self.dtype.matches_na(value) or not value:
+            # An empty value keeps any existing reservation. It cannot be
+            # read as a string again until a subsequent nonempty write.
+            if old[-1] & self.INITIALIZED:
+                data[-1] = old[-1] & (self.INITIALIZED | self.EXTERNAL)
+                if not data[-1] & self.EXTERNAL:
+                    data[:n] = old[:n]
+            if self.dtype.matches_na(value):
+                data[-1] |= self.MISSING
+        else:
+            encoded = value.encode("utf8")
+            size = len(encoded)
+            flags = self.INITIALIZED
+            if size < self.pitch:
+                data[:size] = encoded
+                flags |= self.EXTERNAL | size
+            else:
+                if not old[-1] & self.INITIALIZED:
+                    prefix = 1 if size < 256 else n
+                    start = len(self.arena) + prefix
+                    self.capacity[start] = size
+                    self.arena.extend(size.to_bytes(prefix, "little"))
+                    self.arena.extend(encoded)
+                elif (
+                    not old[-1] & self.EXTERNAL and self.capacity.get(start, 0) >= size
+                ):
+                    self.arena[start : start + size] = encoded
+                else:
+                    flags |= self.EXTERNAL | self.LONG
+                    start = i
+                    self.overflow[i] = encoded
+                data[:n] = start.to_bytes(n, "little")
+                data[n:-1] = size.to_bytes(n - 1, "little")
+            data[-1] = flags
+        if sys.byteorder == "big":
+            data.reverse()
+        pos = i * self.pitch
+        self.raw[pos : pos + self.pitch] = data

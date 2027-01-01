@@ -211,6 +211,9 @@ def offsets(shape, strides, offset):
     """Walk a possibly strided view in logical C order, including rank zero."""
     if 0 in shape:
         return
+    if len(shape) == 1 and strides[0]:
+        yield from range(offset, offset + strides[0] * shape[0], strides[0])
+        return
     position = [0] * len(shape)
     while True:
         yield offset

@@ -169,7 +169,11 @@ def _store(value, dt, flags):
     if dt.kind == "f" and value != 0:
         if abs(v) == float("inf") and abs(value) != float("inf"):
             flags.add("over")
-        elif not v:
+        elif not v or (
+            dt.itemsize in (2, 4)
+            and v != value
+            and abs(v) < (2**-14 if dt.itemsize == 2 else 2**-126)
+        ):
             flags.add("under")
     return v
 
@@ -345,6 +349,69 @@ class ufunc:
                 raise TypeError("cannot specify dtype and signature together")
             dtype = signature[-1]
         if (
+            self.nin == 2
+            and name in ("multiply", "add", *COMPARISONS)
+            and any(
+                isinstance(v, (str, bytes))
+                or getattr(getattr(v, "dtype", None), "kind", None) in ("S", "T", "U")
+                for v in args
+            )
+        ):
+            arrays = tuple(asarray(v) for v in args)
+            kinds = {a.dtype.kind for a in arrays}
+            if (
+                name in COMPARISONS
+                and kinds in ({"U"}, {"S"})
+                and dtype is None
+                and where is True
+                and outputs[0] is None
+                and all(type(a) is ndarray and a.ndim == 1 for a in arrays)
+                and arrays[0].shape == arrays[1].shape
+                and casting == "same_kind"
+            ):
+                import operator
+
+                operation = {
+                    "equal": operator.eq,
+                    "not_equal": operator.ne,
+                    "greater": operator.gt,
+                    "greater_equal": operator.ge,
+                    "less": operator.lt,
+                    "less_equal": operator.le,
+                }[name]
+                result = ndarray(arrays[0].shape, bool)
+                result._storage.raw[:] = bytes(
+                    map(operation, arrays[0].tolist(), arrays[1].tolist())
+                )
+                return result
+            if name == "multiply" and "O" not in kinds:
+                from .strings import _repeat
+
+                if not kinds.intersection("iu"):
+                    raise _UFuncNoLoopError(self, [a.dtype for a in arrays] + [None])
+                a, b = arrays
+                if a.dtype.kind in "iu":
+                    a, b = b, a
+                return _repeat(a, b, outputs[0], where, casting)
+            if name in COMPARISONS and kinds == {"S", "U"}:
+                if not signature:
+                    raise _UFuncNoLoopError(self, [a.dtype for a in arrays] + [None])
+                arrays = tuple(a.astype(signature[i]) for i, a in enumerate(arrays))
+            if name == "add" and signature and "T" in kinds and "U" in signature[:2]:
+                if signature[:2] == ("U", "U"):
+                    raise TypeError(
+                        "cannot cast dtype to a string of unspecified length"
+                    )
+                raise _UFuncNoLoopError(self, [a.dtype for a in arrays] + [None])
+            if name == "add" and (
+                not kinds <= {"S", "U", "T", "O"}
+                or signature
+                and descriptor(signature[-1]).kind == "T"
+                and "T" not in kinds
+            ):
+                raise _UFuncNoLoopError(self, [a.dtype for a in arrays] + [None])
+            common = result_type(*arrays)
+        elif (
             name in ("add", "subtract")
             and any(isinstance(v, (ndarray,)) or hasattr(v, "dtype") for v in args)
             and any(

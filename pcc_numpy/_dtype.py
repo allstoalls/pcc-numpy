@@ -145,6 +145,8 @@ def _metadata_field(name):
 
 
 def _scalar_code(cls):
+    if issubclass(cls, dtype) and getattr(cls, "_code", None) == "T":
+        return "T"
     for parent in cls.__mro__:
         if parent in _BUILTINS:
             return _BUILTINS[parent]
@@ -268,6 +270,8 @@ class dtype:
                     self.names = union.names
                     return
             if isinstance(shape, int) and base.kind in "SUV" and not base.itemsize:
+                if shape < 0 or shape * (4 if base.kind == "U" else 1) > 2147483647:
+                    raise ValueError("invalid itemsize in generic type tuple")
                 self.__init__(base.kind + str(shape))
                 return
             shape = (shape,) if isinstance(shape, int) else tuple(shape)
@@ -307,6 +311,8 @@ class dtype:
             raise TypeError("only time dtypes have units")
         if length is not None:
             self.itemsize = length * (4 if kind == "U" else 1)
+            if self.itemsize > 2147483647:
+                raise TypeError("data type size is too large")
         self.byteorder = (
             "|"
             if self.itemsize == 1 or kind in "SVOT"
@@ -478,6 +484,8 @@ class dtype:
                 other = dtype(other)
             except (TypeError, ValueError):
                 return False
+        if self.kind == other.kind == "T":
+            return self.coerce == other.coerce and self.same_na(other)
         return (
             self.str == other.str
             and self.fields == other.fields
@@ -514,6 +522,10 @@ class dtype:
         return dtype(code + (self.char if self.kind in "iufc" else self.str[1:]))
 
     def allocate(self, size):
+        if self.kind == "T":
+            from ._storage import StringBuffer
+
+            return StringBuffer(self, size)
         return Buffer(self, size)
 
     def convert(self, value, casting=False):
@@ -559,7 +571,9 @@ class dtype:
             if hasattr(self, "na_object") and value is self.na_object:
                 return value
             if not getattr(self, "coerce", True) and not isinstance(value, str):
-                raise ValueError("StringDType requires a string when coerce=False")
+                raise ValueError("StringDType string coercion is disabled")
+            if isinstance(value, bytes):
+                return value.decode("utf8")
             return str(value)
         if k == "b":
             return bool(value)
@@ -697,7 +711,15 @@ def promote_types(left, right):
         return dtype(object)
     if "T" in (a.kind, b.kind):
         if a.kind in "TU" and b.kind in "TU":
-            return dtype("T")
+            if a.kind != "T":
+                return b
+            if b.kind != "T":
+                return a
+            if hasattr(a, "na_object") and hasattr(b, "na_object") and not a.same_na(b):
+                raise TypeError(
+                    "Cannot combine incompatible StringDType missing values"
+                )
+            return b if hasattr(b, "na_object") else a
         raise TypeError("cannot promote a variable string with this dtype")
     if "V" in (a.kind, b.kind):
         raise TypeError("incompatible structured dtypes")
@@ -770,6 +792,16 @@ def can_cast(source, target, casting="safe"):
     if casting == "unsafe" or a == b:
         return True
     if casting == "no":
+        return False
+    if b.kind == "T" and casting in ("same_kind", "safe"):
+        if a.kind == "T":
+            return (
+                not hasattr(a, "na_object")
+                or hasattr(b, "na_object")
+                or casting == "same_kind"
+            )
+        return a.kind in "biuUT"
+    if a.kind == "T" and b.kind != "O":
         return False
     if a.newbyteorder("=") == b.newbyteorder("="):
         return True
@@ -902,7 +934,8 @@ class finfo(_Limits):
             self.max = (2.0 - self.eps) * 2.0 ** (self.maxexp - 1)
         self.smallest_normal = self.tiny
         self.smallest_subnormal = self.tiny * self.eps
-        self.min = -self.max
+        self.min = self.dtype.scalar(-self.max)
+        self.max = self.dtype.scalar(self.max)
         self.resolution = self.dtype.scalar(10.0**-self.precision)
 
 

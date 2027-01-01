@@ -1,6 +1,7 @@
 """Pure Python arrays for PCC."""
 
 from . import dtypes, exceptions
+from ._globals import _NoValue as _NoValue
 from ._array import (
     arange,
     array,

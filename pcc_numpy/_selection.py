@@ -80,7 +80,7 @@ def nonzero(a):
     a = asarray(a)
     if not a.ndim:
         raise ValueError("nonzero requires an array of at least one dimension")
-    return coordinates(a)
+    return coordinates(a.astype(bool) if a.dtype.kind == "T" else a)
 
 
 # numpy/_core/numeric.py

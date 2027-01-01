@@ -149,7 +149,11 @@ def _pairwise(values, n, dt):
 def _fold(f, values, dt, start, flags):
     acc = start
     for value in values:
-        x = dt.convert(value, casting=True)
+        x = (
+            value
+            if dt.kind == "T" and f is ops.multiply
+            else dt.convert(value, casting=True)
+        )
         if acc is _MISSING:
             acc = x
         else:
@@ -183,7 +187,14 @@ def reduce(f, array, axis, dtype, out, keepdims, initial, where):
     if len(axes) > 1 and not f._reorderable:
         raise ValueError(f"{f.__name__} is not reorderable")
     dest = output_tuple(out, 1)[0]
-    dt = accumulator_dtype(f, a.dtype, dtype)
+    if f is ops.add and a.dtype.kind in "SU" and dtype is None:
+        raise TypeError("the resolved dtypes are not compatible for add.reduce")
+    string_product = (
+        f is ops.multiply and dtype is not None and descriptor(dtype).kind == "T"
+    )
+    dt = descriptor(dtype) if string_product else accumulator_dtype(f, a.dtype, dtype)
+    if initial is _MISSING and dt.kind == "T" and f is ops.add:
+        initial = ""
     if initial is _MISSING:
         initial = f.identity
     if initial is None and where is not True:

@@ -103,6 +103,16 @@ class ArrayRegressions(unittest.TestCase):
         ragged = [1, [2, 3]]
         self.assertIs(np.array(ragged, dtype=object)[1], ragged[1])
 
+    def test_half_spacing_and_subnormal_rounding(self):
+        # Binary16 spacing uses the next value toward positive infinity.
+        self.assertEqual(float(np.spacing(np.float16(-1))), 2.0**-11)
+        with np.errstate(all="raise"):
+            f = np.float16
+            self.assertEqual(float(f(2**-14) / f(1024)), 2**-24)
+            self.assertRaises(FloatingPointError, np.divide, f(2**-14 + 2**-24), f(2))
+            self.assertRaises(FloatingPointError, np.spacing, f(65504))
+            self.assertRaises(FloatingPointError, np.divide, f(np.inf), f(np.inf))
+
     def test_mask_bytes_and_strides(self):
         raw = np.array([0, 2, 128, 255, 0, 0, 1, 0, 33, 0], dtype="u1")
         mask = raw.view(bool)
