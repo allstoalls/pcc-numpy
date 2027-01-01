@@ -77,6 +77,10 @@ def assert_array_equal(actual, desired, err_msg="", verbose=True, *, strict=Fals
 
 
 def assert_equal(actual, desired, err_msg="", verbose=True, *, strict=False):
+    if type(actual) is int and type(desired) is int:
+        if actual != desired:
+            raise AssertionError(f"{err_msg} {actual} != {desired}")
+        return
     if isinstance(actual, dict) and isinstance(desired, dict):
         if actual.keys() != desired.keys():
             raise AssertionError("dictionary keys differ")

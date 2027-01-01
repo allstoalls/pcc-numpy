@@ -6,6 +6,54 @@ import pcc_numpy as np
 
 
 class DTypes(unittest.TestCase):
+    def test_exact_casts(self):
+        a = np.array([1.0, 2.0, 3.0], dtype=">d")
+        self.assertEqual(a[::-1].astype("i2", casting="same_value").tolist(), [3, 2, 1])
+        for values, kind in [
+            ([1.5], "i4"),
+            ([1 + 2j], "f4"),
+            ([257], "B"),
+            ([2**53 + 1], "d"),
+            ([np.inf], "i8"),
+        ]:
+            with self.assertRaises(ValueError):
+                np.array(values).astype(kind, casting="same_value")
+        self.assertTrue(np.isnan(np.array([None], dtype="f8")[0]))
+
+    def test_object_buffer_lifetime(self):
+        import ctypes, weakref
+
+        class Item:
+            pass
+
+        item = Item()
+        other = object()
+        ref = weakref.ref(item)
+        a = np.array([other, item], dtype=object)
+        view = a[::-1]
+        self.assertEqual(view.ctypes.data, a.ctypes.data + a.itemsize)
+        del item
+        self.assertIsNotNone(ref())
+        ctypes.memset(view.ctypes.data, 0, a.itemsize)
+        self.assertIsNone(a[1])
+        self.assertIsNone(ref())
+        self.assertIs(view[1], other)
+        self.assertEqual(view.tobytes()[: a.itemsize], bytes(a.itemsize))
+        a[1] = other
+        self.assertIs(view[0], other)
+
+    def test_block_concatenation_order(self):
+        a = np.array([[1, 2], [3, 4]], order="F")
+        rows = [[a, a], [a, a]]
+        expected = [[1, 2, 1, 2], [3, 4, 3, 4]] * 2
+        for method in (np._block_slicing, np._block_concatenate):
+            out = method(rows, 2, 2)
+            self.assertEqual(out.tolist(), expected)
+            self.assertTrue(out.flags.f_contiguous)
+        self.assertRaises(TypeError, np.stack, (x for x in rows))
+        self.assertRaises(ValueError, np.block, [[a], a])
+        self.assertEqual(np.concatenate(([0.0], [1]), dtype="U").tolist(), ["0.0", "1"])
+
     def test_concrete_descriptors(self):
         self.assertIs(type(np.dtype(">i4")), np.dtypes.Int32DType)
         self.assertEqual(np.dtypes.Float32DType(), np.dtype("f4"))

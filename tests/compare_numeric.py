@@ -95,6 +95,35 @@ class NumericComparison(unittest.TestCase):
                     type(np.dtype(code)).__name__, type(ref.dtype(code)).__name__
                 )
 
+    def test_array_struct_and_exact_casts(self):
+        class Export:
+            def __init__(self, a):
+                self.__array_struct__ = a.__array_struct__
+
+        a = np.arange(12, dtype="i4").reshape(3, 4)
+        interface = Export(a[::-1, ::2])
+        external = ref.asarray(interface)
+        self.assertEqual(external.strides, (-16, 8))
+        self.assertEqual(external.tolist(), [[8, 10], [4, 6], [0, 2]])
+        external[1, 1] = 77
+        self.assertEqual(int(a[1, 2]), 77)
+        self.assertEqual(np.asarray(interface).tolist(), external.tolist())
+        for kind in ("M", "m"):
+
+            def convert(lib):
+                values = [2**63 - 1, 2**62 + 1, -(2**62) - 1, 2**62, -(2**62)]
+                return (
+                    lib.array(values, dtype=kind + "8[4D]")
+                    .astype(kind + "8[M]")
+                    .view("i8")
+                    .tolist()
+                )
+
+            self.assertEqual(convert(np), convert(ref))
+        for lib in (np, ref):
+            with self.assertRaises(ValueError):
+                lib.array([3.25]).astype("i2", casting="same_value")
+
     def test_layout_and_bytes(self):
         for code in CODES + "qQ":
             for prefix in ("<", ">"):

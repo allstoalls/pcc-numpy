@@ -8,7 +8,7 @@ files. Parametrization changes the number of cases that pytest runs.
 ## What runs
 
 Each group runs whole files. The [group list](../tools/numpy_upstream.py)
-and the `group` column in the inventory identify the 96 files enabled in CI.
+and the `group` column in the inventory identify the 102 files enabled in CI.
 Run one group at a time in a fresh interpreter. The runner requires an
 environment without NumPy and disables automatic pytest plugin loading.
 Python 3.14 provides the Python-level buffer protocol used by the Unicode tests.
@@ -18,7 +18,7 @@ tests read historical NumPy object arrays from the verified archive. Object
 loading requires explicit pickle permission. Only enable it for trusted data.
 
 ```sh
-for group in transforms arrays numeric scalars storage strings precision sampling
+for group in transforms arrays numeric scalars storage strings precision sampling casting
 do
     uv run --no-project --isolated --python 3.14 --with pytest==9.2.0 --with hypothesis==6.179.0 python tools/numpy_upstream.py "$group" || exit 1
 done
@@ -35,6 +35,7 @@ python -S -m unittest tests.test_reference_vectors tests.test_inventory
 | scalars | 15 | NEP 50 promotions, constructors, array protocols, typing, records, masks, shared memory and einsum |
 | precision | 7 | Unary half-precision loops, complex special values, indexing, identity tables, numeric types, strides and warnings |
 | sampling | 5 | Seeded distributions, output buffers, broadcast bounds, state restoration and legacy random streams |
+| casting | 6 | Array construction, casting methods, exact-value checks, extended integers and argument conversion |
 
 Each test retains its assertions, tolerance, parameters and pytest marks.
 The generator redirects imports and qualified package names in checks of
@@ -56,24 +57,33 @@ the implementation has no SIMD dispatch. The upstream AVX and SVML cases
 retain their platform skips. The independent vector checks above run on
 all platforms.
 
-Six enabled files originally import native modules. Their Python equivalents
-exercise indexing, object identity, rational scalars backed by Python objects
-and complex arithmetic. These checks do not exercise the NumPy C ABI.
+Twelve enabled files originally import native modules. The replacements
+exercise Python arithmetic, descriptor resolution, sequence indexing, argument
+conversion, object identity and rational scalars. Passing these helpers does
+not establish NumPy C ABI compatibility. Python's ctypes supplies pointer
+and capsule interfaces to Python-owned memory. For plain object arrays the
+owner keeps strong references and recognizes cleared slots. Writing arbitrary
+external addresses into these slots is unsupported.
 A zero-stride broadcast exports a read-only snapshot via Python’s buffer
 protocol. Later writes to the source are visible through the array view,
 but the exported snapshot cannot reflect those updates.
 
 ## Scope of the mirror
 
-- `pending` marks the other 48 mirrored test modules. Their behavior remains
-  unverified. The `native_imports` column flags 25 of these files with
+- `pending` marks the other 42 mirrored test modules. These files have not
+  passed as a group. The `native_imports` column flags 19 of these files with
   explicit imports of native NumPy modules such as `_multiarray_tests`.
   This includes function-local imports. Dynamic imports and indirect
   dependencies can impose additional requirements.
   Others include large allocations or numerical paths still to be qualified,
   such as linear algebra, random distributions and file I/O.
-  For example, the shape tests build a tuple of over two billion references.
-  Check a file's prerequisites and memory use before running it.
+  One known failure in `_core/case_shape_base.py` is
+  `TestConcatenate.test_operator_concat`. CPython falls back to arithmetic
+  addition for these Python sequence objects. NumPy can reject sequence
+  concatenation separately. The test still expects a TypeError. Its file is
+  pending even though the block, stack and array concatenation cases pass.
+  Run with `NPY_AVAILABLE_MEM=2GiB` to use the upstream guard for the
+  separate test that builds a tuple of over two billion references.
 - `fixture` covers helpers and data. The archive's non-Python fixtures are
   copied byte for byte. Binary pickle fixtures are data for the upstream
   tests and are never executed by the inventory tool.

@@ -1,4 +1,4 @@
-"""CPU DLPack exchange. ctypes describes the two capsule layouts only.
+"""CPU DLPack and array structure exchange using ctypes capsule layouts.
 
 The protocol definitions are in NumPy 2.4.4, _core/src/common/dlpack/dlpack.h.
 An unused capsule releases its owner on destruction. A consumer that renames
@@ -203,3 +203,76 @@ def from_dlpack(x, /, *, device=None, copy=None):
     if readonly:
         view._storage = base._storage.toreadonly()
     return view
+
+
+class _ArrayStruct(c.Structure):
+    """NumPy 2.4.4 PyArrayInterface v2 from _core/include/numpy/ndarraytypes.h."""
+
+    _fields_ = [
+        ("two", c.c_int),
+        ("nd", c.c_int),
+        ("typekind", c.c_char),
+        ("itemsize", c.c_int),
+        ("flags", c.c_int),
+        ("shape", c.POINTER(c.c_ssize_t)),
+        ("strides", c.POINTER(c.c_ssize_t)),
+        ("data", c.c_void_p),
+        ("descr", c.py_object),
+    ]
+
+
+_struct_owners = {}
+
+
+@c.PYFUNCTYPE(None, c.c_void_p)
+def _release_struct(capsule, valid=_valid, pointer=_pointer, owners=_struct_owners):
+    if valid(capsule, None):
+        owners.pop(pointer(capsule, None), None)
+
+
+def array_struct(a):
+    """Pin a byte buffer and its dimensions for the lifetime of the capsule."""
+    if a.dtype.hasobject or a.dtype.kind == "T":
+        raise AttributeError("array has no exportable fixed-width buffer")
+    vector = c.c_ssize_t * a.ndim
+    flags = (
+        int(a.flags.c_contiguous)
+        | (int(a.flags.f_contiguous) << 1)
+        | (int(a.flags.aligned) << 8)
+        | (int(a.dtype.isnative) << 9)
+        | (int(not a._storage.readonly) << 10)
+    )
+    fields = a.dtype.descr if a.dtype.fields is not None else None
+    if fields is not None:
+        flags |= 0x800
+    info = _ArrayStruct(
+        2,
+        a.ndim,
+        a.dtype.kind.encode("ascii"),
+        a.itemsize,
+        flags,
+        vector(*a.shape),
+        vector(*a.strides),
+        a.ctypes.data,
+        fields,
+    )
+    address = c.addressof(info)
+    from ._array import ndarray
+
+    owner = ndarray._view(a, a.shape, a._strides, a._offset, subok=False)
+    _struct_owners[address] = (info, owner, memoryview(a._storage.raw))
+    try:
+        return _new(address, None, _release_struct)
+    except BaseException:
+        _struct_owners.pop(address, None)
+        raise
+
+
+def from_array_struct(capsule):
+    """Only dereference owned buffers, never arbitrary foreign addresses."""
+    if not _valid(id(capsule), None):
+        raise ValueError("invalid __array_struct__ capsule")
+    entry = _struct_owners.get(_pointer(id(capsule), None))
+    if entry is None:
+        raise ValueError("unowned array interface")
+    return entry[1]

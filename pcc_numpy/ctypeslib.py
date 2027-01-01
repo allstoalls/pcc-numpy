@@ -132,9 +132,11 @@ class _ArrayCTypes:
         a = self._array
         if not a.size:
             return 0
-        if isinstance(a._storage.raw, list):
-            raise TypeError("object arrays have no C pointer table")
         buf = a._storage.raw
+        if isinstance(buf, list):
+            if a.dtype.kind != "O" or not hasattr(buf, "pointers"):
+                raise TypeError("structured object arrays have no packed pointer table")
+            buf = buf.pointers()
         if memoryview(buf).readonly:
 
             class PyBuffer(ctypes.Structure):

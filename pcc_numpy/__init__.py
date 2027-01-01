@@ -1,7 +1,7 @@
 """Pure Python arrays for PCC."""
 
 from . import dtypes, exceptions
-from ._globals import _NoValue as _NoValue
+from ._globals import _NoValue as _NoValue, _CopyMode as _CopyMode
 from ._array import (
     arange,
     array,
@@ -23,6 +23,7 @@ from ._array import (
 )
 from ._comparison import allclose, array_equal, isclose
 from ._core.einsumfunc import einsum_path
+from ._core.multiarray import CLIP as CLIP, WRAP as WRAP, RAISE as RAISE
 from ._dtype import (
     can_cast,
     dtype,
@@ -354,6 +355,10 @@ from ._construction import (
     tile,
     resize,
     block,
+    _block_dispatcher as _block_dispatcher,
+    _block_concatenate as _block_concatenate,
+    _block_setup as _block_setup,
+    _block_slicing as _block_slicing,
     delete,
     insert,
     fromiter,

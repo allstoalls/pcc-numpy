@@ -159,15 +159,25 @@ class _DTypeMeta(type):
     _native = {}
 
     def __call__(cls, *args, **kwargs):
+        if (
+            cls is not dtype
+            and not args
+            and not kwargs
+            and getattr(cls, "_code", None) in _TYPES
+            and _TYPES[cls._code][0] in "biufcO"
+        ):
+            return dtype(cls._code)
         if cls is dtype and len(args) == 1 and not kwargs:
             value = args[0]
+            if isinstance(value, dtype):
+                return value
             if type(value) is str:
                 code = _NAMES.get(value, value)
             elif isinstance(value, type):
                 code = _BUILTINS.get(value)
             else:
                 code = None
-            if code in _TYPES and _TYPES[code][0] in "biufc":
+            if code in _TYPES and _TYPES[code][0] in "biufcO":
                 if code not in cls._native:
                     cls._native[code] = super().__call__(code)
                 return cls._native[code]
@@ -688,7 +698,11 @@ class dtype(metaclass=_DTypeMeta):
                 if isinstance(value, (bytes, bytearray))
                 else str(value).encode("ascii")
             )[: self.itemsize]
+        if value is None and k in "fc":
+            value = complex(float("nan"), float("nan")) if k == "c" else float("nan")
         if k == "c":
+            if isinstance(value, bytes):
+                value = value.decode("ascii")
             if self.itemsize == 32:
                 z = (
                     value
@@ -728,10 +742,27 @@ class dtype(metaclass=_DTypeMeta):
         return self.type(value)
 
 
+def check_same_value(value, target):
+    """Check an exact conversion, including each complex component."""
+
+    def same(a, b):
+        return a == b or (a != a and b != b)
+
+    try:
+        converted = target.convert(value, casting=True)
+        if same(value.real, converted.real) and same(value.imag, converted.imag):
+            return
+    except (OverflowError, ValueError):
+        pass
+    raise ValueError(f"value {value!r} cannot be represented exactly as {target}")
+
+
 def cast_for_write(dt, value, flags, *, casting=False):
     """Cast one assigned element and accumulate IEEE exceptions for the write."""
     if dt.kind not in "iufc":
         return dt.convert(value, casting)
+    if dt.kind == "c" and isinstance(value, bytes):
+        value = value.decode("ascii")
     scalar = isinstance(value, s.generic)
     if scalar:
         value = value.item()
@@ -794,7 +825,11 @@ def _chars(dt):
         return dt.itemsize // (4 if dt.kind == "U" else 1)
     if dt.kind in "iu":
         bits = 8 * dt.itemsize
-        return len(str(-(1 << (bits - 1)) if dt.kind == "i" else (1 << bits) - 1))
+        return len(str((1 << bits) - 1)) + (dt.kind == "i")
+    if dt.char in ("g", "G"):
+        return 48 if dt.char == "g" else 96
+    if dt.kind == "V" and not dt.fields:
+        return dt.itemsize
     return {"b": 5, "f": 32, "c": 64}.get(dt.kind, 0)
 
 
@@ -872,7 +907,9 @@ def result_type(*args):
             strong = dtype("F" if strong.kind == "f" and strong.itemsize <= 4 else "D")
         elif t.kind == "f" and strong.kind in "iu":
             strong = t
-    return strong.newbyteorder("=")
+    if strong.kind in "biufc" and strong.metadata is None:
+        return dtype(strong.char)
+    return strong if strong.isnative else strong.newbyteorder("=")
 
 
 def can_cast(source, target, casting="safe"):
@@ -883,6 +920,16 @@ def can_cast(source, target, casting="safe"):
         raise ValueError("invalid casting mode")
     if casting == "unsafe" or a == b:
         return True
+    if b.kind == "V" and not b.subdtype and b.fields is None:
+        if a.kind == "V" and not b.itemsize and not a.fields and not a.subdtype:
+            return True
+        return (
+            casting in ("safe", "same_kind")
+            and (not b.itemsize or a.itemsize <= b.itemsize)
+            and not a.hasobject
+        )
+    if b.kind in "SU" and not b.itemsize and casting in ("safe", "same_kind"):
+        return a.kind in "biufcS" or a.kind == b.kind
     if casting == "no":
         return False
     if b.kind == "T" and casting in ("same_kind", "safe"):

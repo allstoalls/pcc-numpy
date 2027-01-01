@@ -141,6 +141,37 @@ def _ymd(days):
     return year, month, days - _month_start(year, month) + 1
 
 
+def cast_ticks(value, source, target, date):
+    """Convert stored int64 ticks, including overflow of intermediate products."""
+    if value == NAT or source == target or "generic" in (source, target):
+        return value
+    a, sa = unpack(source)
+    b, sb = unpack(target)
+
+    def signed(x):
+        return ((x - NAT) & ((1 << 64) - 1)) + NAT
+
+    if date and (a in ("Y", "M") or b in ("Y", "M")):
+        if a == "W":
+            a, sa = "D", sa * 7
+        return signed(rescale(signed(value * sa), a, target, True))
+
+    def length(unit):
+        # 400 years contain 146097 days. Use 4800 months as a common denominator.
+        if unit in ("Y", "M"):
+            return (12 if unit == "Y" else 1) * 146097 * _FACTORS["D"]
+        return 4800 * _FACTORS[unit]
+
+    numerator, denominator = sa * length(a), sb * length(b)
+    factor = gcd(numerator, denominator)
+    numerator //= factor
+    denominator //= factor
+    product = signed(value * numerator)
+    if value < 0:
+        product = signed(product - (denominator - 1))
+    return -(abs(product) // denominator) if product < 0 else product // denominator
+
+
 def rescale(value, source, target, date):
     value = int(value)
     if value == NAT or source == target or "generic" in (source, target):
@@ -255,6 +286,8 @@ def time_parts(value, date):
         return int(value), "generic"
     if hasattr(value, "_storage") and not value.ndim:
         return time_parts(value[()], date)
+    if getattr(type(value), "_object_scalar", False):
+        raise TypeError("custom scalar cannot be converted to a date")
     if hasattr(value, "__index__"):
         return operator.index(value), "generic"
     raise ValueError("Could not convert object to time scalar")

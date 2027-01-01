@@ -396,7 +396,7 @@ class recarray(ndarray):
 
     @dtype.setter
     def dtype(self, spec):
-        dt = descriptor(spec)
+        dt = descriptor(spec, copy=True)
         if dt.kind == "V" and dt.names is not None:
             dt.type = record
         if "_dtype" in self.__dict__ and self._dtype.itemsize != dt.itemsize:
@@ -415,7 +415,7 @@ class recarray(ndarray):
             type = self.__class__
         src = ndarray._view(self, self.shape, self._strides, self._offset, subok=False)
         if type is ndarray and dtype is None and self.dtype.type is record:
-            src._dtype = descriptor(self.dtype)
+            src._dtype = descriptor(self.dtype, copy=True)
             from ._scalars import void
 
             src._dtype.type = void

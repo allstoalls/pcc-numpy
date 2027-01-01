@@ -17,18 +17,8 @@ from ._layout import (
     size_of,
 )
 from ._scalars import generic, bind_array_methods
-from ._time import discover_unit, as_python, rescale
+from ._time import discover_unit, as_python, rescale, cast_ticks
 from .lib.mixins import NDArrayOperatorsMixin
-
-
-_native_descriptors = {}
-
-
-def _array_dtype(spec):
-    dt = spec if isinstance(spec, _dtype) else _dtype(spec)
-    if dt.isnative and dt.kind in "biufc" and dt.fields is None and dt.metadata is None:
-        return _native_descriptors.setdefault(dt.char, dt)
-    return dt
 
 
 class flatiter:
@@ -159,6 +149,9 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     def __class_getitem__(cls, key):
         from types import GenericAlias
 
+        if isinstance(key, tuple) and not 1 <= len(key) <= 2:
+            msg = "few" if not key else "many"
+            raise TypeError(f"Too {msg} arguments for {cls.__name__}")
         return GenericAlias(cls, key)
 
     def __init__(
@@ -178,7 +171,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         if order not in ("C", "F", None):
             raise ValueError("order must be C or F")
         self._shape = normalize_shape(shape)
-        self._dtype = _array_dtype(dtype)
+        self._dtype = dtype if isinstance(dtype, _dtype) else _dtype(dtype)
         if self._dtype.subdtype:
             self._shape += self._dtype.shape
             self._dtype = self._dtype.base
@@ -494,7 +487,13 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         return value
 
     def astype(self, /, dtype, order="K", casting="unsafe", subok=True, copy=True):
+        from ._globals import _CopyMode
+
+        if isinstance(copy, _CopyMode):
+            raise ValueError("copy must be a boolean")
         target = dtype if isinstance(dtype, _dtype) else _dtype(dtype)
+        if target.kind == "V" and not target.itemsize and target.fields is None:
+            target = _dtype(f"V{self.itemsize}")
         if target.kind in "mM" and target.unit == "generic":
             if self.dtype.kind in "mM":
                 unit = self.dtype.unit
@@ -524,10 +523,26 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
                 + target.kind
                 + str(
                     _chars(self.dtype)
-                    or max((len(str(x)) for x in self.flat), default=1)
+                    or max(
+                        1,
+                        max(
+                            (
+                                len(x) if isinstance(x, bytes) else len(str(x))
+                                for x in self.flat
+                            ),
+                            default=1,
+                        ),
+                    )
                 )
             )
-        if not can_cast(self.dtype, target, casting):
+        if casting == "same_value":
+            if self.dtype.kind not in "biufc" or target.kind not in "biufc":
+                raise TypeError("same_value casting requires numeric dtypes")
+            from ._dtype import check_same_value
+
+            for pos in offsets(self.shape, self._strides, self._offset):
+                check_same_value(self._storage[pos], target)
+        elif not can_cast(self.dtype, target, casting):
             raise TypeError("cannot cast according to the requested rule")
         from ._construction import arranged
 
@@ -548,6 +563,17 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             return self.T.tobytes("C")
         if order == "A":
             order = "C"
+        if (
+            order == "C"
+            and self.dtype.kind == "O"
+            and hasattr(self._storage.raw, "pointers")
+        ):
+            buf = self._storage.raw.pointers()
+            width = self.itemsize
+            return b"".join(
+                buf[i * width : (i + 1) * width]
+                for i in offsets(self.shape, self._strides, self._offset)
+            )
         if order != "C" or self.dtype.hasobject:
             raise NotImplementedError(
                 "tobytes requires a C-order traversal of non-object values"
@@ -808,7 +834,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
 
                 value = scalar_string(value, source.dtype)
             if source.dtype.kind in "mM" and self.dtype.kind in "mM":
-                value = rescale(
+                value = cast_ticks(
                     value, source.dtype.unit, self.dtype.unit, source.dtype.kind == "M"
                 )
             self._storage[dest] = cast_for_write(self.dtype, value, flags, casting=True)
@@ -1168,6 +1194,21 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
         result = ndarray((len(obj),), bool)
         result._storage.raw[:] = bytes(obj)
         return result
+    if isinstance(obj, memoryview):
+        from ._io import frombuffer
+
+        if obj.c_contiguous:
+            obj = frombuffer(obj, dtype=obj.format).reshape(obj.shape)
+        else:
+            obj = array(obj.tolist(), dtype=obj.format)
+    if (
+        not isinstance(obj, (ndarray, generic))
+        and not hasattr(obj, "__array__")
+        and hasattr(obj, "__array_struct__")
+    ):
+        from ._interop import from_array_struct
+
+        obj = from_array_struct(obj.__array_struct__)
     if (
         not isinstance(obj, ndarray)
         and not hasattr(obj, "__array__")

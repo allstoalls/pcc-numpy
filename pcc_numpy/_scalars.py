@@ -628,6 +628,8 @@ class complex128(complexfloating, complex):
             from ._array import array
 
             return array(value, dtype=cls)
+        if isinstance(value, bytes):
+            value = value.decode("ascii")
         return complex.__new__(cls, value)
 
 

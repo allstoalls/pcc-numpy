@@ -51,6 +51,10 @@ GROUPS = {
         random/direct random/regression random/randomstate_regression
         random/generator_mt19937_regressions random/smoke
     """.split(),
+    "casting": """
+        _core/api _core/argparse _core/arraymethod _core/casting_unittests
+        _core/conversion_utils _core/extint128
+    """.split(),
     "scalars": """
         _core/nep50_promotions _core/protocols _core/scalar_ctors ma/regression
         package/_all__ lib/regression typing/runtime

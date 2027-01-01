@@ -32,8 +32,11 @@ def as_strided(x, shape=None, strides=None, subok=False, writeable=True):
     if len(shape) != len(strides):
         raise ValueError("stride vector and shape must have equal rank")
     if any(s % pitch for s in strides):
-        raise ValueError("strides must align to the element grid")
-    view = a._view(shape, tuple(s // pitch for s in strides), a._offset)
+        if a.dtype.hasobject:
+            raise ValueError("strides must align to the element grid")
+        view = a._byte_view(a.dtype, shape, strides)
+    else:
+        view = a._view(shape, tuple(s // pitch for s in strides), a._offset)
     lo, hi = _bounds(view)
     limit = len(a._storage.raw) * (pitch if isinstance(a._storage.raw, list) else 1)
     if view.size and (lo < 0 or hi > limit):

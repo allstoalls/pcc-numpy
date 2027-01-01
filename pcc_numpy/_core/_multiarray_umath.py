@@ -258,3 +258,124 @@ def _load_from_filelike(
         width = 1 if columns is None else len(columns)
         return empty((0, width) if types is None else (0,), dtype)
     return asarray(output, dtype=dtype)
+
+
+class _CastingMethod:
+    """Resolve a pair of descriptors and apply a one-dimensional casting loop."""
+
+    def __init__(self, source, target):
+        self.source, self.target = source, target
+        self._supports_unaligned = not any(d._code in "SUO" for d in (source, target))
+
+    def _resolve_descriptors(self, dtypes, /):
+        from .._dtype import can_cast, _chars
+
+        if not isinstance(dtypes, tuple) or len(dtypes) != 2:
+            raise TypeError("expected a pair of descriptors")
+        a, b = dtypes
+        if type(a) is not self.source or b is not None and type(b) is not self.target:
+            raise TypeError("descriptor does not match the bound casting method")
+        if b is None:
+            if self.source is self.target:
+                b = a if a.isnative else a.newbyteorder("=")
+            elif a.kind == "O" and self.target._code in "SUVmM":
+                raise TypeError(
+                    "casting from object to the parametric DType requires an explicit descriptor"
+                )
+            elif self.target._code in "SU":
+                b = descriptor(self.target._code + str(_chars(a)))
+            elif self.target._code == "V":
+                b = descriptor("V" + str(a.itemsize))
+            else:
+                b = self.target()
+        numeric = a.kind in "biufc" and b.kind in "biufc"
+        level = next(
+            i
+            for i, mode in enumerate(("no", "equiv", "safe", "same_kind", "unsafe"))
+            if can_cast(a, b, mode)
+        )
+        view = 0 if level == 0 else None
+        if (
+            a.kind == b.kind
+            and a.kind in "mM"
+            and a.unit == "generic"
+            and a.isnative == b.isnative
+        ):
+            view = 0
+        if (
+            a.kind == b.kind
+            and a.kind in "SU"
+            and a.itemsize >= b.itemsize
+            and a.isnative == b.isnative
+        ):
+            view = 0
+        if a.fields and b.fields and len(a.names) == len(b.names):
+            pairs = [
+                (a.fields[n], b.fields[m])
+                for n, m in zip(a.names, b.names, strict=True)
+            ]
+            if all(x[0] == y[0] for x, y in pairs):
+                level = 0 if a == b else 1 if a.names == b.names else 2
+                offsets = {x[1] - y[1] for x, y in pairs}
+                if len(offsets) == 1 and next(iter(offsets)) >= 0:
+                    view = offsets.pop()
+        elif a.fields and len(a.names) == 1 and not b.fields:
+            field, start = a.fields[a.names[0]]
+            if field == b:
+                view = start
+        elif (
+            (a.subdtype or b.subdtype) and a.itemsize == b.itemsize and a.base == b.base
+        ):
+            view = 0
+        elif (
+            b.kind == "V"
+            and not b.fields
+            and not b.subdtype
+            and a.itemsize >= b.itemsize
+            and not a.hasobject
+        ):
+            view = 0
+        if self.source is not self.target and "O" not in (a.kind, b.kind):
+            if not a.isnative:
+                a = a.newbyteorder("=")
+            if not b.isnative:
+                b = b.newbyteorder("=")
+        return level | (64 if numeric else 0), (a, b), view
+
+    def _simple_strided_call(self, operands, /):
+        from .._array import ndarray
+
+        if (
+            not isinstance(operands, tuple)
+            or len(operands) != 2
+            or not all(isinstance(a, ndarray) for a in operands)
+        ):
+            raise TypeError("expected two arrays")
+        src, dst = operands
+        _, (a, b), _ = self._resolve_descriptors((src.dtype, dst.dtype))
+        if a != src.dtype or b != dst.dtype:
+            raise TypeError("the loop requires native byte order")
+        if src.ndim != 1 or dst.shape != src.shape:
+            raise ValueError("strided loops require equal-length vectors")
+        if dst._storage.readonly:
+            raise ValueError("output is read-only")
+        if (
+            a.kind == b.kind
+            and b.kind in "mM"
+            and a.unit != "generic"
+            and b.unit == "generic"
+        ):
+            raise ValueError("cannot convert times to a generic unit")
+        if not self._supports_unaligned and not (
+            src.flags.aligned and dst.flags.aligned
+        ):
+            raise ValueError("unaligned operands")
+        dst[...] = src
+
+
+def _get_castingimpl(source, target, /):
+    if not all(
+        isinstance(t, type) and issubclass(t, descriptor) for t in (source, target)
+    ):
+        raise TypeError("expected two dtype classes")
+    return _CastingMethod(source, target)

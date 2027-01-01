@@ -29,6 +29,8 @@ def normalize_shape(shape, size=None):
         n.__index__() if hasattr(n, "__index__") and not isinstance(n, bool) else n
         for n in shape
     )
+    if len(shape) > 64:
+        raise ValueError("maximum supported array dimension is 64")
     unknown = None
     count = 1
     for axis, length in enumerate(shape):

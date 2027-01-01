@@ -4,7 +4,14 @@
 
 """Array layout, sequence construction and concatenation."""
 
+import functools
+import itertools
 import operator
+import sys
+
+from ._manipulation import ndim as _ndim, size as _size
+
+_nx = sys.modules[__package__]
 
 from ._array import array, asarray, arange, ndarray
 from ._axes import normalize_axis_index
@@ -196,34 +203,210 @@ def resize(a, new_shape):
     return result
 
 
+# numpy/_core/shape_base.py
+def _block_format_index(index):
+
+    idx_str = "".join(f"[{i}]" for i in index if i is not None)
+    return "arrays" + idx_str
+
+
+def _block_check_depths_match(arrays, parent_index=[]):
+
+    if isinstance(arrays, tuple):
+        # not strictly necessary, but saves us from:
+        #  - more than one way to do things - no point treating tuples like
+        #    lists
+        #  - horribly confusing behaviour that results when tuples are
+        #    treated like ndarray
+        raise TypeError(
+            f"{_block_format_index(parent_index)} is a tuple. "
+            "Only lists can be used to arrange blocks, and np.block does "
+            "not allow implicit conversion from tuple to ndarray."
+        )
+    elif isinstance(arrays, list) and len(arrays) > 0:
+        idxs_ndims = (
+            _block_check_depths_match(arr, parent_index + [i])
+            for i, arr in enumerate(arrays)
+        )
+
+        first_index, max_arr_ndim, final_size = next(idxs_ndims)
+        for index, ndim, size in idxs_ndims:
+            final_size += size
+            if ndim > max_arr_ndim:
+                max_arr_ndim = ndim
+            if len(index) != len(first_index):
+                raise ValueError(
+                    "List depths are mismatched. First element was at "
+                    f"depth {len(first_index)}, but there is an element at "
+                    f"depth {len(index)} ({_block_format_index(index)})"
+                )
+            # propagate our flag that indicates an empty list at the bottom
+            if index[-1] is None:
+                first_index = index
+
+        return first_index, max_arr_ndim, final_size
+    elif isinstance(arrays, list) and len(arrays) == 0:
+        # We've 'bottomed out' on an empty list
+        return parent_index + [None], 0, 0
+    else:
+        # We've 'bottomed out' - arrays is either a scalar or an array
+        size = _size(arrays)
+        return parent_index, _ndim(arrays), size
+
+
+def _atleast_nd(a, ndim):
+    # Ensures `a` has at least `ndim` dimensions by prepending
+    # ones to `a.shape` as necessary
+    return array(a, ndmin=ndim, copy=None, subok=True)
+
+
+def _accumulate(values):
+    return list(itertools.accumulate(values))
+
+
+def _concatenate_shapes(shapes, axis):
+
+    # Cache a result that will be reused.
+    shape_at_axis = [shape[axis] for shape in shapes]
+
+    # Take a shape, any shape
+    first_shape = shapes[0]
+    first_shape_pre = first_shape[:axis]
+    first_shape_post = first_shape[axis + 1 :]
+
+    if any(
+        shape[:axis] != first_shape_pre or shape[axis + 1 :] != first_shape_post
+        for shape in shapes
+    ):
+        raise ValueError(f"Mismatched array shapes in block along axis {axis}.")
+
+    shape = first_shape_pre + (sum(shape_at_axis),) + first_shape[axis + 1 :]
+
+    offsets_at_axis = _accumulate(shape_at_axis)
+    slice_prefixes = [
+        (slice(start, end),)
+        for start, end in zip([0] + offsets_at_axis, offsets_at_axis)
+    ]
+    return shape, slice_prefixes
+
+
+def _block_info_recursion(arrays, max_depth, result_ndim, depth=0):
+
+    if depth < max_depth:
+        shapes, slices, arrays = zip(
+            *[
+                _block_info_recursion(arr, max_depth, result_ndim, depth + 1)
+                for arr in arrays
+            ]
+        )
+
+        axis = result_ndim - max_depth + depth
+        shape, slice_prefixes = _concatenate_shapes(shapes, axis)
+
+        # Prepend the slice prefix and flatten the slices
+        slices = [
+            slice_prefix + the_slice
+            for slice_prefix, inner_slices in zip(slice_prefixes, slices)
+            for the_slice in inner_slices
+        ]
+
+        # Flatten the array list
+        arrays = functools.reduce(operator.add, arrays)
+
+        return shape, slices, arrays
+    else:
+        # We've 'bottomed out' - arrays is either a scalar or an array
+        # type(arrays) is not list
+        # Return the slice and the array inside a list to be consistent with
+        # the recursive case.
+        arr = _atleast_nd(arrays, result_ndim)
+        return arr.shape, [()], [arr]
+
+
+def _block(arrays, max_depth, result_ndim, depth=0):
+
+    if depth < max_depth:
+        arrs = [_block(arr, max_depth, result_ndim, depth + 1) for arr in arrays]
+        return concatenate(arrs, axis=-(max_depth - depth))
+    else:
+        # We've 'bottomed out' - arrays is either a scalar or an array
+        # type(arrays) is not list
+        return _atleast_nd(arrays, result_ndim)
+
+
+def _block_dispatcher(arrays):
+    # Use type(...) is list to match the behavior of np.block(), which special
+    # cases list specifically rather than allowing for generic iterables or
+    # tuple. Also, we know that list.__array_function__ will never exist.
+    if isinstance(arrays, list):
+        for subarrays in arrays:
+            yield from _block_dispatcher(subarrays)
+    else:
+        yield arrays
+
+
 def block(arrays):
-    """Join nested lists from the innermost (last) axis out."""
-    ranks, depths = [], set()
+    """Assemble an array from nested lists of blocks."""
 
-    def visit(x, level):
-        if isinstance(x, tuple):
-            raise TypeError("block expects nested lists")
-        if isinstance(x, list):
-            if not x:
-                raise ValueError("empty list in block")
-            return [visit(v, level + 1) for v in x]
-        depths.add(level)
-        a = asarray(x)
-        ranks.append(a.ndim)
-        return a
+    arrays, list_ndim, result_ndim, final_size = _block_setup(arrays)
 
-    items = visit(arrays, 0)
-    if len(depths) != 1:
-        raise ValueError("list depths do not match")
-    depth = depths.pop()
-    rank = max(depth, max(ranks))
+    # It was found through benchmarking that making an array of final size
+    # around 256x256 was faster by straight concatenation on a
+    # i7-7700HQ processor and dual channel ram 2400MHz.
+    # It didn't seem to matter heavily on the dtype used.
+    #
+    # A 2D array using repeated concatenation requires 2 copies of the array.
+    #
+    # The fastest algorithm will depend on the ratio of CPU power to memory
+    # speed.
+    # One can monitor the results of the benchmark
+    # https://pv.github.io/numpy-bench/#bench_shape_base.Block2D.time_block2d
+    # to tune this parameter until a C version of the `_block_info_recursion`
+    # algorithm is implemented which would likely be faster than the python
+    # version.
+    if list_ndim * final_size > (2 * 512 * 512):
+        return _block_slicing(arrays, list_ndim, result_ndim)
+    else:
+        return _block_concatenate(arrays, list_ndim, result_ndim)
 
-    def join(x, level):
-        if not level:
-            return x.reshape((1,) * (rank - x.ndim) + x.shape)
-        return concatenate([join(v, level - 1) for v in x], axis=-level)
 
-    return join(items, depth) if depth else items.copy()
+def _block_setup(arrays):
+
+    bottom_index, arr_ndim, final_size = _block_check_depths_match(arrays)
+    list_ndim = len(bottom_index)
+    if bottom_index and bottom_index[-1] is None:
+        raise ValueError(f"List at {_block_format_index(bottom_index)} cannot be empty")
+    result_ndim = max(arr_ndim, list_ndim)
+    return arrays, list_ndim, result_ndim, final_size
+
+
+def _block_slicing(arrays, list_ndim, result_ndim):
+    shape, slices, arrays = _block_info_recursion(arrays, list_ndim, result_ndim)
+    dtype = _nx.result_type(*[arr.dtype for arr in arrays])
+
+    # Test preferring F only in the case that all input arrays are F
+    F_order = all(arr.flags["F_CONTIGUOUS"] for arr in arrays)
+    C_order = all(arr.flags["C_CONTIGUOUS"] for arr in arrays)
+    order = "F" if F_order and not C_order else "C"
+    result = _nx.empty(shape=shape, dtype=dtype, order=order)
+    # Note: In a c implementation, the function
+    # PyArray_CreateMultiSortedStridePerm could be used for more advanced
+    # guessing of the desired order.
+
+    for the_slice, arr in zip(slices, arrays):
+        result[(Ellipsis,) + the_slice] = arr
+    return result
+
+
+def _block_concatenate(arrays, list_ndim, result_ndim):
+    result = _block(arrays, list_ndim, result_ndim)
+    if list_ndim == 0:
+        # Catch an edge case where _block returns a view because
+        # `arrays` is a single numpy array and not a list of numpy arrays.
+        # This might copy scalars or lists twice, but this isn't a likely
+        # usecase for those interested in performance
+        result = result.copy()
+    return result
 
 
 def _axis(a, axis):

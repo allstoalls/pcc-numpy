@@ -2,6 +2,8 @@
 
 from ._ufunc import ufunc
 
+MAXDIMS = 64
+
 absolute = ufunc("absolute", 1)
 add = ufunc("add", 2, 0)
 arccos = ufunc("arccos", 1)

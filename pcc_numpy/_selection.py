@@ -187,11 +187,17 @@ def copyto(dst, src, casting="same_kind", where=True):
     if isinstance(where, ndarray) and mask.dtype.kind != "b":
         raise TypeError("where must be boolean")
     source = asarray(src)
-    if type(src) in (bool, int, float, complex) and dst.dtype.kind in "biufc":
+    if dst.dtype.kind == "O" and type(src) in (bool, int, float, complex):
+        source = asarray(src, dst.dtype)
+    if (
+        type(src) in (bool, int, float, complex)
+        and dst.dtype.kind in "biufc"
+        and casting not in ("no", "equiv")
+    ):
         if (
             source.dtype.kind == dst.dtype.kind
             or type(src) is int
-            and dst.dtype.kind == "u"
+            and dst.dtype.kind in "iu"
         ):
             source = asarray(src, dst.dtype)
     if not can_cast(source, dst.dtype, casting):

@@ -124,6 +124,50 @@ def _encode(raw, pos, dt, value):
     raw[pos : pos + n] = data[:n].ljust(n, b"\0")
 
 
+class _ObjectSlots(list):
+    """Keep strong references separate from an optional pointer export.
+
+    Foreign writers may clear slots. Only Python assignments install new
+    references. Never dereference an unrecognized raw address.
+    """
+
+    _table = None
+
+    def pointers(self):
+        if self._table is None:
+            self._table = bytearray().join(
+                id(x).to_bytes(8, sys.byteorder) for x in self
+            )
+        return self._table
+
+    def __getitem__(self, index):
+        value = super().__getitem__(index)
+        if self._table is not None and not isinstance(index, slice):
+            start = (index % len(self)) * 8
+            address = int.from_bytes(self._table[start : start + 8], sys.byteorder)
+            if address == 0:
+                if value is not None:
+                    super().__setitem__(index, None)
+                return None
+            if address != id(value):
+                raise ValueError("object slot contains an unowned pointer")
+        return value
+
+    def __setitem__(self, index, value):
+        if isinstance(index, slice):
+            positions = range(*index.indices(len(self)))
+            if len(positions) != len(value):
+                raise ValueError("cannot resize an object buffer")
+            if self._table is not None:
+                for i, v in zip(positions, value, strict=True):
+                    self[i] = v
+                return
+        elif self._table is not None:
+            start = (index % len(self)) * 8
+            self._table[start : start + 8] = id(value).to_bytes(8, sys.byteorder)
+        super().__setitem__(index, value)
+
+
 class Buffer:
     """A logical element stream with optional record pitch and field offset."""
 
@@ -138,6 +182,13 @@ class Buffer:
                 if dt.hasobject
                 else bytearray(count * dt.itemsize)
             )
+        if (
+            dt.kind == "O"
+            and isinstance(raw, list)
+            and not isinstance(raw, _ObjectSlots)
+            and count
+        ):
+            raw = _ObjectSlots(raw)
         self.raw = raw
         self.components = None
         self.typed = None

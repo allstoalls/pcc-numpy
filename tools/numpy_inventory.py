@@ -226,7 +226,11 @@ SELECTION = [
     ("_core/fromnumeric", "_construction", "repeat resize"),
     ("lib/_function_base_impl", "_construction", "copy insert delete"),
     ("lib/_shape_base_impl", "_construction", "tile"),
-    ("_core/shape_base", "_construction", "block"),
+    (
+        "_core/shape_base",
+        "_construction",
+        "_block_format_index _block_check_depths_match _atleast_nd _accumulate _concatenate_shapes _block_info_recursion _block _block_dispatcher block _block_setup _block_slicing _block_concatenate",
+    ),
     ("_core/_asarray", "_construction", "require"),
     ("lib/_function_base_impl", "_iteration", "vectorize"),
     ("lib/_function_base_impl", "_statistics", "cov corrcoef quantile percentile"),

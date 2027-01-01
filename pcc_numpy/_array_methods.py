@@ -84,6 +84,12 @@ class ArrayMethods:
         return self.swapaxes(-2, -1)
 
     @property
+    def __array_struct__(self):
+        from ._interop import array_struct
+
+        return array_struct(self)
+
+    @property
     def __array_interface__(self):
         if isinstance(self._storage.raw, list):
             raise AttributeError("object references have no packed buffer")

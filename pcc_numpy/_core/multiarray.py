@@ -1,5 +1,7 @@
 """Pickle reconstruction for Python-backed scalar values."""
 
+CLIP, WRAP, RAISE = range(3)
+
 
 def scalar(dtype, obj):
     from .._scalars import void

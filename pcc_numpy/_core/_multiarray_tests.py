@@ -1,4 +1,4 @@
-"""Python equivalents of the sequence and identity table test helpers."""
+"""Pure Python sequence, identity, argument and extended integer test helpers."""
 
 from operator import index as _index
 
@@ -37,3 +37,193 @@ def identityhash_tester(key_length, sequence, *, replace=False):
         if not replace and ids in table:
             raise RuntimeError("identity key already present")
         table[ids] = value
+
+
+# The extended arithmetic used by overlap detection is a signed magnitude
+# (128 magnitude bits plus the sign). Python int can represent it exactly.
+_MAGNITUDE = (1 << 128) - 1
+
+
+def extint_to_64(value):
+    x = _index(value)
+    if not -(1 << 63) <= x < 1 << 63:
+        raise OverflowError("outside signed int64")
+    return x
+
+
+def extint_to_128(value):
+    x = _index(value)
+    if abs(x) > _MAGNITUDE:
+        raise OverflowError("magnitude exceeds 128 bits")
+    return x
+
+
+def extint_safe_binop(a, b, op):
+    from operator import add, sub, mul
+
+    operation = {1: add, 2: sub, 3: mul}.get(op)
+    if operation is None:
+        raise ValueError("invalid operation")
+    return extint_to_64(operation(extint_to_64(a), extint_to_64(b)))
+
+
+def extint_mul_64_64(a, b):
+    return extint_to_64(a) * extint_to_64(b)
+
+
+def extint_add_128(a, b):
+    return extint_to_128(extint_to_128(a) + extint_to_128(b))
+
+
+def extint_sub_128(a, b):
+    return extint_to_128(extint_to_128(a) - extint_to_128(b))
+
+
+def extint_neg_128(a):
+    return -extint_to_128(a)
+
+
+def extint_shl_128(a):
+    x = extint_to_128(a)
+    y = (abs(x) << 1) & _MAGNITUDE
+    return -y if x < 0 else y
+
+
+def extint_shr_128(a):
+    x = extint_to_128(a)
+    return -((-x) >> 1) if x < 0 else x >> 1
+
+
+def extint_gt_128(a, b):
+    return extint_to_128(a) > extint_to_128(b)
+
+
+def extint_divmod_128_64(a, b):
+    a, b = extint_to_128(a), extint_to_64(b)
+    q, r = divmod(abs(a), abs(b))
+    return (-q if (a < 0) != (b < 0) else q, -r if a < 0 else r)
+
+
+def extint_floordiv_128_64(a, b):
+    return extint_to_128(a) // extint_to_64(b)
+
+
+def extint_ceildiv_128_64(a, b):
+    return -(-extint_to_128(a) // extint_to_64(b))
+
+
+def _int_argument(value):
+    try:
+        x = _index(value)
+    except TypeError:
+        raise TypeError(
+            f"integer argument expected, got {type(value).__name__}"
+        ) from None
+    if not -(1 << 31) <= x < 1 << 31:
+        raise OverflowError("integer argument out of range")
+    return x
+
+
+def argparse_example_function(*args, **kwargs):
+    """Validate a positional-only int, a required value, and an optional value."""
+    if not args:
+        raise TypeError("missing required positional argument 0")
+    if len(args) > 3:
+        raise TypeError(
+            f"takes from 2 to 3 positional arguments but {len(args)} were given"
+        )
+    _int_argument(args[0])
+    for key in kwargs:
+        if key not in ("arg2", "arg3"):
+            raise TypeError(f"got an unexpected keyword argument {key!r}")
+        pos = int(key[-1]) - 1
+        if pos < len(args):
+            raise TypeError(f"given by name ('{key}') and position (position {pos})")
+    if len(args) < 2 and "arg2" not in kwargs:
+        raise TypeError("missing required argument 'arg2' (pos 1)")
+
+
+def threaded_argparse_example_function(*, arg1, arg2):
+    _int_argument(arg1)
+
+
+class _Converter:
+    """String-to-enum argument conversion without descriptor binding."""
+
+    def __init__(self, values, *, prefix=False, default=None):
+        self.values = values
+        self.prefix = prefix
+        self.default = default
+
+    def __call__(self, value):
+        if value is None and self.default is not None:
+            return "NPY_" + self.default
+        if not isinstance(value, (str, bytes)):
+            if type(value) is int and value in self.values:
+                return "NPY_" + self.values[value]
+            raise TypeError("expected a string or bytes")
+        text = value.decode("ascii", "replace") if isinstance(value, bytes) else value
+        key = text[:1].lower() if self.prefix else text
+        if key not in self.values:
+            raise ValueError(f"invalid argument (got {value!r})")
+        return "NPY_" + self.values[key]
+
+
+run_byteorder_converter = _Converter(
+    {
+        "b": "BIG",
+        ">": "BIG",
+        "l": "LITTLE",
+        "<": "LITTLE",
+        "n": "NATIVE",
+        "=": "NATIVE",
+        "i": "IGNORE",
+        "|": "IGNORE",
+        "s": "SWAP",
+    },
+    prefix=True,
+)
+run_sortkind_converter = _Converter(
+    {"q": "QUICKSORT", "h": "HEAPSORT", "m": "STABLESORT", "s": "STABLESORT"},
+    prefix=True,
+    default="HEAPSORT",
+)
+run_selectkind_converter = _Converter({"introselect": "INTROSELECT"})
+run_searchside_converter = _Converter({"left": "SEARCHLEFT", "right": "SEARCHRIGHT"})
+run_order_converter = _Converter(
+    {"a": "ANYORDER", "c": "CORDER", "f": "FORTRANORDER", "k": "KEEPORDER"},
+    prefix=True,
+    default="FORTRANORDER",
+)
+run_clipmode_converter = _Converter(
+    {
+        "clip": "CLIP",
+        "wrap": "WRAP",
+        "raise": "RAISE",
+        0: "CLIP",
+        1: "WRAP",
+        2: "RAISE",
+    },
+    default="RAISE",
+)
+run_casting_converter = _Converter(
+    {k: k.upper() + "_CASTING" for k in ("no", "equiv", "safe", "same_kind", "unsafe")}
+)
+
+
+class _Dimensions:
+    def __call__(self, value):
+        values = (
+            (value,)
+            if hasattr(value, "__index__") and not getattr(value, "ndim", 0)
+            else tuple(value)
+        )
+        if len(values) > 64:
+            raise ValueError("too many dimensions")
+        dims = tuple(_index(i) for i in values)
+        if any(not -(1 << 63) <= n < 1 << 63 for n in dims):
+            raise ValueError("dimension out of range")
+        return dims
+
+
+run_intp_converter = _Dimensions()

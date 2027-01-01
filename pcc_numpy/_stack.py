@@ -42,6 +42,10 @@ def stack(arrays, axis=0, out=None, *, dtype=None, casting="same_kind"):
     """Join a sequence of arrays along a new axis."""
     from ._classes import matrix
 
+    if not hasattr(arrays, "__getitem__"):
+        raise TypeError(
+            "arrays to stack must be passed as a sequence type such as list or tuple"
+        )
     arrays = tuple(arrays)
     if any(isinstance(x, matrix) for x in arrays):
         raise ValueError("shape too large to be a matrix")

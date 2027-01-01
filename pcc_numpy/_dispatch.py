@@ -199,6 +199,10 @@ def install(namespace, names):
                 if name in sequences
                 else _operands
             )
+            if name == "block":
+                from ._construction import _block_dispatcher
+
+                dispatcher = _block_dispatcher
             if name == "histogram2d":
                 from ._statistics import _histogram2d_dispatcher
 
