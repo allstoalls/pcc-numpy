@@ -73,6 +73,8 @@ def accumulator_dtype(f, source, requested):
     else:
         dt = source.newbyteorder("=")
     _, types = loop_types(f.__name__, (dt, dt), dt, requested)
+    if dt.kind == "\0" and types[0] != dt:
+        raise TypeError("the resolved dtypes are not compatible for reduction")
     if types[0].kind == "b" and dt.kind != "b":
         raise TypeError("no matching reduction loop")
     return types[0]

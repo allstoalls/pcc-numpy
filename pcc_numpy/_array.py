@@ -905,6 +905,17 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
                 f"could not broadcast input array from shape {source.shape} into shape {target_shape}"
             ) from None
         reads = offsets(shape, steps, source._offset)
+        if self.dtype.kind == "\0" or source.dtype.kind == "\0":
+            if self.dtype.char in ("\0", "d") and source.dtype.char in ("\0", "d"):
+                # Apply a single ratio to raw doubles. Decoding the source
+                # and re-encoding the target would introduce extra rounding.
+                scaled = self.dtype if self.dtype.kind == "\0" else source.dtype
+                factor = scaled._factor(source.dtype, self.dtype)
+                dest_data = self.view(float)._storage
+                src_data = source.view(float)._storage
+                for dest, src in zip(targets, reads, strict=True):
+                    dest_data[dest] = src_data[src] * factor
+                return
         flags = set()
         for dest, src in zip(targets, reads, strict=True):
             value = source._storage[src]

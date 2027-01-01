@@ -93,6 +93,8 @@ def _decode(raw, pos, dt):
     if kind == "V":
         return bytes(data)
     v = int.from_bytes(data, dt.order, signed=kind in "imM")
+    if kind == "\0":
+        return from_bits(v, n) * dt.get_scaling()
     if kind == "f":
         return from_bits(v, n)
     return bool(v) if kind == "b" else v
@@ -119,6 +121,12 @@ def _encode(raw, pos, dt, value):
     elif kind in "SV":
         data = bytes(value)
     else:
+        if kind == "\0":
+            from math import copysign
+
+            factor = dt.get_scaling()
+            value *= 1.0 / factor if factor else copysign(float("inf"), factor)
+            kind = "f"
         number = float_bits(value, n) if kind == "f" else int(value)
         data = number.to_bytes(n, dt.order, signed=kind in "imM")
     raw[pos : pos + n] = data[:n].ljust(n, b"\0")

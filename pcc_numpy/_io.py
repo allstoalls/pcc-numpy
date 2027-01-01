@@ -289,7 +289,7 @@ def _write(f, a, allow_pickle, version=None, pickle_kwargs=None):
     header = fmt.header_data_from_array_1_0(a)
     fortran = header["fortran_order"]
     fmt._write_array_header(f, header, version)
-    if a.dtype.hasobject:
+    if a.dtype.hasobject or not type(a.dtype)._legacy:
         if not allow_pickle:
             raise ValueError("object arrays require allow_pickle")
         import pickle

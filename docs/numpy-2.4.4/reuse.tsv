@@ -100,7 +100,7 @@ _core/numeric.py:1494	moveaxis	same-body	pcc_numpy/_manipulation.py:133
 _core/numeric.py:1568	cross	adapted	pcc_numpy/_functions.py:181
 _core/numeric.py:1791	indices	adapted	pcc_numpy/_grid.py:15
 _core/numeric.py:1894	fromfunction	adapted	pcc_numpy/_grid.py:33
-_core/numeric.py:1976	isscalar	adapted	pcc_numpy/_array.py:1730
+_core/numeric.py:1976	isscalar	adapted	pcc_numpy/_array.py:1741
 _core/numeric.py:2063	binary_repr	same-body	pcc_numpy/_numbers.py:11
 _core/numeric.py:2170	base_repr	same-body	pcc_numpy/_numbers.py:52
 _core/numeric.py:2244	identity	adapted	pcc_numpy/_grid.py:50
@@ -221,7 +221,7 @@ lib/_format_impl.py:1027	isfileobj	same-body	pcc_numpy/lib/format.py:154
 lib/_format_impl.py:199	_check_version	same-body	pcc_numpy/lib/format.py:21
 lib/_format_impl.py:206	magic	same-body	pcc_numpy/lib/format.py:27
 lib/_format_impl.py:230	read_magic	same-body	pcc_numpy/lib/format.py:36
-lib/_format_impl.py:251	dtype_to_descr	adapted	pcc_numpy/lib/format.py:175
+lib/_format_impl.py:251	dtype_to_descr	same-body	pcc_numpy/lib/format.py:175
 lib/_format_impl.py:311	descr_to_dtype	adapted	pcc_numpy/lib/format.py:219
 lib/_format_impl.py:369	header_data_from_array_1_0	same-body	pcc_numpy/lib/format.py:365
 lib/_format_impl.py:397	_wrap_header	same-body	pcc_numpy/lib/format.py:46
@@ -269,12 +269,12 @@ lib/_function_base_impl.py:3596	kaiser	adapted	pcc_numpy/_functions.py:405
 lib/_function_base_impl.py:364	iterable	same-body	pcc_numpy/_numbers.py:73
 lib/_function_base_impl.py:3731	sinc	same-body	pcc_numpy/_functions.py:417
 lib/_function_base_impl.py:3815	_ureduce	adapted	pcc_numpy/_statistics.py:448
-lib/_function_base_impl.py:3903	median	adapted	pcc_numpy/_reductions.py:713
+lib/_function_base_impl.py:3903	median	adapted	pcc_numpy/_reductions.py:715
 lib/_function_base_impl.py:3991	_median	adapted	pcc_numpy/_statistics.py:368
 lib/_function_base_impl.py:4053	percentile	adapted	pcc_numpy/_statistics.py:503
 lib/_function_base_impl.py:409	_weights_are_valid	same-body	pcc_numpy/_statistics.py:424
 lib/_function_base_impl.py:4256	quantile	adapted	pcc_numpy/_statistics.py:539
-lib/_function_base_impl.py:440	average	adapted	pcc_numpy/_reductions.py:730
+lib/_function_base_impl.py:440	average	adapted	pcc_numpy/_reductions.py:732
 lib/_function_base_impl.py:4500	_quantile_unchecked	same-body	pcc_numpy/_statistics.py:576
 lib/_function_base_impl.py:4522	_quantile_is_valid	same-body	pcc_numpy/_statistics.py:602
 lib/_function_base_impl.py:4533	_compute_virtual_index	same-body	pcc_numpy/_statistics.py:613
@@ -341,8 +341,8 @@ lib/_nanfunctions_impl.py:144	_remove_nan_1d	same-body	pcc_numpy/_statistics.py:
 lib/_nanfunctions_impl.py:1577	_nanquantile_unchecked	adapted	pcc_numpy/_statistics.py:133
 lib/_nanfunctions_impl.py:1605	_nanquantile_ureduce_func	adapted	pcc_numpy/_statistics.py:165
 lib/_nanfunctions_impl.py:1662	_nanquantile_1d	adapted	pcc_numpy/_statistics.py:223
-lib/_nanfunctions_impl.py:43	_nan_mask	same-body	pcc_numpy/_reductions.py:781
-lib/_nanfunctions_impl.py:70	_replace_nan	same-body	pcc_numpy/_reductions.py:809
+lib/_nanfunctions_impl.py:43	_nan_mask	same-body	pcc_numpy/_reductions.py:783
+lib/_nanfunctions_impl.py:70	_replace_nan	same-body	pcc_numpy/_reductions.py:811
 lib/_npyio_impl.py:1120	loadtxt	adapted	pcc_numpy/_text.py:458
 lib/_npyio_impl.py:1402	savetxt	adapted	pcc_numpy/_text.py:561
 lib/_npyio_impl.py:1634	fromregex	adapted	pcc_numpy/_text.py:610

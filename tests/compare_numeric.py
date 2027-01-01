@@ -171,6 +171,21 @@ class NumericComparison(unittest.TestCase):
 
         self.assertEqual(shapes(np), shapes(ref))
 
+    def test_scaled_double_loops(self):
+        def results(xp):
+            scaled = xp._core._multiarray_umath._get_sfloat_dtype()
+            a = xp.array([0.1, 0.2, 3.7, 1.0e6], dtype=scaled(3.1))
+            b = xp.array([0.2, 0.3, 7.2, -1.0e5], dtype=scaled(-4.2))
+            return [
+                (r.dtype.get_scaling(), r.view(float).tobytes())
+                for r in (a, a.astype(b.dtype), b, a * b, a + b, a[::-1].copy())
+            ]
+
+        self.assertEqual(results(np), results(ref))
+        x = [3.0e-323, 1.0e-300, 1.1935483870967742, 1.0e100, 3.0e200]
+        y = [4.0e-323, 1.0e-299, 2.3225806451612905, 1.0e99, 4.0e200]
+        ref.testing.assert_array_max_ulp(np.hypot(x, y).tolist(), ref.hypot(x, y), 1)
+
     def test_descriptor_classes(self):
         self.assertEqual(set(np.dtypes.__all__), set(ref.dtypes.__all__))
         for code in CODES + "qQOSUVTMm":

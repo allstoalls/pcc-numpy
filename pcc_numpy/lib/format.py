@@ -192,7 +192,7 @@ def dtype_to_descr(dtype):
         # fiddled with. This needs to be fixed in the C implementation of
         # dtype().
         return dtype.descr
-    elif dtype.kind == "T":
+    elif not type(dtype)._legacy:
         # this must be a user-defined dtype since numpy does not yet expose any
         # non-legacy dtypes in the public API
         #

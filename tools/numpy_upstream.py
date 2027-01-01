@@ -21,7 +21,7 @@ GROUPS = {
     "scalarmath": ["_core/scalarmath"],
     "statistics": ["lib/function_base"],
     "operations": ["_core/numeric"],
-    "descriptors": ["_core/dtype"],
+    "descriptors": ["_core/dtype", "_core/custom_dtypes"],
     "assertions": ["testing/utils"],
     "transforms": """
         polynomial/chebyshev polynomial/classes polynomial/hermite

@@ -387,13 +387,107 @@ def _get_castingimpl(source, target, /):
     return _CastingMethod(source, target)
 
 
+class _ScaledFloatTestDType(descriptor):
+    """A parametric float whose stored doubles are in units of scaling."""
+
+    __module__ = __package__.rpartition(".")[0]
+    _code = "\0"
+
+    def __new__(cls, scaling=1.0):
+        return object.__new__(cls)
+
+    def __init__(self, scaling=1.0):
+        if isinstance(scaling, type(self)):
+            scaling = scaling.get_scaling()
+        self._scaling = float(scaling)
+        self.fields = self.names = self.subdtype = self.metadata = None
+        self.shape = ()
+        self.unit = "generic"
+        self.isalignedstruct = False
+        self.kind = self.char = self._code
+        self.byteorder = "|"
+        self.alignment = self.itemsize = 8
+        self.num = -1
+        self.name = type(self).__name__ + "64"
+
+    isbuiltin = 0
+    flags = 96
+
+    def __repr__(self):
+        return f"{type(self).__name__}(scaling={self._scaling!r})"
+
+    __str__ = __repr__
+    str = property(__repr__)
+
+    def __reduce__(self):
+        return type(self), (self._scaling,)
+
+    def newbyteorder(self, new_order="S", /):
+        return self
+
+    def get_scaling(self):
+        return self._scaling
+
+    def scaled_by(self, factor):
+        return type(self)(self._scaling * factor)
+
+    def convert(self, value, casting=False):
+        return float(value)
+
+    scalar = convert
+
+    def _promote(self, other):
+        if other.kind == "O":
+            return other
+        if other.char == "d":
+            other = type(self)()
+        if not isinstance(other, type(self)):
+            raise TypeError(f"No common DType for {self} and {other}")
+        return max(self, other, key=lambda dt: dt._scaling)
+
+    @staticmethod
+    def _factor(source, target):
+        num = getattr(source, "_scaling", 1.0)
+        den = getattr(target, "_scaling", 1.0)
+        ratio = num / den if den else 0.0
+        if not 0.0 < abs(ratio) < float("inf"):
+            raise TypeError("error raised inside the core-loop: non-finite factor!")
+        return ratio
+
+    @staticmethod
+    def _can_cast(a, b, casting):
+        if a.kind == "O":
+            return casting == "unsafe"
+        if b.kind == "O":
+            return casting in ("safe", "same_kind", "unsafe")
+        if b.kind == "b":
+            return casting in ("same_kind", "unsafe")
+        if a.char not in ("d", "\0") or b.char not in ("d", "\0"):
+            return False
+        x = getattr(a, "_scaling", 1.0)
+        y = getattr(b, "_scaling", 1.0)
+        return (
+            x == y
+            or (x == -y and casting != "no")
+            or casting in ("same_kind", "unsafe")
+        )
+
+
+def _get_sfloat_dtype():
+    return _ScaledFloatTestDType
+
+
 def _discover_array_parameters(obj, dtype=None):
     """Resolve a descriptor and shape before allocating a destination buffer."""
     from .._array import _object_shape, _flatten, _inferred
 
     if isinstance(dtype, type) and issubclass(dtype, descriptor):
         code = dtype._code
-        dt = descriptor({"S": "S1", "U": "U1", "V": "V8"}.get(code, code))
+        dt = (
+            dtype()
+            if not dtype._legacy
+            else descriptor({"S": "S1", "U": "U1", "V": "V8"}.get(code, code))
+        )
     else:
         dt = None if dtype is None else descriptor(dtype)
     if dt is not None and dt.kind == "O":

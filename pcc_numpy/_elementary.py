@@ -83,7 +83,28 @@ def hypot(a, b):
         return nan
     if x < y:
         x, y = y, x
-    return x * sqrt(1 + (y / x) ** 2) if x else 0.0
+    if not y:
+        return x
+    if type(x) is not float or type(y) is not float:
+        return x * sqrt(1 + (y / x) ** 2)
+    # Express both operands as integers with a common power-of-two
+    # denominator. Round the root directly to the binary64 grid, even at
+    # the transition to subnormal values.
+    a, d = x.as_integer_ratio()
+    b, e = y.as_integer_ratio()
+    scale = max(d, e)
+    s = (a * (scale // d)) ** 2 + (b * (scale // e)) ** 2
+    bits = scale.bit_length() - 1
+    step = max((s.bit_length() - 1) // 2 - 52, bits - 1074)
+    if step < 0:
+        s <<= -2 * step
+        bits -= step
+        step = 0
+    root = _wide_math._root(s >> (2 * step))
+    midpoint = (2 * root + 1) ** 2 << (2 * step)
+    if 4 * s > midpoint or (4 * s == midpoint and root & 1):
+        root += 1
+    return ldexp(float(root), step - bits)
 
 
 def expm1(x):

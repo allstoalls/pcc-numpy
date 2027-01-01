@@ -188,7 +188,9 @@ class _DTypeMeta(type):
 
     @property
     def _is_numeric(cls):
-        return getattr(cls, "_code", None) in _TYPES and _TYPES[cls._code][0] in "biufc"
+        return getattr(cls, "_code", None) == "\0" or (
+            getattr(cls, "_code", None) in _TYPES and _TYPES[cls._code][0] in "biufc"
+        )
 
     @property
     def _abstract(cls):
@@ -196,11 +198,11 @@ class _DTypeMeta(type):
 
     @property
     def _legacy(cls):
-        return getattr(cls, "_code", None) != "T"
+        return getattr(cls, "_code", None) not in ("T", "\0")
 
     @property
     def _parametric(cls):
-        return getattr(cls, "_code", None) in ("S", "U", "V", "m", "M", "T")
+        return getattr(cls, "_code", None) in ("S", "U", "V", "m", "M", "T", "\0")
 
     @property
     def __signature__(cls):
@@ -215,6 +217,8 @@ class _DTypeMeta(type):
                 P("copy", P.POSITIONAL_OR_KEYWORD, default=False),
                 P("kwargs", P.VAR_KEYWORD),
             ]
+        elif cls._code == "\0":
+            params = [P("scaling", P.POSITIONAL_OR_KEYWORD, default=1.0)]
         elif cls._code == "T":
             params = [
                 P("coerce", P.KEYWORD_ONLY, default=True),
@@ -430,7 +434,11 @@ class dtype(metaclass=_DTypeMeta):
                 )
             else:
                 code = "V"
-            cls = _CLASSES.get(code, dtype)
+            cls = (
+                type(spec)
+                if isinstance(spec, dtype) and code == "\0"
+                else _CLASSES.get(code, dtype)
+            )
         return object.__new__(cls)
 
     def __init__(self, spec=None, align=False, copy=False, metadata=None):
@@ -1191,6 +1199,8 @@ def _common_dtype(a, b):
     if a == b and a.fields is None and a.subdtype is None:
         return a.newbyteorder("=") if not a.isnative else a
     for custom, other in ((a, b), (b, a)):
+        if custom.kind == "\0":
+            return custom._promote(other)
         if getattr(custom.type, "_object_scalar", False):
             if other.kind == "O":
                 return dtype(object)
@@ -1309,6 +1319,9 @@ def can_cast(from_, to, casting="safe"):
         raise ValueError("invalid casting mode")
     if a == b:
         return True
+    if a.kind == "\0" or b.kind == "\0":
+        custom = a if a.kind == "\0" else b
+        return custom._can_cast(a, b, casting)
     if a.subdtype and b.subdtype:
         return a.shape == b.shape and can_cast(a.base, b.base, casting)
     if a.fields is not None and b.fields is not None:

@@ -6,6 +6,25 @@ import pcc_numpy as np
 
 
 class DTypes(unittest.TestCase):
+    def test_scaled_double_storage(self):
+        from pcc_numpy._core._multiarray_umath import _get_sfloat_dtype
+
+        scaled = _get_sfloat_dtype()
+        data = np.array([1.0, 2.0, 3.0])
+        a = data.view(scaled(3.0))
+        self.assertEqual(a.tolist(), [3.0, 6.0, 9.0])
+        a[1] = -12.0
+        self.assertEqual(data.tolist(), [1.0, -4.0, 3.0])
+        b = a[::-1].astype(scaled(-2.0))
+        self.assertEqual(b.view(float).tolist(), [-4.5, 6.0, -1.5])
+        self.assertEqual((a * b).dtype.get_scaling(), -6.0)
+        self.assertEqual((a * b).view(float).tolist(), [-4.5, -24.0, -4.5])
+        with self.assertRaises(TypeError):
+            a.astype(scaled(1.0e-320))
+        self.assertEqual(np.hypot(3.0e-323, 4.0e-323), 5.0e-323)
+        unit = 2.0**720
+        self.assertEqual(np.hypot(3 * unit, 4 * unit), 5 * unit)
+
     def test_empty_mean_warnings_and_masked_groups(self):
         import warnings
 

@@ -45,6 +45,15 @@ def comparable(a, b):
 def loop_types(name, inputs, common, requested=None):
     """Return the input calculation type and output types for one loop."""
     dt = common if requested is None else dtype(requested)
+    if dt.kind == "\0":
+        if name in LOGICAL:
+            return dtype(bool), (dtype(bool),)
+        if name == "multiply":
+            x, y = (getattr(t, "_scaling", 1.0) for t in inputs)
+            return dt, (type(dt)(x * y),)
+        if name in ("add", "hypot"):
+            return dt, (dt,)
+        raise TypeError(f"ufunc '{name}' did not contain a loop for {dt}")
     if (
         dt.kind == "O"
         and len(inputs) == 1

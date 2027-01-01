@@ -541,6 +541,17 @@ class ufunc:
             steps = elementwise_strides(shape, layouts)
             for t in temps:
                 t._strides = steps
+        results = temps
+        if dt.kind == "\0":
+            # The product carries the product of the scales. Addition and
+            # hypot need both inputs in the same units before the double loop.
+            arrays = tuple(
+                (a if name == "multiply" or a.dtype == dt else a.astype(dt)).view(float)
+                for a in arrays
+            )
+            layouts = [broadcast_strides(a.shape, a._strides, shape) for a in arrays]
+            dt = descriptor(float)
+            temps = [t.view(float) for t in results]
         streams = [
             offsets(shape, strides, a._offset)
             for a, strides in zip(arrays, layouts, strict=True)
@@ -617,7 +628,7 @@ class ufunc:
                 t._storage[dest] = _store(v, t.dtype, flags)
         report(flags, name)
         values = tuple(
-            wrap(t, o, i) for i, (t, o) in enumerate(zip(temps, outputs, strict=True))
+            wrap(t, o, i) for i, (t, o) in enumerate(zip(results, outputs, strict=True))
         )
         return values[0] if self.nout == 1 else values
 
