@@ -298,6 +298,17 @@ class Modules(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "could only read 1 elements"):
             np.load(io.BytesIO(data.getvalue()[:-1]))
 
+    def test_masked_file_override(self):
+        a = np.ma.array([[1, 2], [3, 4]], mask=[[False, True], [False, True]])
+        with TemporaryDirectory() as tmp:
+            for data in (a, a.T):
+                with self.assertRaises(NotImplementedError):
+                    np.save(Path(tmp) / "masked.npy", data)
+                buffer = io.BytesIO()
+                np.save(buffer, data)
+                buffer.seek(0)
+                self.assertEqual(np.load(buffer).tolist(), data.data.tolist())
+
     def test_npz_stream_ownership_and_object_order(self):
         buf = io.BytesIO()
         a = np.asfortranarray(np.array([[1, 2], [3, 4]], dtype=object))

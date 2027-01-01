@@ -6,6 +6,7 @@ SPDX-License-Identifier: BSD-3-Clause. See licenses/NUMPY.txt.
 """
 
 import contextlib
+import io
 import sys
 import pickle
 import weakref
@@ -312,6 +313,12 @@ def _write(f, a, allow_pickle, version=None, pickle_kwargs=None):
             raise ValueError("Object arrays cannot be saved when allow_pickle=False")
         pickle.dump(a, f, protocol=4, **(pickle_kwargs or {}))
     elif (
+        isinstance(f, (io.BufferedWriter, io.FileIO))
+        and type(a).tofile is not ndarray.tofile
+    ):
+        # Preserve subclass file semantics before taking the raw storage path.
+        (a.T if fortran else a).tofile(f)
+    elif (
         a.flags.forc
         and a._storage.pitch == a.itemsize
         and not isinstance(a._storage.raw, list)
@@ -325,7 +332,7 @@ def _write(f, a, allow_pickle, version=None, pickle_kwargs=None):
             for offset in range(start, stop, chunk):
                 f.write(view[offset : min(offset + chunk, stop)])
     else:
-        f.write(a.tobytes("F" if fortran else "C"))
+        f.write(asarray(a).tobytes("F" if fortran else "C"))
 
 
 def save(file, arr, allow_pickle=True):

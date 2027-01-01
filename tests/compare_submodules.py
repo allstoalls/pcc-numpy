@@ -717,6 +717,20 @@ class ModuleComparison(unittest.TestCase):
                 self.assertEqual(restored.tolist(), a.tolist())
                 self.assertEqual(restored.dtype, np.dtype(object))
 
+    def test_masked_npy_path_and_stream(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as directory:
+            for xp in (ref, np):
+                a = xp.ma.array([1, 2, 3], mask=[False, True, False])
+                with self.assertRaises(NotImplementedError):
+                    xp.save(Path(directory) / "data.npy", a)
+                stream = io.BytesIO()
+                xp.save(stream, a)
+                stream.seek(0)
+                self.assertEqual(xp.load(stream).tolist(), [1, 2, 3])
+
     def test_compressed_npz_cross_read(self):
         for writer, reader in ((np, ref), (ref, np)):
             with self.subTest(writer=writer.__name__):
