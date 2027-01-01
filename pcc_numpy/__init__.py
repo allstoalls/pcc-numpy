@@ -1351,4 +1351,26 @@ frompyfunc.__text_signature__ = "(func, /, nin, nout, **kwargs)"
 nested_iters.__text_signature__ = "(op, axes, flags=None, op_flags=None, op_dtypes=None, order='K', casting='safe', buffersize=0)"
 promote_types.__text_signature__ = "(type1, type2, /)"
 
+
+def __dir__():
+    """Include lazy submodules in the public namespace before first use."""
+    return sorted(
+        set(__all__)
+        | {"_core", "_NoValue", "_CopyMode"}
+        | {key for key in globals() if key.startswith("__")}
+    )
+
+
+# A public object's import path should survive internal reorganizations.
+# Avoid resolving lazy module attributes while the package is initializing.
+for _public_name in __all__:
+    _export = globals().get(_public_name)
+    if callable(_export) and getattr(_export, "__module__", "").startswith(
+        __name__ + "."
+    ):
+        _export.__module__ = (
+            __name__ + ".rec" if _public_name == "recarray" else __name__
+        )
+del _public_name, _export
+
 _sys._pcc_numpy_instance = _weakref.ref(_sys.modules[__name__])

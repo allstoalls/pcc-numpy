@@ -181,4 +181,6 @@ def set_default_printstyle(style):
     ABCPolyBase._use_unicode = _use_unicode
 
 
-from .. import test as test
+def test(*args, **kwargs):
+    from .. import test as run
+    return run(*args, **kwargs)

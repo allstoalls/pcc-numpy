@@ -436,8 +436,12 @@ def max(a, axis=None, out=None, keepdims=False, initial=_MISSING, where=True):
     )
 
 
-amin = min
-amax = max
+def amin(a, axis=None, out=None, keepdims=False, initial=_MISSING, where=True):
+    return min(a, axis=axis, out=out, keepdims=keepdims, initial=initial, where=where)
+
+
+def amax(a, axis=None, out=None, keepdims=False, initial=_MISSING, where=True):
+    return max(a, axis=axis, out=out, keepdims=keepdims, initial=initial, where=where)
 
 
 def ptp(a, axis=None, out=None, keepdims=False):

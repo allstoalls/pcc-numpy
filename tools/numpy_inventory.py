@@ -33,10 +33,20 @@ COPIES = set(
     _core/printoptions.py _utils/__init__.py _utils/_convertions.py _utils/_inspect.py
     _utils/_pep440.py _typing/_shape.py _typing/_nbit.py _typing/_char_codes.py
     _typing/_nested_sequence.py testing/_private/extbuild.py
+    lib/user_array.py f2py/symbolic.py
 """.split()
 )
 LIB_MODULE = {'__module__ = "numpy.lib"': '__module__ = "pcc_numpy.lib"'}
 RELOCATIONS = {
+    "lib/_user_array_impl.py": {
+        "from numpy._core import (": "from .. import (",
+        "from numpy._core.overrides import set_module": "from .._utils import set_module",
+        '@set_module("numpy.lib.user_array")': '@set_module("pcc_numpy.lib.user_array")',
+    },
+    "testing/print_coercion_tables.py": {
+        "import numpy as np": 'import sys\nnp = sys.modules[__package__.rpartition(".")[0]]',
+        "from numpy._core.": "from .._core.",
+    },
     "_configtool.py": {
         "from .lib._utils_impl import get_include": "from ._configuration import get_include"
     },
@@ -47,7 +57,7 @@ RELOCATIONS = {
         "import numpy as np": 'import sys\nnp = sys.modules[__package__.rpartition(".")[0]]'
     },
     "lib/mixins.py": {
-        "from numpy._core import umath as um": "from .. import _ops as um"
+        "from numpy._core import umath as um": "from .._core import umath as um"
     },
     "lib/_version.py": LIB_MODULE,
     "lib/_arrayterator_impl.py": LIB_MODULE,
@@ -77,8 +87,9 @@ RELOCATIONS["polynomial/polynomial.py"]["from numpy._core.overrides import"] = (
     "from ..core.overrides import"
 )
 RELOCATIONS["polynomial/__init__.py"] = {
-    "from numpy._pytesttester import PytestTester\n\ntest = PytestTester(__name__)\ndel PytestTester": "from .. import test as test"
+    "from numpy._pytesttester import PytestTester\n\ntest = PytestTester(__name__)\ndel PytestTester": "def test(*args, **kwargs):\n    from .. import test as run\n    return run(*args, **kwargs)"
 }
+RELOCATIONS["matrixlib/__init__.py"] = RELOCATIONS["polynomial/__init__.py"].copy()
 RELOCATIONS["testing/overrides.py"] = {
     "import numpy._core.umath as _umath": "from .. import _ops as _umath",
     "from numpy import ufunc": "from .. import ufunc",
@@ -117,6 +128,14 @@ SELECTION = [
         "write_array_header_1_0 write_array_header_2_0 _read_bytes isfileobj",
     ),
     ("_core/records", "rec/__init__", "find_duplicate"),
+    (
+        "ctypeslib/_ctypeslib",
+        "ctypeslib",
+        "_num_fromflags _flags_fromnum _ndptr _concrete_ndptr ndpointer "
+        "_ctype_ndarray _get_scalar_type_map _ctype_from_dtype_scalar "
+        "_ctype_from_dtype_subarray _ctype_from_dtype_structured _ctype_from_dtype "
+        "as_ctypes_type as_array",
+    ),
     (
         "_core/defchararray",
         "char",
@@ -592,9 +611,12 @@ def imports(tree):
 
 
 def definitions(tree):
-    return {
-        n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))
-    }
+    nodes = list(tree.body)
+    for node in tree.body:
+        # NumPy declares ctypes adapters at module scope under an import guard.
+        if isinstance(node, ast.If) and ast.unparse(node.test) == "ctypes is not None":
+            nodes.extend(node.body)
+    return {n.name: n for n in nodes if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
 
 
 def body(node):

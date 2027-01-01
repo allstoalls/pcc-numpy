@@ -15,6 +15,10 @@ def __getattr__(name):
             "complex": [np.complex64, np.complex128, np.clongdouble],
             "others": [np.void, np.str_, np.bytes_, np.bool_, np.object_],
         }
+    if name in {"_multiarray_tests", "_multiarray_umath"}:
+        from importlib import import_module
+
+        return import_module("." + name, __name__)
     if name == "umath":
         from importlib import import_module
 

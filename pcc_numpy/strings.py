@@ -152,7 +152,7 @@ def _method(name):
             return a.__array_wrap__(result)
         return result
 
-    method.__name__ = name
+    method.__name__ = method.__qualname__ = name
     return method
 
 
@@ -253,6 +253,7 @@ from ._ufunc import ufunc
 class _StringPredicate(ufunc):
     def __init__(self, name):
         super().__init__(name, 1)
+        self.__module__ = __name__
 
     @property
     def types(self):
@@ -311,3 +312,7 @@ _install_dispatch(
     globals(),
     "center capitalize decode encode expandtabs ljust lower mod multiply partition rjust rpartition swapcase title translate upper zfill".split(),
 )
+
+
+def __dir__():
+    return sorted(set(__all__) | {key for key in globals() if key.startswith("__")})

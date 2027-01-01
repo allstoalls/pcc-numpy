@@ -410,3 +410,7 @@ _install_dispatch(
         "vector_norm",
     ],
 )
+
+
+def __dir__():
+    return sorted(set(__all__) | {key for key in globals() if key.startswith("__")})

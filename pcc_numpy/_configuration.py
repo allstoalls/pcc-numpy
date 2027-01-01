@@ -100,7 +100,7 @@ def test(
     """Run the supplied unittest names or the installed smoke tests."""
     import unittest
 
-    names = tests or ["pcc_numpy.testing.test_runtime"]
+    names = tests or ["pcc_numpy.testing._runtime"]
     if isinstance(names, str):
         names = [names]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)

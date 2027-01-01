@@ -2,6 +2,35 @@
 
 CLIP, WRAP, RAISE = range(3)
 
+_flagdict = {
+    "CONTIGUOUS": 1,
+    "C_CONTIGUOUS": 1,
+    "C": 1,
+    "FORTRAN": 2,
+    "F_CONTIGUOUS": 2,
+    "F": 2,
+    "OWNDATA": 4,
+    "O": 4,
+    "ALIGNED": 256,
+    "A": 256,
+    "WRITEABLE": 1024,
+    "W": 1024,
+    "WRITEBACKIFCOPY": 8192,
+    "X": 8192,
+}
+
+
+def __getattr__(name):
+    if name == "flagsobj":
+        from .._construction import Flags
+
+        return Flags
+    from .. import _array
+
+    if not name.startswith("__") and hasattr(_array, name):
+        return getattr(_array, name)
+    raise AttributeError(name)
+
 
 def dot(a, b, out=None):
     from .._products import dot as product

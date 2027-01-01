@@ -583,3 +583,40 @@ def test_neighborhood_iterator_oob(a, outer, mode, inner, inner_mode):
         )
         results.append(_neighborhood(padded, inner, 0, inner_mode, center))
     return results
+
+
+def get_all_cast_information():
+    """Describe supported Python cast pairs for the diagnostic table.
+
+    These flags describe Python loops. The compiled extension reports its
+    own registry and may have different signatures and execution flags.
+    """
+    from .. import dtype, typecodes
+    from ._multiarray_umath import _get_castingimpl
+
+    descriptors = {type(dtype(code)): dtype(code) for code in typecodes["All"]}
+    entries = []
+    for source, a in descriptors.items():
+        for target, b in descriptors.items():
+            method = _get_castingimpl(source, target)
+            try:
+                level, _, _ = method._resolve_descriptors((a, b))
+            except (ValueError, TypeError):
+                continue
+            if level < 0:
+                continue
+            entries.append(
+                {
+                    "from": source,
+                    "to": target,
+                    # Resolution includes a numeric-loop flag above the cast level.
+                    "casting": level & ~64,
+                    "legacy": source._legacy and target._legacy and not level & 64,
+                    "requires_pyapi": True,
+                    "supports_unaligned": method._supports_unaligned,
+                    "no_floatingpoint_errors": a == b
+                    or a.kind in "biu"
+                    and b.kind in "biu",
+                }
+            )
+    return entries

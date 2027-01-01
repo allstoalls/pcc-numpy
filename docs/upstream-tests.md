@@ -178,14 +178,23 @@ but the exported snapshot cannot reflect those updates.
   for an explicit import of `_multiarray_umath`.
   This includes function-local imports. Dynamic imports and indirect
   dependencies can impose additional requirements.
-  The ctypeslib and public API files try to load native shared libraries.
-  One known failure in `_core/case_shape_base.py` is
-  `TestConcatenate.test_operator_concat`. CPython falls back to arithmetic
-  addition for these Python sequence objects. NumPy can reject sequence
-  concatenation separately. The test still expects a TypeError. Its file is
-  pending even though the block, stack and array concatenation cases pass.
-  Run with `NPY_AVAILABLE_MEM=2GiB` to use the upstream guard for the
-  separate test that builds a tuple of over two billion references.
+  The remaining cases cover three distinct contracts.
+  - `package/case_ctypeslib.py` loads `_multiarray_umath` and
+    `_multiarray_tests` as shared libraries during collection. It needs a
+    callable `forward_pointer` symbol. Python code can validate `ndpointer`
+    arguments, share ctypes buffers and describe unions without these libraries.
+  - `package/case_public_api.py` opens the test module's file with
+    `ctypes.CDLL`. It also checks imports of private modules, including the
+    upstream pytest configuration, F2PY build helpers and `linalg.lapack_lite`.
+    The package exposes the `pcc_numpy` Array API entry point. Public import
+    names and qualified names in these tests use the package prefix.
+  - One known failure in `_core/case_shape_base.py` is
+    `TestConcatenate.test_operator_concat`. CPython falls back to arithmetic
+    addition for these Python sequence objects. NumPy can reject sequence
+    concatenation separately. The test still expects a TypeError. Its file is
+    pending even though the block, stack and array concatenation cases pass.
+    Run with `NPY_AVAILABLE_MEM=2GiB` to use the upstream guard for the
+    separate test that builds a tuple of over two billion references.
 - `fixture` covers helpers and data. The archive's non-Python fixtures are
   copied byte for byte. Binary pickle fixtures are data for the upstream
   tests and are never executed by the inventory tool.

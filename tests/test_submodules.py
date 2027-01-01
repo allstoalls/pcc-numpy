@@ -12,6 +12,66 @@ from pcc_numpy.lib import recfunctions as rf
 
 
 class Modules(unittest.TestCase):
+    def test_public_imports_and_legacy_containers(self):
+        import contextlib
+        import importlib
+        from pcc_numpy.lib.user_array import container
+        from pcc_numpy.f2py import symbolic
+        from pcc_numpy.testing.print_coercion_tables import print_new_cast_table
+
+        self.assertEqual(np.asarray(container([1, 2]) + 2).tolist(), [3, 4])
+        self.assertEqual(str(symbolic.as_expr(2) + symbolic.as_expr(3)), "5")
+        self.assertIs(importlib.import_module("pcc_numpy.matrixlib").matrix, np.matrix)
+        for name in ("arrayprint", "numeric", "numerictypes", "multiarray", "lib"):
+            self.assertIs(
+                importlib.import_module("pcc_numpy.core." + name),
+                importlib.import_module("pcc_numpy._core." + name),
+            )
+        for value in (
+            np.ndarray,
+            np.min,
+            np.amax,
+            np.strings.capitalize,
+            np.char.split,
+        ):
+            module = importlib.import_module(value.__module__)
+            self.assertIs(getattr(module, value.__qualname__), value)
+        self.assertEqual(
+            {name for name in dir(np) if not name.startswith("_")},
+            {name for name in np.__all__ if not name.startswith("_")},
+        )
+        with contextlib.redirect_stdout(io.StringIO()) as text:
+            print_new_cast_table()
+        self.assertIn("Casting:", text.getvalue())
+
+    def test_ctypes_record_layouts_and_pointer_contract(self):
+        import ctypes
+
+        pointer = np.ctypeslib.ndpointer
+        x = np.zeros((2, 3), dtype="i4", order="F")
+        self.assertIs(pointer(shape=2), pointer(shape=(2,)))
+        self.assertIs(pointer(flags="FORTRAN"), pointer(flags=2))
+        self.assertEqual(pointer(flags=x.flags).from_param(x).data, x.ctypes.data)
+        self.assertRaises(TypeError, pointer(flags="C").from_param, x)
+
+        dt = np.dtype(
+            {
+                "names": ["a", "b"],
+                "formats": ["i2", "i4"],
+                "offsets": [0, 0],
+                "itemsize": 5,
+            }
+        )
+        layout = np.ctypeslib.as_ctypes_type(dt)
+        self.assertTrue(issubclass(layout, ctypes.Union))
+        self.assertEqual(ctypes.sizeof(layout), 5)
+        a = np.zeros((2, 3), dtype=dt)
+        view = pointer(dtype=dt, shape=a.shape)(a.ctypes.data).contents
+        self.assertEqual(view.shape, a.shape)
+        self.assertEqual(view.dtype, a.dtype)
+        view["a"][1, 2] = 91
+        self.assertEqual(a["a"][1, 2], 91)
+
     def test_string_overflow_slot_survives_failed_conversion(self):
         value = "界" * 40
         a = np.array(["a"], dtype="T")

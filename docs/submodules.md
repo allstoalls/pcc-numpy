@@ -68,6 +68,10 @@ np.testing.assert_allclose(matrix @ solution, rhs)
   temporary file and override utilities. The optional mypy hook resolves
   platform scalar widths when loaded by mypy. Python `ctypes` handles
   caller-requested library loading, pointers and bit-generator callbacks.
+  The ctypes adapters reuse NumPy's Python pointer cache and dtype conversion
+  logic. Array flags, shape and dtype are checked before passing a pointer.
+  A pointer alone does not keep its allocation alive. Retain the owner for
+  as long as a consumer can use the pointer.
   The `cffi` view requires the caller to have imported CFFI. Numerical
   kernels use no external computation library. The package does not ship
   a Fortran compiler or a NumPy C extension ABI.

@@ -45,6 +45,13 @@ class InventoryTests(unittest.TestCase):
             source.replace(b":numpy.", b":pcc_numpy."),
         )
 
+    def test_public_namespace_relocation(self):
+        source = b'import numpy\nmodule = "numpy." + name\ns = "import numpy; numpy."\nother = "use numpy"'
+        expected = b'import pcc_numpy, pcc_numpy as numpy\nmodule = "pcc_numpy." + name\ns = "import pcc_numpy; pcc_numpy."\nother = "use numpy"'
+        self.assertEqual(
+            inventory.numpy_upstream.relocate(source, "test_public_api"), expected
+        )
+
     def test_module_assertion_relocation(self):
         source = b"assert_equal(np.fft.fft.__module__, 'numpy.fft')"
         self.assertEqual(

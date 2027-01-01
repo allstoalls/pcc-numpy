@@ -318,7 +318,7 @@ class _Value:
         return str(self._value)
 
     def __repr__(self):
-        if type(self).__module__ != __name__:
+        if type(self).__module__ not in (__name__, __package__):
             return f"{type(self).__name__}({self._value!r})"
         if isinstance(self, bool_):
             return str(self) if _legacy() <= 125 else f"np.{self}_"
@@ -615,7 +615,7 @@ class _IntValue(_Value):
     def __repr__(self):
         from ._core.printoptions import format_options
 
-        if type(self).__module__ != __name__:
+        if type(self).__module__ not in (__name__, __package__):
             return super().__repr__()
         if format_options.get()["legacy"] <= 125:
             return str(self)

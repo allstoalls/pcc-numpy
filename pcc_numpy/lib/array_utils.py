@@ -19,3 +19,6 @@ def byte_bounds(a):
 
 
 __all__.append("byte_bounds")
+
+
+normalize_axis_index.__module__ = normalize_axis_tuple.__module__ = __name__

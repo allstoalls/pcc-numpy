@@ -62,6 +62,12 @@ class Flags:
         self._a._warn_on_write = bool(value)
 
     @property
+    def num(self):
+        from ._core.multiarray import _flagdict
+
+        return sum(_flagdict[key] for key in ("C", "F", "O", "A", "W", "X") if self[key])
+
+    @property
     def behaved(self):
         return self.aligned and self.writeable
 

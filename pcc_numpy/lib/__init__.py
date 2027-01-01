@@ -80,3 +80,7 @@ def add_newdoc(place, obj, doc, warn_on_python=True):
 __all__ += (
     "add_docstring add_newdoc introspect stride_tricks tracemalloc_domain".split()
 )
+
+
+def __dir__():
+    return sorted(set(__all__) | {key for key in globals() if key.startswith("__")})

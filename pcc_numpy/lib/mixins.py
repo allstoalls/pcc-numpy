@@ -1,7 +1,7 @@
 """
 Mixin classes for custom array types that don't inherit from ndarray.
 """
-from .. import _ops as um
+from .._core import umath as um
 
 __all__ = ['NDArrayOperatorsMixin']
 

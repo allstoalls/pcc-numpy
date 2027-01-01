@@ -1096,6 +1096,24 @@ def seed(seed=None):
         _legacy._gauss = None
 
 
+def _random_state_method(fn):
+    """Give inherited distribution methods a stable public pickle path."""
+    from functools import wraps
+
+    @wraps(fn)
+    def method(self, *args, **kwargs):
+        return fn(self, *args, **kwargs)
+
+    method.__module__ = __name__
+    method.__qualname__ = "RandomState." + fn.__name__
+    return method
+
+
+for _key, _fun in vars(Distributions).items():
+    if not _key.startswith("_") and callable(_fun) and getattr(RandomState, _key) is _fun:
+        setattr(RandomState, _key, _random_state_method(_fun))
+
+
 _legacy = RandomState()
 rand = _legacy.rand
 randn = _legacy.randn
@@ -1220,10 +1238,14 @@ sys.modules[bit_generator.__name__] = bit_generator
 # The legacy module and package functions share a single stream.
 mtrand = ModuleType(__name__ + ".mtrand")
 mtrand._rand = _legacy
-mtrand.seed = seed
+mtrand.seed = _legacy.seed
 mtrand.RandomState = RandomState
 for _name in __all__:
     _method = globals()[_name]
     if getattr(_method, "__self__", None) is _legacy:
         setattr(mtrand, _name, _method)
 sys.modules[mtrand.__name__] = mtrand
+
+
+def __dir__():
+    return sorted(set(__all__) | {"mtrand", "bit_generator", "get_bit_generator", "set_bit_generator"} | {key for key in globals() if key.startswith("__")})

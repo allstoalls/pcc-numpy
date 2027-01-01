@@ -10,6 +10,49 @@ from tools.numpy_inventory import public_rows
 
 
 class ModuleComparison(unittest.TestCase):
+    def test_public_function_identity(self):
+        def metadata(xp):
+            values = (
+                xp.ndarray,
+                xp.amax,
+                xp.amin,
+                xp.min,
+                xp.max,
+                xp.fft.fft,
+                xp.linalg.solve,
+                xp.strings.capitalize,
+                xp.recarray,
+            )
+            return [
+                (x.__name__, x.__module__.removeprefix(xp.__name__)) for x in values
+            ]
+
+        self.assertEqual(metadata(np), metadata(ref))
+
+    def test_ctypes_interchange(self):
+        import ctypes
+
+        def observe(xp):
+            class Entry(ctypes.Structure):
+                _fields_ = [("key", ctypes.c_int16), ("data", ctypes.c_int32)]
+
+            data = (Entry * 3)(Entry(1, 10), Entry(2, 20), Entry(3, 30))
+            view = xp.ctypeslib.as_array(ctypes.pointer(data[0]), shape=(3,))
+            view["data"][1] = 23
+            aligned = xp.dtype([("a", "i2"), ("b", "i4")], align=True)
+            ct = xp.ctypeslib.as_ctypes_type(aligned)
+            return (
+                data[1].data,
+                view.dtype.descr,
+                view.strides,
+                view.tolist(),
+                ctypes.sizeof(ct),
+                ct.b.offset,
+                xp.zeros((2, 3), order="F").flags.num,
+            )
+
+        self.assertEqual(observe(np), observe(ref))
+
     def test_strided_buffers_and_overlap(self):
         def observe(xp):
             a = xp.arange(80, dtype="i2")

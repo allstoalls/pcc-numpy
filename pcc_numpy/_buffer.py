@@ -244,6 +244,16 @@ def import_view(view):
         raise ValueError(
             f"{view.format!r} is not a valid PEP 3118 buffer format string"
         ) from exc
+    if dt.itemsize != view.itemsize and isinstance(view.obj, (c.Structure, c.Array)):
+        # Older ctypes format strings omit padding. Recover offsets only
+        # from an actual ctypes owner with the same fixed-size element.
+        from ._core._dtype_ctypes import dtype_from_ctypes_type
+
+        element = type(view.obj)
+        while issubclass(element, c.Array):
+            element = element._type_
+        if issubclass(element, c.Structure) and c.sizeof(element) == view.itemsize:
+            dt = dtype_from_ctypes_type(element)
     if dt.hasobject or dt.itemsize != view.itemsize:
         raise ValueError(f"buffer format {view.format!r} does not match its itemsize")
     raw, start, base = _backing(view)

@@ -442,6 +442,7 @@ def _set_op(name):
             return (asarray(vals[0]), *vals[1:])
         return ma.append(vals, masked) if append else asarray(vals)
 
+    op.__name__ = op.__qualname__ = name
     return op
 
 

@@ -108,3 +108,7 @@ _install_dispatch(
     globals(),
     ["arccos", "arcsin", "arctanh", "log", "log10", "log2", "logn", "power", "sqrt"],
 )
+
+
+def __dir__():
+    return sorted(set(__all__) | {key for key in globals() if key.startswith("__")})

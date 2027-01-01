@@ -10,7 +10,7 @@ import warnings
 
 import pytest
 
-import pcc_numpy as numpy
+import pcc_numpy, pcc_numpy as numpy
 import pcc_numpy as np
 from pcc_numpy.testing import IS_WASM
 
@@ -38,7 +38,7 @@ def check_dir(module, module_name=None):
 def test_numpy_namespace():
     # We override dir to not show these members
     allowlist = {
-        'recarray': 'numpy.rec.recarray',
+        'recarray': 'pcc_numpy.rec.recarray',
     }
     bad_results = check_dir(np)
     # pytest gives better error messages with the builtin assert than with
@@ -61,7 +61,7 @@ def test_import_lazy_import(name):
     We also test for the presence of the lazily imported modules in dir
 
     """
-    exe = (sys.executable, '-c', "import numpy; numpy." + name)
+    exe = (sys.executable, '-c', "import pcc_numpy; pcc_numpy." + name)
     result = subprocess.check_output(exe)
     assert not result
 
@@ -107,7 +107,7 @@ def test_NPY_NO_EXPORT():
 # of underscores) but should not be used.  For many of those modules the
 # current status is fine.  For others it may make sense to work on making them
 # private, to clean up our public API and avoid confusion.
-PUBLIC_MODULES = ['numpy.' + s for s in [
+PUBLIC_MODULES = ['pcc_numpy.' + s for s in [
     "ctypeslib",
     "dtypes",
     "exceptions",
@@ -143,7 +143,7 @@ PUBLIC_MODULES = ['numpy.' + s for s in [
 ]]
 if sys.version_info < (3, 12):
     PUBLIC_MODULES += [
-        'numpy.' + s for s in [
+        'pcc_numpy.' + s for s in [
             "distutils",
             "distutils.cpuinfo",
             "distutils.exec_command",
@@ -155,13 +155,13 @@ if sys.version_info < (3, 12):
 
 
 PUBLIC_ALIASED_MODULES = [
-    "numpy.char",
-    "numpy.emath",
-    "numpy.rec",
+    "pcc_numpy.char",
+    "pcc_numpy.emath",
+    "pcc_numpy.rec",
 ]
 
 
-PRIVATE_BUT_PRESENT_MODULES = ['numpy.' + s for s in [
+PRIVATE_BUT_PRESENT_MODULES = ['pcc_numpy.' + s for s in [
     "conftest",
     "core",
     "core.multiarray",
@@ -204,7 +204,7 @@ PRIVATE_BUT_PRESENT_MODULES = ['numpy.' + s for s in [
 ]]
 if sys.version_info < (3, 12):
     PRIVATE_BUT_PRESENT_MODULES += [
-        'numpy.' + s for s in [
+        'pcc_numpy.' + s for s in [
             "distutils.armccompiler",
             "distutils.fujitsuccompiler",
             "distutils.ccompiler",
@@ -277,7 +277,7 @@ def is_unexpected(name):
 if sys.version_info >= (3, 12):
     SKIP_LIST = []
 else:
-    SKIP_LIST = ["numpy.distutils.msvc9compiler"]
+    SKIP_LIST = ["pcc_numpy.distutils.msvc9compiler"]
 
 
 def test_all_modules_are_expected():
@@ -303,23 +303,23 @@ def test_all_modules_are_expected():
 # Stuff that clearly shouldn't be in the API and is detected by the next test
 # below
 SKIP_LIST_2 = [
-    'numpy.lib.math',
-    'numpy.matlib.char',
-    'numpy.matlib.rec',
-    'numpy.matlib.emath',
-    'numpy.matlib.exceptions',
-    'numpy.matlib.math',
-    'numpy.matlib.linalg',
-    'numpy.matlib.fft',
-    'numpy.matlib.random',
-    'numpy.matlib.ctypeslib',
-    'numpy.matlib.ma',
+    'pcc_numpy.lib.math',
+    'pcc_numpy.matlib.char',
+    'pcc_numpy.matlib.rec',
+    'pcc_numpy.matlib.emath',
+    'pcc_numpy.matlib.exceptions',
+    'pcc_numpy.matlib.math',
+    'pcc_numpy.matlib.linalg',
+    'pcc_numpy.matlib.fft',
+    'pcc_numpy.matlib.random',
+    'pcc_numpy.matlib.ctypeslib',
+    'pcc_numpy.matlib.ma',
 ]
 if sys.version_info < (3, 12):
     SKIP_LIST_2 += [
-        'numpy.distutils.log.sys',
-        'numpy.distutils.log.logging',
-        'numpy.distutils.log.warnings',
+        'pcc_numpy.distutils.log.sys',
+        'pcc_numpy.distutils.log.logging',
+        'pcc_numpy.distutils.log.warnings',
     ]
 
 
@@ -366,7 +366,7 @@ def test_all_modules_are_expected_2():
 
         return members
 
-    unexpected_members = find_unexpected_members("numpy")
+    unexpected_members = find_unexpected_members("pcc_numpy")
     for modname in PUBLIC_MODULES:
         unexpected_members.extend(find_unexpected_members(modname))
 
@@ -417,7 +417,7 @@ def test_api_importable():
             if not check_importable(module_name):
                 # Nasty hack to avoid new FreeBSD failures. This
                 # is only needed for NumPy 2.4.x, so go with it
-                if not module_name == 'numpy.distutils.msvccompiler':
+                if not module_name == 'pcc_numpy.distutils.msvccompiler':
                     module_names.append(module_name)
 
     if module_names:
@@ -453,14 +453,14 @@ def test_array_api_entry_point():
         return
 
     try:
-        ep = next(ep for ep in xp_eps if ep.name == "numpy")
+        ep = next(ep for ep in xp_eps if ep.name == "pcc_numpy")
     except StopIteration:
         if numpy_in_sitepackages:
             msg = "'numpy' not in array_api entry points"
             raise AssertionError(msg) from None
         return
 
-    if ep.value == 'numpy.array_api':
+    if ep.value == 'pcc_numpy.array_api':
         # Looks like the entrypoint for the current numpy build isn't
         # installed, but an older numpy is also installed and hence the
         # entrypoint is pointing to the old (no longer existing) location.
@@ -517,7 +517,7 @@ def test_core_shims_coherence():
         if (
             member_name.startswith("_")
             or member_name in ["tests", "strings"]
-            or f"numpy.{member_name}" in PUBLIC_ALIASED_MODULES
+            or f"pcc_numpy.{member_name}" in PUBLIC_ALIASED_MODULES
         ):
             continue
 
@@ -541,7 +541,7 @@ def test_core_shims_coherence():
                 submodule_member = getattr(submodule, submodule_member_name)
 
                 core_submodule = __import__(
-                    f"numpy.core.{submodule_name}",
+                    f"pcc_numpy.core.{submodule_name}",
                     fromlist=[submodule_member_name]
                 )
 
@@ -589,9 +589,9 @@ def test_functions_single_location():
             # first check if we got a module
             if (
                 inspect.ismodule(member) and  # it's a module
-                "numpy" in member.__name__ and  # inside NumPy
+                "pcc_numpy" in member.__name__ and  # inside NumPy
                 not member_name.startswith("_") and  # not private
-                "numpy._core" not in member.__name__ and  # outside _core
+                "pcc_numpy._core" not in member.__name__ and  # outside _core
                 # not a legacy or testing module
                 member_name not in ["f2py", "ma", "testing", "tests"] and
                 member not in visited_modules  # not visited yet
@@ -627,14 +627,14 @@ def test_functions_single_location():
                             "power",  # np.pow
                             "transpose",  # np.permute_dims
                         ] and
-                        module.__name__ == "numpy"
+                        module.__name__ == "pcc_numpy"
                     ):
                         continue
                     # skip trimcoef from numpy.polynomial as it is
                     # duplicated by design.
                     if (
                         member.__name__ == "trimcoef" and
-                        module.__name__.startswith("numpy.polynomial")
+                        module.__name__.startswith("pcc_numpy.polynomial")
                     ):
                         continue
 
@@ -647,12 +647,12 @@ def test_functions_single_location():
                         "greater_equal",
                         "less",
                         "less_equal",
-                    ) and module.__name__ == "numpy.strings":
+                    ) and module.__name__ == "pcc_numpy.strings":
                         continue
 
                     # numpy.char reexports all numpy.strings functions for
                     # backwards-compatibility
-                    if module.__name__ == "numpy.char":
+                    if module.__name__ == "pcc_numpy.char":
                         continue
 
                     # function is present in more than one location!
@@ -683,9 +683,9 @@ def test___module___attribute():
             # first check if we got a module
             if (
                 inspect.ismodule(member) and  # it's a module
-                "numpy" in member.__name__ and  # inside NumPy
+                "pcc_numpy" in member.__name__ and  # inside NumPy
                 not member_name.startswith("_") and  # not private
-                "numpy._core" not in member.__name__ and  # outside _core
+                "pcc_numpy._core" not in member.__name__ and  # outside _core
                 # not in a skip module list
                 member_name not in [
                     "char", "core", "f2py", "ma", "lapack_lite", "mrecords",
@@ -707,20 +707,20 @@ def test___module___attribute():
                 if member.__name__ in (
                     "add", "equal", "not_equal", "greater", "greater_equal",
                     "less", "less_equal",
-                ) and module.__name__ == "numpy.strings":
+                ) and module.__name__ == "pcc_numpy.strings":
                     continue
 
                 # recarray and record are exported in np and np.rec
                 if (
-                    (member.__name__ == "recarray" and module.__name__ == "numpy") or
-                    (member.__name__ == "record" and module.__name__ == "numpy.rec")
+                    (member.__name__ == "recarray" and module.__name__ == "pcc_numpy") or
+                    (member.__name__ == "record" and module.__name__ == "pcc_numpy.rec")
                 ):
                     continue
 
                 # ctypeslib exports ctypes c_long/c_longlong
                 if (
                     member.__name__ in ("c_long", "c_longlong") and
-                    module.__name__ == "numpy.ctypeslib"
+                    module.__name__ == "pcc_numpy.ctypeslib"
                 ):
                     continue
 
@@ -779,10 +779,10 @@ def test___qualname___and___module___attribute():
             # first check if we got a module
             if (
                 inspect.ismodule(member) and  # it's a module
-                "numpy" in member.__name__ and  # inside NumPy
+                "pcc_numpy" in member.__name__ and  # inside NumPy
                 not member_name.startswith("_") and  # not private
                 member_name not in {"tests", "typing"} and  # type names don't match
-                "numpy._core" not in member.__name__ and  # outside _core
+                "pcc_numpy._core" not in member.__name__ and  # outside _core
                 member not in visited_modules  # not visited yet
             ):
                 modules_queue.append(member)

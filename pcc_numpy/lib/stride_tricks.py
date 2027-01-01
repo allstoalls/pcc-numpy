@@ -127,3 +127,7 @@ def _broadcast_shape(*args):
         b = broadcast_to(0, b.shape)
         b = np.broadcast(b, *args[pos : (pos + 63)])
     return b.shape
+
+
+def __dir__():
+    return sorted(set(__all__) | {key for key in globals() if key.startswith("__")})

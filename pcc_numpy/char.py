@@ -69,6 +69,7 @@ def _split(name):
 
         return _s._string_op(split_one, a, *args, dtype=object)
 
+    method.__name__ = method.__qualname__ = name
     return method
 
 
@@ -407,6 +408,7 @@ def _comparison(name):
     def compare(x1, x2):
         return asnarray(getattr(_s, name)(_s.rstrip(x1), _s.rstrip(x2)))
 
+    compare.__name__ = compare.__qualname__ = name
     return compare
 
 
@@ -419,3 +421,7 @@ less_equal = _comparison("less_equal")
 
 
 compare_chararrays.__text_signature__ = "(a1, a2, cmp, rstrip)"
+
+
+def __dir__():
+    return sorted(set(__all__) | {key for key in globals() if key.startswith("__")})

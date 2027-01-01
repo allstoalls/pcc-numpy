@@ -163,7 +163,14 @@ def relocate(data, source_stem=None):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             # Map executable module names and distribution entry points.
             value = node.value
-            if source_stem == "test_scripts":
+            if source_stem == "test_public_api":
+                # Namespace checks construct paths for importlib, eval,
+                # subprocesses and public module identity comparisons.
+                if value == "numpy" or value.startswith("numpy."):
+                    value = "pcc_" + value
+                elif value == "import numpy; numpy.":
+                    value = "import pcc_numpy; pcc_numpy."
+            elif source_stem == "test_scripts":
                 value = {"-mnumpy.f2py": "-mpcc_numpy.f2py", "f2py": "pcc-f2py"}.get(
                     value, value
                 )
@@ -369,11 +376,15 @@ def relocate(data, source_stem=None):
                 start = starts[alias.lineno - 1] + alias.col_offset
                 replacement = MODULES.get(alias.name, "pcc_" + alias.name)
                 if not alias.asname:
-                    replacement += (
-                        " as numpy"
-                        if replacement == "pcc_numpy"
-                        else ", pcc_numpy as numpy"
-                    )
+                    if source_stem == "test_public_api" and alias.name == "numpy":
+                        # eval() needs the package name as well as the source alias.
+                        replacement += ", pcc_numpy as numpy"
+                    else:
+                        replacement += (
+                            " as numpy"
+                            if replacement == "pcc_numpy"
+                            else ", pcc_numpy as numpy"
+                        )
                 edits.append((start, start + len(alias.name), replacement.encode()))
     for start, stop, text in sorted(edits, reverse=True):
         data = data[:start] + text + data[stop:]

@@ -67,9 +67,10 @@ core/records.py	python-port	records	._utils,numpy._core	__getattr__
 core/shape_base.py	python-port	index	._utils,numpy._core	__getattr__
 core/umath.py	python-port	ufunc	._utils,numpy._core	__getattr__
 ctypeslib/__init__.py	python-port	abi	._ctypeslib	-
-ctypeslib/_ctypeslib.py	python-port	abi	numpy,numpy._core._internal,numpy._core.multiarray,numpy._utils	_concrete_ndptr,_flags_fromnum,_ndptr,_num_fromflags,ndpointer
+ctypeslib/_ctypeslib.py	selected	abi	numpy,numpy._core._internal,numpy._core.multiarray,numpy._utils	as_ctypes
 dtypes.py	python-port	dtype	numpy	_add_dtype_helper
 exceptions.py	copied	package	-	-
+f2py/symbolic.py	copied	f2py	-	-
 fft/__init__.py	python-port	fft	._helper,._pocketfft,numpy._pytesttester	-
 fft/_helper.py	selected	fft	numpy._core,numpy._core.overrides	_fftshift_dispatcher
 fft/_pocketfft.py	selected	fft	._pocketfft_umath,numpy._core,numpy.lib.array_utils	_fft_dispatcher,_fftn_dispatcher
@@ -93,7 +94,7 @@ lib/_stride_tricks_impl.py	selected	index	numpy,numpy._core.numeric,numpy._core.
 lib/_twodim_base_impl.py	selected	lib	numpy,numpy._core,numpy._core._multiarray_umath,numpy._core.numeric,numpy._core.overrides,numpy.lib._stride_tricks_impl	_diag_dispatcher,_flip_dispatcher,_min_int,_trilu_dispatcher,_trilu_indices_form_dispatcher,_vander_dispatcher
 lib/_type_check_impl.py	selected	lib	._ufunclike_impl,numpy._core,numpy._core.numeric,numpy._utils	_common_type_dispatcher,_imag_dispatcher,_is_type_dispatcher,_nan_to_num_dispatcher,_real_dispatcher,_real_if_close_dispatcher,iscomplexobj,isrealobj
 lib/_ufunclike_impl.py	selected	ufunc	numpy._core.numeric,numpy._core.overrides	_dispatcher
-lib/_user_array_impl.py	python-port	lib	numpy._core,numpy._core.overrides	container
+lib/_user_array_impl.py	relocated	lib	numpy._core,numpy._core.overrides	-
 lib/_utils_impl.py	selected	lib	numpy,numpy._core,numpy._core._multiarray_umath,numpy._utils	_Deprecate,_get_indent,_info,_makenamedict,_opt_info,_split_line,deprecate,deprecate_with_doc
 lib/_version.py	relocated	lib	-	-
 lib/array_utils.py	python-port	lib	._array_utils_impl	-
@@ -104,7 +105,7 @@ lib/npyio.py	python-port	io	._npyio_impl	-
 lib/recfunctions.py	selected	records	numpy,numpy._core.overrides,numpy.lib._iotools,numpy.ma,numpy.ma.mrecords	_append_fields_dispatcher,_apply_along_fields_dispatcher,_assign_fields_by_name_dispatcher,_common_stride,_drop_fields_dispatcher,_find_duplicates_dispatcher,_fix_defaults,_fix_output,_get_fields_and_offsets,_izip_fields,_izip_fields_flat,_izip_records,_join_by_dispatcher,_keep_fields,_merge_arrays_dispatcher,_rec_append_fields_dispatcher,_rec_drop_fields_dispatcher,_rec_join_dispatcher,_recursive_fill_fields_dispatcher,_rename_fields_dispatcher,_repack_fields_dispatcher,_require_fields_dispatcher,_stack_arrays_dispatcher,_structured_to_unstructured_dispatcher,_unstructured_to_structured_dispatcher
 lib/scimath.py	python-port	lib	._scimath_impl	-
 lib/stride_tricks.py	python-port	index	._stride_tricks_impl	-
-lib/user_array.py	python-port	lib	._user_array_impl	-
+lib/user_array.py	copied	lib	._user_array_impl	-
 linalg/__init__.py	python-port	linalg	._linalg,numpy._pytesttester	-
 linalg/_linalg.py	selected	linalg	numpy,numpy._core,numpy._globals,numpy._typing,numpy._utils,numpy.lib._twodim_base_impl,numpy.lib.array_utils,numpy.linalg	EigResult,EighResult,QRResult,SVDResult,SlogdetResult,_assert_finite,_assert_stacked_2d,_cholesky_dispatcher,_commonType,_complexType,_cond_dispatcher,_cross_dispatcher,_diagonal_dispatcher,_eigvalsh_dispatcher,_is_empty_2d,_lstsq_dispatcher,_matmul_dispatcher,_matrix_norm_dispatcher,_matrix_power_dispatcher,_matrix_rank_dispatcher,_matrix_transpose_dispatcher,_multidot_dispatcher,_norm_dispatcher,_outer_dispatcher,_pinv_dispatcher,_qr_dispatcher,_raise_linalgerror_eigenvalues_nonconvergence,_raise_linalgerror_lstsq,_raise_linalgerror_nonposdef,_raise_linalgerror_qr,_raise_linalgerror_singular,_raise_linalgerror_svd_nonconvergence,_realType,_solve_dispatcher,_svd_dispatcher,_svdvals_dispatcher,_tensordot_dispatcher,_tensorinv_dispatcher,_tensorsolve_dispatcher,_to_native_byte_order,_trace_dispatcher,_unary_dispatcher,_vecdot_dispatcher,_vector_norm_dispatcher,transpose
 ma/__init__.py	python-port	ma	.core,.extras,numpy._pytesttester	-
@@ -113,7 +114,7 @@ ma/extras.py	selected	ma	.core,numpy,numpy.lib._function_base_impl,numpy.lib._in
 ma/mrecords.py	selected	ma	numpy,numpy.ma	_checknames,_get_fieldmask,_guessvartypes,_mrreconstruct,openfile
 ma/testutils.py	relocated	ma	.core,numpy,numpy._core.umath,numpy.testing	-
 matlib.py	selected	matrix	numpy,numpy.matrixlib.defmatrix	-
-matrixlib/__init__.py	python-port	matrix	.defmatrix,numpy._pytesttester	-
+matrixlib/__init__.py	relocated	matrix	.defmatrix,numpy._pytesttester	-
 matrixlib/defmatrix.py	selected	matrix	numpy._core.numeric,numpy._utils,numpy.linalg	_convert_from_string,_from_string
 polynomial/__init__.py	relocated	polynomial	._polybase,.chebyshev,.hermite,.hermite_e,.laguerre,.legendre,.polynomial,numpy._pytesttester	-
 polynomial/_polybase.py	relocated	polynomial	.polyutils,numpy	-
@@ -131,5 +132,6 @@ strings/__init__.py	python-port	strings	numpy._core.strings	-
 testing/_private/extbuild.py	copied	package	-	-
 testing/_private/utils.py	selected	package	numpy,numpy._core,numpy._core.numerictypes,numpy.distutils.misc_util,numpy.linalg._umath_linalg	_Dummy
 testing/overrides.py	relocated	package	numpy,numpy._core.overrides,numpy._core.umath,numpy.lib	-
+testing/print_coercion_tables.py	relocated	dtype	numpy,numpy._core._multiarray_tests,numpy._core.numerictypes	-
 typing/__init__.py	python-port	typing	numpy._pytesttester,numpy._typing,numpy._typing._add_docstring	__dir__,__getattr__
 typing/mypy_plugin.py	selected	typing	numpy	_get_c_intp_name,_get_extended_precision_list

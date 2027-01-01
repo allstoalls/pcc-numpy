@@ -6,6 +6,14 @@
 import io
 import warnings
 
+__all__ = [
+    "ARRAY_ALIGN", "BUFFER_SIZE", "EXPECTED_KEYS", "GROWTH_AXIS_MAX_DIGITS",
+    "MAGIC_LEN", "MAGIC_PREFIX", "descr_to_dtype", "drop_metadata",
+    "dtype_to_descr", "header_data_from_array_1_0", "isfileobj", "magic",
+    "open_memmap", "read_array", "read_array_header_1_0", "read_array_header_2_0",
+    "read_magic", "write_array", "write_array_header_1_0", "write_array_header_2_0",
+]
+
 MAGIC_PREFIX = b"\x93NUMPY"
 MAGIC_LEN = len(MAGIC_PREFIX) + 2
 ARRAY_ALIGN = 64
@@ -383,3 +391,7 @@ def read_array_header_1_0(fp, max_header_size=_MAX_HEADER_SIZE):
 def read_array_header_2_0(fp, max_header_size=_MAX_HEADER_SIZE):
     """Read an array header from a filelike object using the 2.0 file format"""
     return _read_array_header(fp, version=(2, 0), max_header_size=max_header_size)
+
+
+def __dir__():
+    return sorted(set(__all__) | {key for key in globals() if key.startswith("__")})

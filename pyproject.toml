@@ -16,6 +16,9 @@ dependencies = []
 pcc-numpy-config = "pcc_numpy._configtool:main"
 pcc-f2py = "pcc_numpy.f2py.__main__:main"
 
+[project.entry-points.array_api]
+pcc_numpy = "pcc_numpy"
+
 [project.entry-points.pkg_config]
 pcc_numpy = "pcc_numpy._core.lib.pkgconfig"
 

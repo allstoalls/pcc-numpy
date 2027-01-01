@@ -1128,7 +1128,7 @@ core/shape_base.py	python-port	index	339
 core/umath.py	python-port	ufunc	319
 ctypeslib/__init__.py	python-port	abi	193
 ctypeslib/__init__.pyi	type-contract	abi	367
-ctypeslib/_ctypeslib.py	python-port	abi	19079
+ctypeslib/_ctypeslib.py	selected	abi	19079
 ctypeslib/_ctypeslib.pyi	type-contract	abi	8295
 distutils/__init__.py	tooling	distutils	2074
 distutils/__init__.pyi	tooling	distutils	119
@@ -1306,7 +1306,7 @@ f2py/rules.pyi	tooling	f2py	1307
 f2py/setup.cfg	tooling	f2py	48
 f2py/src/fortranobject.c	tooling	f2py	46456
 f2py/src/fortranobject.h	tooling	f2py	5823
-f2py/symbolic.py	tooling	f2py	53310
+f2py/symbolic.py	copied	f2py	53310
 f2py/symbolic.pyi	tooling	f2py	6064
 f2py/tests/__init__.py	reference-test	f2py	329
 f2py/tests/src/abstract_interface/foo.f90	reference-test	f2py	658
@@ -1495,7 +1495,7 @@ lib/_type_check_impl.py	selected	lib	19914
 lib/_type_check_impl.pyi	type-contract	lib	9694
 lib/_ufunclike_impl.py	selected	ufunc	6014
 lib/_ufunclike_impl.pyi	type-contract	ufunc	1714
-lib/_user_array_impl.py	python-port	lib	8026
+lib/_user_array_impl.py	relocated	lib	8026
 lib/_user_array_impl.pyi	type-contract	lib	9268
 lib/_utils_impl.py	selected	lib	23499
 lib/_utils_impl.pyi	type-contract	lib	724
@@ -1550,7 +1550,7 @@ lib/tests/test_twodim_base.py	reference-test	lib	18925
 lib/tests/test_type_check.py	reference-test	lib	14796
 lib/tests/test_ufunclike.py	reference-test	ufunc	3015
 lib/tests/test_utils.py	reference-test	lib	2374
-lib/user_array.py	python-port	lib	63
+lib/user_array.py	copied	lib	63
 lib/user_array.pyi	type-contract	lib	53
 linalg/__init__.py	python-port	linalg	2076
 linalg/__init__.pyi	type-contract	linalg	1016
@@ -1615,7 +1615,7 @@ ma/testutils.py	relocated	ma	10213
 ma/testutils.pyi	type-contract	ma	2290
 matlib.py	selected	matrix	10638
 matlib.pyi	type-contract	package	9731
-matrixlib/__init__.py	python-port	matrix	243
+matrixlib/__init__.py	relocated	matrix	243
 matrixlib/__init__.pyi	type-contract	matrix	88
 matrixlib/defmatrix.py	selected	matrix	30875
 matrixlib/defmatrix.pyi	type-contract	matrix	11066
@@ -1774,7 +1774,7 @@ testing/_private/utils.py	selected	package	98720
 testing/_private/utils.pyi	reference-test	package	13225
 testing/overrides.py	relocated	package	2134
 testing/overrides.pyi	reference-test	package	396
-testing/print_coercion_tables.py	reference-test	dtype	6286
+testing/print_coercion_tables.py	relocated	dtype	6286
 testing/print_coercion_tables.pyi	reference-test	dtype	820
 testing/tests/__init__.py	reference-test	package	0
 testing/tests/test_utils.py	reference-test	package	79701

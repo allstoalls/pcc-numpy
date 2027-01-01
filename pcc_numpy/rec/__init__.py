@@ -234,3 +234,7 @@ def array(
     if len(obj) and isinstance(obj[0], tuple):
         return fromrecords(obj, **opts)
     return fromarrays(obj, **opts)
+
+
+def __dir__():
+    return sorted(set(__all__) | {key for key in globals() if key.startswith("__")})
