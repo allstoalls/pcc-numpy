@@ -366,6 +366,10 @@ def polyfit(x, y, deg, rcond=None, full=False, w=None, cov=False):
 class _MaskedConcatenator:
     def __getitem__(self, key):
         keys = key if isinstance(key, tuple) else (key,)
+        if isinstance(keys[0], str):
+            if len(keys) == 1:
+                raise ma.MAError("matrix construction from a string is unavailable")
+            return ma.array(np.r_[key])
         return ma.concatenate(
             [np.r_[v] if isinstance(v, slice) else atleast_1d(v) for v in keys]
         )

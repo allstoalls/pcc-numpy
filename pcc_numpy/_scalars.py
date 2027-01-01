@@ -2,6 +2,11 @@
 
 
 class generic:
+    def __array__(self, dtype=None, copy=None):
+        from ._array import asarray
+
+        return asarray(self, dtype, copy=copy)
+
     def __class_getitem__(cls, key):
         from types import GenericAlias
         from ._time import datetime64
@@ -234,6 +239,10 @@ class _Value:
         return bool(self._value)
 
     def __str__(self):
+        if isinstance(self, inexact):
+            from ._printing import scalar_string
+
+            return scalar_string(self._value, self.dtype)
         return str(self._value)
 
     def __repr__(self):
@@ -437,7 +446,7 @@ class _IntValue(_Value):
     def _comparison(self, other, method):
         if isinstance(other, _Value):
             other = other.item()
-        if not isinstance(other, (int, float, complex)):
+        if not isinstance(other, Number):
             return NotImplemented
         return bool_(method(self._value, other))
 
@@ -548,6 +557,12 @@ class complex64(_Value, complexfloating):
 
 
 class float64(floating, float):
+    def __str__(self):
+        return repr(float(self))
+
+    def __repr__(self):
+        return f"np.float64({self!s})"
+
     def __new__(cls, value=0):
         if isinstance(value, (tuple, list)):
             from ._array import array
@@ -675,7 +690,12 @@ class longdouble(_Value, floating):
     """Real scalar in the platform long double layout."""
 
     def __new__(cls, value=0):
-        result = super().__new__(cls, value)
+        try:
+            result = super().__new__(cls, value)
+        except OverflowError:
+            if not isinstance(value, int):
+                raise
+            return super().__new__(cls, float("-inf") if value < 0 else float("inf"))
         if (
             isinstance(value, str)
             and abs(result.item()) == float("inf")

@@ -46,7 +46,7 @@ from pcc_numpy import (
     unwrap,
     vectorize,
 )
-from pcc_numpy import normalize_axis_tuple
+from pcc_numpy._axes import normalize_axis_tuple
 from pcc_numpy.exceptions import AxisError
 from pcc_numpy.random import rand
 from pcc_numpy.testing import (

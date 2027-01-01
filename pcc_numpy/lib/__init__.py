@@ -14,6 +14,10 @@ __all__ = [
 
 
 def __getattr__(name):
+    if name == "_nanfunctions_impl":
+        from importlib import import_module
+
+        return import_module("._nanfunctions_impl", __name__)
     if name == "_index_tricks_impl":
         from .. import _index_helpers
 

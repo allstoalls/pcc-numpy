@@ -296,7 +296,7 @@ class TestCasting:
                         assert from_dt is from_res
                         assert to_dt is to_res
 
-    @pytest.mark.filterwarnings("ignore::numpy.exceptions.ComplexWarning")
+    @pytest.mark.filterwarnings("ignore::pcc_numpy.exceptions.ComplexWarning")
     @pytest.mark.parametrize("from_dt", simple_dtype_instances())
     def test_simple_direct_casts(self, from_dt):
         """
@@ -832,7 +832,7 @@ class TestCasting:
             np.typecodes["AllInteger"] + np.typecodes["AllFloat"])
     @pytest.mark.parametrize("from_dtype",
             np.typecodes["AllInteger"] + np.typecodes["AllFloat"])
-    @pytest.mark.filterwarnings("ignore::numpy.exceptions.ComplexWarning")
+    @pytest.mark.filterwarnings("ignore::pcc_numpy.exceptions.ComplexWarning")
     def test_same_value_overflow(self, from_dtype, to_dtype):
         if from_dtype == to_dtype:
             return
@@ -921,7 +921,7 @@ class TestCasting:
             s1_66.astype(to_dtype, casting='same_value')
 
     @pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
-    @pytest.mark.filterwarnings("ignore::numpy.exceptions.ComplexWarning")
+    @pytest.mark.filterwarnings("ignore::pcc_numpy.exceptions.ComplexWarning")
     @pytest.mark.filterwarnings("ignore::RuntimeWarning")
     def test_same_value_naninf(self, value):
         # These work, but may trigger FPE warnings on macOS
@@ -939,7 +939,7 @@ class TestCasting:
         with pytest.raises(ValueError):
             np.array([value], dtype=np.float32).astype(np.int64, casting='same_value')
 
-    @pytest.mark.filterwarnings("ignore::numpy.exceptions.ComplexWarning")
+    @pytest.mark.filterwarnings("ignore::pcc_numpy.exceptions.ComplexWarning")
     def test_same_value_complex(self):
         arr = np.array([complex(1, 1)], dtype=np.cdouble)
         # This works

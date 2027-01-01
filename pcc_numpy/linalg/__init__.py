@@ -243,6 +243,10 @@ def cross(x1, x2, /, *, axis=-1):
 
 def matrix_power(a, n):
     """Raise a square matrix to the (integer) power `n`."""
+    from .._classes import matrix
+
+    if isinstance(a, matrix):
+        return a**n
     a = asanyarray(a)
     _assert_stacked_square(a)
     try:

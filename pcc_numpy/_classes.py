@@ -23,6 +23,8 @@ def _adopt(obj, a):
 class matrix(ndarray):
     """A two-dimensional array with matrix product semantics for *."""
 
+    _wraps_slices = True
+
     def __array_finalize__(self, obj):
         if self.ndim < 2:
             self._strides = (0,) * (2 - self.ndim) + self._strides
@@ -52,6 +54,32 @@ class matrix(ndarray):
         if a.ndim != 2:
             raise ValueError("matrix must be two-dimensional")
         _adopt(self, a)
+
+    def view(self, dtype=None, type=None):
+        import builtins
+
+        if type is None and not (
+            isinstance(dtype, builtins.type) and issubclass(dtype, ndarray)
+        ):
+            type = matrix
+        return self.A.view(dtype, type)
+
+    def __reduce__(self):
+        return matrix, (self.tolist(), self.dtype)
+
+    def __setitem__(self, key, value):
+        # Integer column indexing preserves a column when reading a
+        # matrix but the corresponding base array target is one-dimensional.
+        if (
+            isinstance(key, tuple)
+            and len(key) == 2
+            and isinstance(key[0], slice)
+            and isinstance(key[1], int)
+        ):
+            source = asarray(value)
+            if source.ndim == 2 and source.shape[1] == 1:
+                value = source[:, 0]
+        super().__setitem__(key, value)
 
     def __getitem__(self, key):
         x = super().__getitem__(key)
@@ -129,6 +157,17 @@ class matrix(ndarray):
     def __matmul__(self, other):
         return asmatrix(dot(self.A, other))
 
+    def __rpow__(self, other):
+        return NotImplemented
+
+    def __ipow__(self, n):
+        self[:] = self**n
+        return self
+
+    def __imul__(self, other):
+        self[:] = self * other
+        return self
+
     def __pow__(self, n):
         from ._grid import eye
 
@@ -151,6 +190,25 @@ class matrix(ndarray):
         return x if axis is None or out is not None else asmatrix(x)
 
 
+def _matrix_method(name):
+    from functools import wraps
+
+    method = getattr(ndarray, name)
+
+    @wraps(method)
+    def apply(self, *args, **kwargs):
+        result = method(self.A, *args, **kwargs)
+        return asmatrix(result)
+
+    return apply
+
+
+for _name in (
+    "argsort byteswap clip compress conj conjugate copy cumprod cumsum dot flatten ravel repeat reshape round squeeze swapaxes transpose trace"
+).split():
+    setattr(matrix, _name, _matrix_method(_name))
+
+
 def asmatrix(data, dtype=None):
     if isinstance(data, matrix) and (dtype is None or data.dtype == dtype):
         return data
@@ -160,7 +218,7 @@ def asmatrix(data, dtype=None):
 def bmat(obj, ldict=None, gdict=None):
     if isinstance(obj, str):
         frame = sys._getframe(1)
-        local = frame.f_locals if ldict is None else ldict
+        local = frame.f_locals if gdict is None else ldict
         global_ = frame.f_globals if gdict is None else gdict
 
         def resolve(k):
@@ -233,6 +291,8 @@ class record(generic):
 
 
 class recarray(ndarray):
+    _wraps_slices = True
+
     def __init__(
         self,
         shape,

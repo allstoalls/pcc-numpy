@@ -195,6 +195,10 @@ def reduce(f, array, axis, dtype, out, keepdims, initial, where):
     if count == 0 and start is _MISSING:
         raise ValueError(f"empty reduction with no identity for {f.__name__}")
     result = ndarray(_shape(a, axes, keepdims), dt)
+    if dest is not None and result.shape != dest.shape:
+        raise ValueError(
+            f"output shape does not match reduction operation {f.__name__}"
+        )
     flags = set()
     pairwise = (
         f is ops.add
@@ -323,6 +327,9 @@ def _stats(
         if dtype is not None
         else (descriptor(float) if a.dtype.kind in "biu" else a.dtype.newbyteorder("="))
     )
+    if skip_nan and a.dtype.kind in "fc":
+        if dt.kind not in "fc" or out is not None and out.dtype.kind not in "fc":
+            raise TypeError("inexact input requires an inexact dtype and output")
     if kind != "mean" and dtype is None:
         dt = dt.component
     work = descriptor("f") if dt.char == "e" and dtype is None else dt
@@ -364,7 +371,7 @@ def _stats(
         warnings.warn(
             "Mean of empty slice"
             if kind == "mean"
-            else "Degrees of freedom <= 0 for slice",
+            else "Degrees of freedom <= 0 for slice.",
             RuntimeWarning,
             stacklevel=3,
         )
@@ -379,7 +386,7 @@ def _ddof(ddof, correction):
     if correction is None:
         return ddof
     if ddof != 0:
-        raise ValueError("ddof and correction cannot be supplied together")
+        raise ValueError("ddof and correction can't be provided simultaneously.")
     return correction
 
 
@@ -440,7 +447,11 @@ def _arg(a, axis, out, keepdims, largest, skip_nan):
     if axis is not None and isinstance(axis, tuple):
         raise TypeError("expected a single axis")
     if builtins.any(a.shape[i] == 0 for i in axes):
-        raise ValueError("attempt to get an index of an empty sequence")
+        raise ValueError(
+            "attempt to get argmax of an empty sequence"
+            if largest
+            else "attempt to get argmin of an empty sequence"
+        )
     result = ndarray(_shape(a, axes, keepdims), int)
     for i, values in enumerate(_groups(a, axes, True)):
         index = -1
@@ -515,7 +526,7 @@ def cumulative_prod(x, /, *, axis=None, dtype=None, out=None, include_initial=Fa
     return _cum(ops.multiply, x, axis, dtype, out, include_initial, False)
 
 
-def _replace_nan(a, replacement):
+def _without_nan(a, replacement):
     source = a
     a = asarray(a)
     if a.dtype.kind not in "fc":
@@ -527,20 +538,24 @@ def _replace_nan(a, replacement):
     return source.__array_wrap__(a) if isinstance(source, ndarray) else a
 
 
-def nansum(a, *args, **kwargs):
-    return sum(_replace_nan(a, 0), *args, **kwargs)
+def nansum(
+    a, axis=None, dtype=None, out=None, keepdims=False, initial=_MISSING, where=True
+):
+    return sum(_without_nan(a, 0), axis, dtype, out, keepdims, initial, where)
 
 
-def nanprod(a, *args, **kwargs):
-    return prod(_replace_nan(a, 1), *args, **kwargs)
+def nanprod(
+    a, axis=None, dtype=None, out=None, keepdims=False, initial=_MISSING, where=True
+):
+    return prod(_without_nan(a, 1), axis, dtype, out, keepdims, initial, where)
 
 
-def nancumsum(a, *args, **kwargs):
-    return cumsum(_replace_nan(a, 0), *args, **kwargs)
+def nancumsum(a, axis=None, dtype=None, out=None):
+    return cumsum(_without_nan(a, 0), axis, dtype, out)
 
 
-def nancumprod(a, *args, **kwargs):
-    return cumprod(_replace_nan(a, 1), *args, **kwargs)
+def nancumprod(a, axis=None, dtype=None, out=None):
+    return cumprod(_without_nan(a, 1), axis, dtype, out)
 
 
 def nanmin(a, axis=None, out=None, keepdims=False, initial=_MISSING, where=True):
@@ -609,6 +624,7 @@ def nanstd(
 
 def _median(a, axis, out, keepdims, skip_nan):
     from ._sorting import _permutation, order_key
+    from ._time import NAT
 
     source = a
     a = asarray(a)
@@ -617,16 +633,20 @@ def _median(a, axis, out, keepdims, skip_nan):
     result = ndarray(
         _shape(a, axes, keepdims), float if a.dtype.kind in "biu" else a.dtype
     )
+    if not a.size and result.size:
+        warnings.warn("Mean of empty slice", RuntimeWarning, stacklevel=3)
     for j, group in enumerate(_groups(a, axes, True)):
         numbers = []
         for x in group:
-            if x != x:
+            if x != x or (a.dtype.kind in "mM" and x == NAT):
                 if skip_nan:
                     continue
                 numbers = [nan]
                 break
             numbers.append(x)
         n = len(numbers)
+        if not n and a.size and skip_nan:
+            warnings.warn("All-NaN slice encountered", RuntimeWarning, stacklevel=3)
         if n:
             lo, hi = (n - 1) // 2, n // 2
             indices = _permutation([key(x) for x in numbers], "select", [lo, hi])
@@ -672,3 +692,84 @@ def average(a, axis=None, weights=None, returned=False, *, keepdims=False):
     value = ops.divide(sum(product, axis, keepdims=keepdims), scale)
     value = _finish_reduction(source, asarray(value), axis, None)
     return (value, scale) if returned else value
+
+
+# NumPy 2.4.4, numpy/lib/_nanfunctions_impl.py. See licenses/NUMPY.txt.
+# Copyright (c) 2005-2025, NumPy Developers. All rights reserved.
+# SPDX-License-Identifier: BSD-3-Clause
+import sys
+
+np = sys.modules[__package__]
+
+
+def _nan_mask(a, out=None):
+    """
+    Parameters
+    ----------
+    a : array-like
+        Input array with at least 1 dimension.
+    out : ndarray, optional
+        Alternate output array in which to place the result.  The default
+        is ``None``; if provided, it must have the same shape as the
+        expected output and will prevent the allocation of a new array.
+
+    Returns
+    -------
+    y : bool ndarray or True
+        A bool array where ``np.nan`` positions are marked with ``False``
+        and other positions are marked with ``True``. If the type of ``a``
+        is such that it can't possibly contain ``np.nan``, returns ``True``.
+    """
+    # we assume that a is an array for this private function
+
+    if a.dtype.kind not in "fc":
+        return True
+
+    y = np.isnan(a, out=out)
+    y = np.invert(y, out=y)
+    return y
+
+
+def _replace_nan(a, val):
+    """
+    If `a` is of inexact type, make a copy of `a`, replace NaNs with
+    the `val` value, and return the copy together with a boolean mask
+    marking the locations where NaNs were present. If `a` is not of
+    inexact type, do nothing and return `a` together with a mask of None.
+
+    Note that scalars will end up as array scalars, which is important
+    for using the result as the value of the out argument in some
+    operations.
+
+    Parameters
+    ----------
+    a : array-like
+        Input array.
+    val : float
+        NaN values are set to val before doing the operation.
+
+    Returns
+    -------
+    y : ndarray
+        If `a` is of inexact type, return a copy of `a` with the NaNs
+        replaced by the fill value, otherwise return `a`.
+    mask: {bool, None}
+        If `a` is of inexact type, return a boolean mask marking locations of
+        NaNs, otherwise return None.
+
+    """
+    a = np.asanyarray(a)
+
+    if a.dtype == np.object_:
+        # object arrays do not support `isnan` (gh-9009), so make a guess
+        mask = np.not_equal(a, a, dtype=bool)
+    elif issubclass(a.dtype.type, np.inexact):
+        mask = np.isnan(a)
+    else:
+        mask = None
+
+    if mask is not None:
+        a = np.array(a, subok=True, copy=True)
+        np.copyto(a, val, where=mask)
+
+    return a, mask

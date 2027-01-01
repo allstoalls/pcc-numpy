@@ -37,6 +37,11 @@ GROUPS = {
         matrixlib/interaction matrixlib/regression ma/deprecations
         package/numpy_version
     """.split(),
+    "storage": """
+        _core/print _core/longdouble _core/memmap _core/scalarprint _core/dlpack
+        lib/_datasource matrixlib/defmatrix matrixlib/masked_matrix ma/subclassing
+        _core/casting_floatingpoint_errors lib/nanfunctions lib/index_tricks
+    """.split(),
     "scalars": """
         _core/nep50_promotions _core/protocols _core/scalar_ctors ma/regression
         package/_all__ lib/regression typing/runtime
@@ -72,7 +77,7 @@ MODULES = {
     "numpy._core.overrides": "pcc_numpy.core.overrides",
     "numpy.lib._arraypad_impl": "pcc_numpy._padding",
     "numpy.lib._function_base_impl": "pcc_numpy._functions",
-    "numpy.lib._index_tricks_impl": "pcc_numpy._index_helpers",
+    "numpy.lib._index_tricks_impl": "pcc_numpy",
     "numpy.lib._nanfunctions_impl": "pcc_numpy._reductions",
     "numpy.lib._npyio_impl": "pcc_numpy._io",
     "numpy.lib._stride_tricks_impl": "pcc_numpy.lib.stride_tricks",
@@ -95,7 +100,35 @@ def relocate(data):
             name = node.module.encode()
             start = data.index(name, start)
             replacement = MODULES.get(node.module, "pcc_" + node.module)
+            if node.module == "numpy._core.numeric" and all(
+                x.name in ("normalize_axis_tuple", "normalize_axis_index")
+                for x in node.names
+            ):
+                replacement = "pcc_numpy._axes"
             edits.append((start, start + len(name), replacement.encode()))
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "filterwarnings"
+        ):
+            # pytest resolves a fully-qualified warning class by import.
+            for arg in node.args:
+                if (
+                    isinstance(arg, ast.Constant)
+                    and isinstance(arg.value, str)
+                    and "::numpy.exceptions." in arg.value
+                ):
+                    start = starts[arg.lineno - 1] + arg.col_offset
+                    stop = starts[arg.end_lineno - 1] + arg.end_col_offset
+                    edits.append(
+                        (
+                            start,
+                            stop,
+                            data[start:stop].replace(
+                                b"::numpy.exceptions.", b"::pcc_numpy.exceptions."
+                            ),
+                        )
+                    )
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 if not (alias.name == "numpy" or alias.name.startswith("numpy.")):
@@ -143,6 +176,22 @@ def candidates(files):
             yield name, path, data
 
 
+def native_imports(tree):
+    """List explicit imports of native NumPy helpers, including local imports."""
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(a.name for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            names.add(node.module)
+            names.update(node.module + "." + a.name for a in node.names)
+    return sorted(
+        name
+        for name in names
+        if re.fullmatch(r"numpy\._core\._(?:\w+_tests|multiarray_umath|simd)", name)
+    )
+
+
 def inventory(files, write=False):
     locations = {}
     groups = dict(selected_tests())
@@ -160,7 +209,15 @@ def inventory(files, write=False):
     table = io.StringIO()
     rows = csv.writer(table, delimiter="\t", lineterminator="\n")
     rows.writerow(
-        ["source", "definitions", "target", "source_sha256", "target_sha256", "group"]
+        [
+            "source",
+            "definitions",
+            "target",
+            "source_sha256",
+            "target_sha256",
+            "group",
+            "native_imports",
+        ]
     )
     for path, data in sorted(files.items()):
         if (
@@ -169,11 +226,14 @@ def inventory(files, write=False):
             and re.match(r"test.*\.py$", Path(path).name)
         ):
             count = "-"
+            native = []
             if path.endswith(".py"):
+                tree = ast.parse(data)
+                native = native_imports(tree)
                 count = sum(
                     isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
                     and n.name.startswith("test")
-                    for n in ast.walk(ast.parse(data))
+                    for n in ast.walk(tree)
                 )
             location = locations.get(path)
             target = ROOT / location if location else None
@@ -191,6 +251,7 @@ def inventory(files, write=False):
                     hashlib.sha256(data).hexdigest(),
                     hashlib.sha256(target.read_bytes()).hexdigest() if target else "-",
                     group,
+                    ",".join(native) or "-",
                 ]
             )
     return table.getvalue()

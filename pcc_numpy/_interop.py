@@ -1,64 +1,179 @@
-"""Read CPU DLPack tensor metadata. No external computational kernels."""
+"""CPU DLPack exchange. ctypes describes the two capsule layouts only.
 
-from ._array import ndarray
+The protocol definitions are in NumPy 2.4.4, _core/src/common/dlpack/dlpack.h.
+An unused capsule releases its owner on destruction. A consumer that renames
+the capsule instead calls the managed tensor's deleter when finished.
+"""
+
+import ctypes as c
+import weakref
+
 from ._dtype import dtype as descriptor
 from ._io import frombuffer
-from ._layout import size_of
+from ._layout import check_size, size_of
+
+
+class Device(c.Structure):
+    _fields_ = [("type", c.c_int32), ("id", c.c_int32)]
+
+
+class Type(c.Structure):
+    _fields_ = [("code", c.c_uint8), ("bits", c.c_uint8), ("lanes", c.c_uint16)]
+
+
+class Tensor(c.Structure):
+    _fields_ = [
+        ("data", c.c_void_p),
+        ("device", Device),
+        ("ndim", c.c_int32),
+        ("dtype", Type),
+        ("shape", c.POINTER(c.c_int64)),
+        ("strides", c.POINTER(c.c_int64)),
+        ("byte_offset", c.c_uint64),
+    ]
+
+
+_Deleter = c.CFUNCTYPE(None, c.c_void_p)
+
+
+class Managed(c.Structure):
+    _fields_ = [("tensor", Tensor), ("context", c.c_void_p), ("deleter", _Deleter)]
+
+
+class Versioned(c.Structure):
+    _fields_ = [
+        ("major", c.c_uint32),
+        ("minor", c.c_uint32),
+        ("context", c.c_void_p),
+        ("deleter", _Deleter),
+        ("flags", c.c_uint64),
+        ("tensor", Tensor),
+    ]
+
+
+# Capsule names must live as long as any capsule that refers to them.
+_NAMES = (b"dltensor", b"dltensor_versioned")
+_USED = (b"used_dltensor", b"used_dltensor_versioned")
+_CODES = {"i": 0, "u": 1, "f": 2, "c": 5, "b": 6}
+_new = c.PYFUNCTYPE(c.py_object, c.c_void_p, c.c_char_p, c.c_void_p)(
+    ("PyCapsule_New", c.pythonapi)
+)
+_valid = c.PYFUNCTYPE(c.c_int, c.c_void_p, c.c_char_p)(
+    ("PyCapsule_IsValid", c.pythonapi)
+)
+_pointer = c.PYFUNCTYPE(c.c_void_p, c.c_void_p, c.c_char_p)(
+    ("PyCapsule_GetPointer", c.pythonapi)
+)
+_rename = c.PYFUNCTYPE(c.c_int, c.c_void_p, c.c_char_p)(
+    ("PyCapsule_SetName", c.pythonapi)
+)
+_exports = {}
+
+
+@_Deleter
+def _release(address, owners=_exports):
+    owners.pop(address, None)
+
+
+@c.PYFUNCTYPE(None, c.c_void_p)
+def _destroy(capsule, valid=_valid, pointer=_pointer, names=_NAMES, owners=_exports):
+    for name in names:
+        if valid(capsule, name):
+            owners.pop(pointer(capsule, name), None)
+            break
+
+
+def export(a, *, stream, max_version, dl_device, copy):
+    if stream is not None:
+        raise RuntimeError("CPU tensors do not support streams")
+    if dl_device not in (None, (1, 0)):
+        raise BufferError("only the CPU device is supported")
+    if copy is not None and type(copy) is not bool:
+        raise ValueError("copy must be True, False or None")
+    if copy:
+        a = a.copy("K")
+    new = max_version is not None and max_version >= (1, 0)
+    if not new and not a.flags.writeable:
+        raise BufferError("legacy DLPack cannot signal read-only memory")
+    kind = a.dtype.kind
+    if (
+        kind not in _CODES
+        or not a.dtype.isnative
+        or (kind in "fc" and a.dtype.component.itemsize > 8)
+    ):
+        raise BufferError("expected a native-endian numeric DLPack dtype")
+    if any(n > 1 and stride % a.itemsize for n, stride in zip(a.shape, a.strides)):
+        raise BufferError("strides must be multiples of itemsize")
+    vector = c.c_int64 * a.ndim
+    dims = vector(*a.shape)
+    strides = vector(*(s // a.itemsize for s in a.strides))
+    kind = Type(_CODES[kind], a.itemsize * 8, 1)
+    tensor = Tensor(a.ctypes.data, Device(1, 0), a.ndim, kind, dims, strides, 0)
+    flags = int(not a.flags.writeable) | (2 if copy else 0)
+    record = (
+        Versioned(1, 0, None, _release, flags, tensor)
+        if new
+        else Managed(tensor, None, _release)
+    )
+    address = c.addressof(record)
+    # Pin the backing storage separately. Mutations of the Python array
+    # must never invalidate the address held by an external consumer.
+    _exports[address] = (record, a, memoryview(a._storage.raw))
+    try:
+        return _new(address, _NAMES[new], _destroy)
+    except BaseException:
+        _exports.pop(address, None)
+        raise
 
 
 def from_dlpack(x, /, *, device=None, copy=None):
-    """Read an exported CPU DLTensor. The unconsumed capsule owns the allocation.
-
-    The ctypes declarations describe the DLPack ABI. All arithmetic and array
-    operations use the same Python storage and loops as ordinary arrays.
-    """
+    """Import CPU data, keeping its managed tensor alive until the last view."""
     if device not in (None, "cpu"):
         raise ValueError("only CPU tensors are supported")
-    if isinstance(x, ndarray):
-        if copy:
-            return x.copy()
-        view = x.view()
-        view._storage = x._storage.toreadonly()
-        return view
     if x.__dlpack_device__()[0] != 1:
         raise BufferError("a CPU tensor is required")
-    import ctypes
+    try:
+        capsule = x.__dlpack__(max_version=(1, 0))
+    except TypeError:
+        capsule = x.__dlpack__()
+    versioned = bool(_valid(id(capsule), _NAMES[1]))
+    if not versioned and not _valid(id(capsule), _NAMES[0]):
+        raise ValueError("expected an unused DLPack capsule")
+    address = _pointer(id(capsule), _NAMES[versioned])
+    managed = (Versioned if versioned else Managed).from_address(address)
+    if versioned and managed.major != 1:
+        raise BufferError("unsupported DLPack version")
+    readonly = not versioned or bool(managed.flags & 1)
+    if address in _exports:
+        # An array exported by this package already has an owning Python
+        # buffer. Keep its identity for overlap checks and lifetime tracking.
+        from ._array import ndarray
 
-    class Device(ctypes.Structure):
-        _fields_ = [("type", ctypes.c_int32), ("id", ctypes.c_int32)]
-
-    class Type(ctypes.Structure):
-        _fields_ = [
-            ("code", ctypes.c_uint8),
-            ("bits", ctypes.c_uint8),
-            ("lanes", ctypes.c_uint16),
-        ]
-
-    class Tensor(ctypes.Structure):
-        _fields_ = [
-            ("data", ctypes.c_void_p),
-            ("device", Device),
-            ("ndim", ctypes.c_int32),
-            ("dtype", Type),
-            ("shape", ctypes.POINTER(ctypes.c_int64)),
-            ("strides", ctypes.POINTER(ctypes.c_int64)),
-            ("byte_offset", ctypes.c_uint64),
-        ]
-
-    capsule = x.__dlpack__()
-    read = ctypes.PYFUNCTYPE(ctypes.c_void_p, ctypes.py_object, ctypes.c_char_p)(
-        ("PyCapsule_GetPointer", ctypes.pythonapi)
-    )
-    tensor = Tensor.from_address(read(capsule, b"dltensor"))
+        source = _exports[address][1]
+        result = ndarray._view(
+            source, source.shape, source._strides, source._offset, subok=False
+        )
+        result._base = source
+        _rename(id(capsule), _USED[versioned])
+        managed.deleter(address)
+        if copy:
+            return result.copy("K")
+        if readonly:
+            result._storage = source._storage.toreadonly()
+        return result
+    tensor = managed.tensor
     if tensor.device.type != 1 or not 0 <= tensor.ndim <= 64 or tensor.dtype.lanes != 1:
         raise BufferError("unsupported tensor metadata")
     kind = {0: "i", 1: "u", 2: "f", 5: "c", 6: "b"}.get(tensor.dtype.code)
     if not kind or tensor.dtype.bits not in (8, 16, 32, 64, 128):
         raise BufferError("unsupported dtype")
     dt = descriptor(kind + str(tensor.dtype.bits // 8))
+    if tensor.ndim and not tensor.shape:
+        raise BufferError("missing tensor shape")
     shape = tuple(tensor.shape[i] for i in range(tensor.ndim))
     if any(n < 0 for n in shape):
         raise BufferError("invalid tensor shape")
+    check_size(shape, dt.itemsize)
     from ._layout import c_strides
 
     steps = (
@@ -73,14 +188,18 @@ def from_dlpack(x, /, *, device=None, copy=None):
         raise BufferError("missing tensor storage")
     start = (tensor.data or 0) + tensor.byte_offset + low * dt.itemsize
     raw = (
-        (ctypes.c_ubyte * (span * dt.itemsize)).from_address(start)
+        (c.c_ubyte * (span * dt.itemsize)).from_address(start)
         if span
-        else (ctypes.c_ubyte * 0)()
+        else (c.c_ubyte * 0)()
     )
-    raw._owner = capsule
+    # Transfer ownership only after validating the metadata and span.
+    _rename(id(capsule), _USED[versioned])
+    if managed.deleter:
+        weakref.finalize(raw, managed.deleter, address)
     base = frombuffer(raw, dt)
     view = base._view(shape, steps, -low if span else 0)
     if copy:
         return view.copy("K")
-    view._storage = base._storage.toreadonly()
+    if readonly:
+        view._storage = base._storage.toreadonly()
     return view

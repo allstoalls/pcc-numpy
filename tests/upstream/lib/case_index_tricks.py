@@ -1,7 +1,7 @@
 import pytest
 
 import pcc_numpy as np
-from pcc_numpy._index_helpers import (
+from pcc_numpy import (
     c_,
     diag_indices,
     diag_indices_from,

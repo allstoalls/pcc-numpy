@@ -9,6 +9,16 @@ from ._storage import Buffer
 
 
 class ArrayMethods:
+    def __dlpack_device__(self):
+        return (1, 0)
+
+    def __dlpack__(self, *, stream=None, max_version=None, dl_device=None, copy=None):
+        from ._interop import export
+
+        return export(
+            self, stream=stream, max_version=max_version, dl_device=dl_device, copy=copy
+        )
+
     def __buffer__(self, flags, /):
         """Expose live storage to memoryview on Python 3.12 and later."""
         # memoryview.cast cannot express complex and object formats.

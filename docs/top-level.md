@@ -57,9 +57,11 @@ results. Examples include the following.
   `f2py` provide subsets of their respective modules. Namespace members are
   tracked separately in the inventory. `np.test()` runs the installed smoke
   tests. Run the repository tests for broader coverage.
-- `from_dlpack` reads CPU tensor metadata and holds the exporter alive while
-  views exist. It uses standard-library `ctypes` to read legacy CPython
-  capsules. File-backed arrays use `mmap`. Numerical loops run in Python.
+- CPU DLPack imports and exports use standard-library `ctypes` to describe
+  legacy and version 1.0 CPython capsules. The recipient retains the
+  allocation until its last view is released. Versioned imports preserve
+  the read-only flag. Legacy imports are read-only. File-backed arrays
+  use `mmap`. Numerical loops run in Python.
 - `f2py.run_main` can read simple Fortran subroutine declarations and emit a
   signature with `-h`. It does not compile Fortran extensions. The include
   directories document the current boundary. No NumPy C API headers or

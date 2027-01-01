@@ -16,6 +16,92 @@ from ._elementary import finite, signbit
 np = sys.modules[__package__]
 
 
+def _shortest(value, width):
+    """Significand and base-ten exponent of a positive binary value."""
+    from ._extended import _quotient, _pack, WideFloat
+
+    if not value:
+        return "0", 0
+    if isinstance(value, WideFloat):
+        n, d = value.as_integer_ratio()
+        # Bound log10 using the bit length, then compare exact integers.
+        e = (n.bit_length() - d.bit_length()) * 30103 // 100000
+        while n * 10 ** max(0, -e) < d * 10 ** max(0, e):
+            e -= 1
+        while n * 10 ** max(0, -e - 1) >= d * 10 ** max(0, e + 1):
+            e += 1
+        for places in range(-e, 38 - e):
+            num = n * 10 ** max(0, places)
+            den = d * 10 ** max(0, -places)
+            closest = _quotient(num, den)
+            # At a power of two the two rounding intervals differ.
+            for v in (closest, closest + (1 if closest * den < num else -1)):
+                if (
+                    _pack(
+                        v * 10 ** max(0, -places), 10 ** max(0, places), value.precision
+                    )
+                    == value.bits
+                ):
+                    return str(v).rstrip("0"), len(str(v)) - places - 1
+        raise ArithmeticError("cannot format a finite long double")
+    text = repr(value)
+    if width in (2, 4):
+        for n in range(1, 6 if width == 2 else 10):
+            text = format(value, f".{n}g")
+            if rounded(float(text), width) == value:
+                break
+    mantissa, _, power = text.partition("e")
+    integer, _, fraction = mantissa.partition(".")
+    digits = integer + fraction
+    exponent = len(integer) - 1 + int(power or 0)
+    return digits.strip("0") or "0", exponent - len(digits) + len(digits.lstrip("0"))
+
+
+def _check_length(*lengths):
+    if any(x is not None and x > 32768 for x in lengths):
+        raise RuntimeError("Float formatting result too large")
+
+
+def _place_decimal(digits, exponent):
+    if exponent < 0:
+        return "0." + "0" * (-exponent - 1) + digits
+    i = exponent + 1
+    return digits[:i].ljust(i, "0") + "." + digits[i:]
+
+
+def scalar_string(value, dt):
+    """Use the shortest round-tripping decimal for each real component."""
+    width = dt.component.itemsize
+    threshold = (
+        16 if format_options.get()["legacy"] <= 202 else {2: 3, 4: 6}.get(width, 16)
+    )
+
+    def component(x, complex_part=False):
+        if not finite(x):
+            return str(float(x))
+        sign = "-" if signbit(x) else ""
+        digits, e = _shortest(abs(x), width)
+        if e >= threshold or e < -4:
+            return sign + _place_decimal(digits, 0).rstrip(".") + f"e{e:+03d}"
+        text = _place_decimal(digits, e)
+        if text.endswith("."):
+            text = text[:-1] if complex_part else text + "0"
+        return sign + text
+
+    if dt.kind == "c":
+        im = component(value.imag, True)
+        if value.real == 0 and not signbit(value.real):
+            return im + "j"
+        return (
+            "("
+            + component(value.real, True)
+            + ("" if im.startswith("-") else "+")
+            + im
+            + "j)"
+        )
+    return component(value)
+
+
 def _decimal(x, precision, unique, trim, sign, min_digits, scientific, fractional=True):
     if trim not in ("k", ".", "0", "-"):
         raise ValueError("invalid trim option")
@@ -27,44 +113,49 @@ def _decimal(x, precision, unique, trim, sign, min_digits, scientific, fractiona
         min_digits < 0 or precision is not None and min_digits > precision
     ):
         raise ValueError("invalid minimum digits")
+    from ._extended import WideFloat, _quotient
+
+    _check_length(precision, min_digits)
+    if not fractional and precision == 0:
+        raise ValueError("precision must be positive when fractional=False")
     width = getattr(x, "itemsize", 8)
-    x = float(x)
+    x = x.item() if isinstance(x, np.generic) else x
+    if not isinstance(x, WideFloat):
+        x = float(x)
     prefix = "-" if signbit(x) and x == x else "+" if sign and x == x else ""
     if not finite(x):
         return prefix + ("nan" if x != x else "inf"), 0
     x = abs(x)
-    text = repr(x)
-    if unique and width in (2, 4):
-        # Python repr uses the precision of a double. For a narrow float
-        # stop as soon as reading the decimal back gives the same bits.
-        for n in range(1, 6 if width == 2 else 10):
-            text = format(x, f".{n}g")
-            if rounded(float(text), width) == x:
-                break
-    mantissa, _, power = text.partition("e")
-    integer, _, fraction = mantissa.partition(".")
-    digits = integer + fraction
-    exponent = len(integer) - 1 + int(power or 0)
-    zeros = len(digits) - len(digits.lstrip("0"))
-    exponent = exponent - zeros if x else 0
-    digits = digits.lstrip("0").rstrip("0") or "0"
-    places = precision
-    if not fractional and precision is not None:
-        places = precision - exponent - 1
-    if scientific:
-        places = len(digits) - 1 if precision is None else precision
-        if unique:
-            places = min(places, len(digits) - 1)
-        text, power = format(x, f".{places}e").split("e")
-        exponent = int(power)
-    else:
-        if places is None:
-            places = max(0, len(digits) - exponent - 1)
-        if unique:
-            places = min(places, max(0, len(digits) - exponent - 1))
-        if places < 0:
-            x = round(x, places)
-        text = format(x, f".{max(0, places)}f")
+    digits, exponent = _shortest(x, width)
+    # The precision bounds the number of digits. min_digits can request
+    # a more precise representation than the shortest round trip.
+    if x and (scientific or not fractional):
+        n, d = x.as_integer_ratio()
+        if n * 10 ** max(0, -exponent) < d * 10 ** max(0, exponent) and not unique:
+            exponent -= 1
+    shift = 1 if scientific else exponent + 1 if fractional else 0
+    needed = len(digits)
+    if min_digits is not None:
+        needed = max(needed, min_digits + shift)
+    if precision is not None:
+        needed = min(needed, precision + shift) if unique else precision + shift
+    if not unique or needed != len(digits):
+        n, d = x.as_integer_ratio()
+        places = needed - exponent - 1
+        v = _quotient(n * 10 ** max(0, places), d * 10 ** max(0, -places))
+        if v:
+            digits = str(v)
+            exponent = len(digits) - places - 1
+        else:
+            digits = "0"
+            exponent = 0
+    text = _place_decimal(digits, 0 if scientific else exponent)
+    if not unique and trim == "k":
+        places = (
+            precision if scientific or fractional else max(0, precision - exponent - 1)
+        )
+        head, _, tail = text.partition(".")
+        text = head + "." + tail.ljust(places, "0")
     head, _, tail = text.partition(".")
     if unique or trim != "k":
         tail = tail.rstrip("0")
@@ -87,6 +178,7 @@ def format_float_positional(
     pad_right=None,
     min_digits=None,
 ):
+    _check_length(pad_left, pad_right)
     text, _ = _decimal(x, precision, unique, trim, sign, min_digits, False, fractional)
     head, _, tail = text.partition(".")
     return (
@@ -106,9 +198,10 @@ def format_float_scientific(
     exp_digits=None,
     min_digits=None,
 ):
+    _check_length(pad_left, exp_digits)
     text, exponent = _decimal(x, precision, unique, trim, sign, min_digits, True)
     text = " " * max(0, (pad_left or 0) - len(text.partition(".")[0])) + text
-    if not finite(float(x)):
+    if text.strip().lstrip("+-") in ("nan", "inf"):
         return text
     return (
         text

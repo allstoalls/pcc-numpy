@@ -523,10 +523,30 @@ class TopLevelComparison(unittest.TestCase):
                 0,
             )
 
+    def test_dlpack_export_and_release(self):
+        import gc
+        import weakref
+
+        for dtype in ("i4", "u1", "c16", "f8", "?"):
+            with self.subTest(dtype=dtype):
+                a = np.arange(12).astype(dtype).reshape(3, 4)[:, ::-1]
+                holder = weakref.ref(a)
+                b = ref.from_dlpack(a)
+                self.assertEqual(b.strides, a.strides)
+                self.assertEqual(b.tolist(), a.tolist())
+                b[0, 0] = 0
+                self.assertEqual(a.item(0, 0), 0)
+                del a
+                gc.collect()
+                self.assertIsNotNone(holder())
+                del b
+                gc.collect()
+                self.assertIsNone(holder())
+
     def test_dlpack_keeps_exporter_alive(self):
         a = ref.arange(12, dtype="f8").reshape(3, 4)[:, ::-1]
         b = np.from_dlpack(a)
-        self.assertFalse(b.flags.writeable)
+        self.assertEqual(b.flags.writeable, ref.from_dlpack(a).flags.writeable)
         self.assertEqual(b.strides, a.strides)
         a[0, 1] = 58
         expected = a.copy()

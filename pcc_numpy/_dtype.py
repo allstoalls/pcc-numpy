@@ -530,6 +530,10 @@ class dtype:
         if k == "b":
             return bool(value)
         if k in "mM":
+            if casting and isinstance(value, float) and not -_INF < value < _INF:
+                from ._time import NAT
+
+                return NAT
             return int(self.type(value, self.unit))
         if k == "U":
             return (value.decode("ascii") if isinstance(value, bytes) else str(value))[
@@ -577,6 +581,49 @@ class dtype:
         if self.kind in "OVT":
             return value
         return self.type(value)
+
+
+def cast_for_write(dt, value, flags, *, casting=False):
+    """Cast one assigned element and accumulate IEEE exceptions for the write."""
+    if dt.kind not in "iufc":
+        return dt.convert(value, casting)
+    scalar = isinstance(value, s.generic)
+    if scalar:
+        value = value.item()
+        casting = True
+    if dt.kind in "iu" and (casting or scalar):
+        real = value.real if isinstance(value, complex) else value
+        if isinstance(real, float) and not -_INF < real < _INF:
+            flags.add("invalid")
+            # Narrow integer casts pass through a machine integer first.
+            width = max(dt.itemsize * 8, 32)
+            if real != real:
+                v = 0
+            elif real < 0:
+                v = 0 if dt.kind == "u" else -(1 << (width - 1))
+            else:
+                v = (1 << (width - (dt.kind == "i"))) - 1
+            return dt.convert(v, True)
+    result = dt.convert(value, casting)
+    if dt.kind == "f" and abs(result) == _INF:
+        original = value.real if isinstance(value, complex) else value
+        if isinstance(original, (bytes, str)):
+            original = float(original)
+        if -_INF < original < _INF:
+            flags.add("over")
+    if dt.kind == "c" and (abs(result.real) == _INF or abs(result.imag) == _INF):
+        original = complex(value) if isinstance(value, (str, bytes)) else value
+        if (
+            abs(result.real) == _INF
+            and -_INF < original.real < _INF
+            or abs(result.imag) == _INF
+            and -_INF < original.imag < _INF
+        ):
+            flags.add("over")
+    return result
+
+
+_INF = float("inf")
 
 
 def infer_scalar(value):

@@ -134,6 +134,15 @@ class WideFloat(float):
     def as_integer_ratio(self):
         return self.n, self.d
 
+    def __str__(self):
+        from ._printing import scalar_string
+        from ._dtype import dtype
+
+        return scalar_string(self, dtype("g"))
+
+    def __repr__(self):
+        return str(self)
+
     def __bool__(self):
         return True
 

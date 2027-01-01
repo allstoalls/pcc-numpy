@@ -35,7 +35,7 @@ def _parse(s, dt):
     if dt.kind in "iu":
         return int(s)
     if dt.kind == "f":
-        return float(s)
+        return dt.convert(s)
     if dt.kind == "c":
         return complex(s)
     return dt.convert(s)

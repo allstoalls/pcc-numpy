@@ -141,6 +141,9 @@ def _inputs(name, args, arrays, dt, casting):
 def _cast(x, source, dt, name, index):
     if source.kind in "mM" and dt.kind in "mM":
         return rescale(x, source.unit, dt.unit, source.kind == "M")
+    if name in ("equal", "not_equal") and source.kind == "S" and dt.kind == "U":
+        # Byte strings and Unicode have distinct equality domains.
+        return x
     if (name == "ldexp" and index == 1) or (
         name in COMPARISONS and source.kind in "iu" and dt.kind in "iu"
     ):

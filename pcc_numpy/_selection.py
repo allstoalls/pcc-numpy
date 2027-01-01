@@ -8,7 +8,8 @@ SPDX-License-Identifier: BSD-3-Clause
 from ._advanced import coordinates
 from ._array import arange, asarray, ndarray
 from ._axes import normalize_axis_index
-from ._dtype import can_cast, result_type
+from ._dtype import can_cast, result_type, cast_for_write
+from ._errors import report
 from ._layout import (
     broadcast_shape,
     broadcast_strides,
@@ -200,6 +201,7 @@ def copyto(dst, src, casting="same_kind", where=True):
         source = source.copy()
     if dst._storage.raw is mask._storage.raw:
         mask = mask.copy()
+    flags = set()
     for j, i, k in zip(
         _positions(dst, dst.shape),
         _positions(source, dst.shape),
@@ -207,7 +209,14 @@ def copyto(dst, src, casting="same_kind", where=True):
         strict=True,
     ):
         if mask._storage[k]:
-            dst._storage[j] = _convert(source._storage[i], source.dtype, dst.dtype)
+            x = source._storage[i]
+            if source.dtype.kind in "mM" and dst.dtype.kind in "mM":
+                v = _convert(x, source.dtype, dst.dtype)
+            else:
+                v = cast_for_write(dst.dtype, x, flags, casting=True)
+            dst._storage[j] = v
+    if flags:
+        report(flags, "cast")
 
 
 def _mode(mode):
@@ -392,15 +401,22 @@ def _steps(shape, order):
 
 
 def ravel_multi_index(multi_index, dims, mode="raise", order="C"):
+    from ._layout import check_size
+
     shape = normalize_shape(dims)
+    check_size(shape, 1)
     if len(multi_index) != len(shape):
         raise ValueError("one coordinate array per dimension is required")
     modes = (mode,) * len(shape) if isinstance(mode, str) else tuple(mode)
     if len(modes) != len(shape):
         raise ValueError("expected one boundary mode per axis")
+    if any(isinstance(k, (tuple, list)) and not k for k in multi_index):
+        raise TypeError(
+            "indices must be integral: the provided empty sequence was inferred as float"
+        )
     arrays = [asarray(k) for k in multi_index]
     if any(a.dtype.kind not in "iu" for a in arrays):
-        raise TypeError("only integer coordinates are permitted")
+        raise TypeError("only int indices permitted")
     result = ndarray(broadcast_shapes(*(a.shape for a in arrays)), int)
     for a, n, step, rule in zip(
         arrays, shape, _steps(shape, order), modes, strict=True
@@ -415,17 +431,26 @@ def ravel_multi_index(multi_index, dims, mode="raise", order="C"):
 
 
 def unravel_index(indices, shape, order="C"):
+    from ._layout import check_size
+
     shape = normalize_shape(shape)
+    check_size(shape, 1)
+    if isinstance(indices, (list, tuple)) and not indices:
+        raise TypeError(
+            "indices must be integral: the provided empty sequence was inferred as float"
+        )
     indices = asarray(indices)
     if indices.dtype.kind not in "iu":
-        raise TypeError("only integer indices are permitted")
+        raise TypeError("only int indices permitted")
     total = size_of(shape)
     steps = _steps(shape, order)
     storage = ndarray((indices.size, len(shape)), int)
     strides = compact_strides(indices.shape, indices._strides, len(shape))
     result = [storage._view(indices.shape, strides, axis) for axis in range(len(shape))]
     if not shape and indices.ndim:
-        raise ValueError("multiple indices cannot index a scalar")
+        if any(k != 0 for k in _values(indices)):
+            raise ValueError("index out of bounds")
+        raise ValueError("multiple indices cannot index a 0d array")
     positions = offsets(indices.shape, strides, 0)
     for i, index in zip(positions, _values(indices), strict=True):
         if not 0 <= index < total:

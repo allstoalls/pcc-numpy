@@ -192,16 +192,77 @@ def _mask_for(a, m):
     return mask
 
 
+class _MaskedFlat:
+    """Use the data subclass's flat iterator and index its mask in lockstep."""
+
+    def __init__(self, a):
+        self.base = a
+        data = a.data
+        self.matrix = isinstance(data, np.matrix)
+        self.values = np.asarray(data).flat if self.matrix else data.flat
+        self.masks = a._mask.flat
+        self.index = 0
+
+    def __len__(self):
+        return self.base.size
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.index >= len(self):
+            raise StopIteration
+        x = self[self.index]
+        self.index += 1
+        return x
+
+    def __getitem__(self, key):
+        mask = self.masks[key]
+        if not isinstance(mask, np.ndarray) and mask:
+            return masked
+        value = self.values[key]
+        if not isinstance(value, np.ndarray):
+            return value
+        if self.matrix:
+            value = np.asmatrix(value)
+        return self.base._wrap(value, mask)
+
+    def __setitem__(self, key, x):
+        value, mask = _clean(x)
+        if x is not masked:
+            self.values[key] = value
+        self.masks[key] = mask
+        self.base._shrink = False
+
+
 class MaskedArray(np.ndarray):
     """An array and a boolean validity mask with matching indexing semantics."""
 
+    _wraps_slices = True
+
+    def __new__(cls, *args, **kwargs):
+        # Subclasses can attach state immediately after super().__new__.
+        if cls.__init__ is not MaskedArray.__init__:
+            return object.__new__(cls)
+        data = args[0] if args else kwargs.get("data")
+        subok = args[4] if len(args) > 4 else kwargs.get("subok", True)
+        if cls is MaskedArray and isinstance(data, MaskedArray) and subok:
+            cls = type(data)
+        obj = object.__new__(cls)
+        MaskedArray._initialize(obj, *args, **kwargs)
+        return obj
+
+    def __init__(self, *args, **kwargs):
+        if "_storage" not in self.__dict__:
+            self._initialize(*args, **kwargs)
+
     @property
     def baseclass(self):
-        return np.ndarray
+        return self._baseclass
 
     @property
     def sharedmask(self):
-        return self._mask.base is not None
+        return self._sharedmask
 
     @property
     def hardmask(self):
@@ -254,7 +315,7 @@ class MaskedArray(np.ndarray):
 
     torecords = toflex
 
-    def __init__(
+    def _initialize(
         self,
         data=None,
         mask=nomask,
@@ -270,7 +331,11 @@ class MaskedArray(np.ndarray):
         **options,
     ):
         source = data
-        if isinstance(source, MaskedArray):
+        if (
+            isinstance(source, MaskedArray)
+            or hasattr(source, "_mask")
+            and hasattr(source, "data")
+        ):
             data = source.data
             if keep_mask:
                 mask = (
@@ -294,14 +359,34 @@ class MaskedArray(np.ndarray):
             order=order or "K",
         )
         self.__dict__.update(a.__dict__)
-        self._base = a
+        self._base = data if isinstance(data, np.ndarray) and not copy else a
+        self._baseclass = (
+            type(data)
+            if subok
+            and isinstance(data, np.ndarray)
+            and not isinstance(data, MaskedArray)
+            else np.ndarray
+        )
+        self._optinfo = dict(getattr(source, "_optinfo", {}))
+        if isinstance(data, np.ndarray) and subok:
+            self._optinfo.update(
+                {key: v for key, v in vars(data).items() if not key.startswith("_")}
+            )
+            self.__dict__.update(self._optinfo)
         m = _mask_for(a, mask)
+        self._sharedmask = (
+            not copy and mask is not nomask and isinstance(mask, np.ndarray)
+        )
         self._mask = m.copy() if copy else m
         self._shrink = mask is nomask and shrink
         self.fill_value = default_fill_value(a) if fill_value is None else fill_value
         self.hardmask = bool(hard_mask)
 
     def __array_finalize__(self, other):
+        self._baseclass = getattr(other, "_baseclass", np.ndarray)
+        self._optinfo = dict(getattr(other, "_optinfo", {}))
+        self.__dict__.update(self._optinfo)
+        self._sharedmask = hasattr(other, "_mask")
         m = getattr(other, "_mask", nomask)
         if getattr(m, "shape", None) != self.shape:
             m = nomask
@@ -312,14 +397,20 @@ class MaskedArray(np.ndarray):
 
     @property
     def data(self):
-        return np.ndarray._view(self, self.shape, self._strides, self._offset)
+        a = np.ndarray._view(self, self.shape, self._strides, self._offset, subok=False)
+        if self._baseclass is not np.ndarray:
+            a = a.view(self._baseclass)
+            a.__dict__.update(self._optinfo)
+            if hasattr(self, "info"):
+                a.info = self.info
+        return a
 
     # NumPy exposes the unmasked array view through both names.
     _data = data
 
     @property
     def mask(self):
-        if self._shrink and not flatten_mask(self._mask).any():
+        if self._shrink and not self.dtype.names and not flatten_mask(self._mask).any():
             return nomask
         return self._mask
 
@@ -341,15 +432,30 @@ class MaskedArray(np.ndarray):
     def imag(self):
         return self._wrap(self.data.imag, self._mask)
 
+    @property
+    def flat(self):
+        return _MaskedFlat(self)
+
+    @flat.setter
+    def flat(self, values):
+        self.flat[:] = values
+
+    def _set_mask(self, mask):
+        self.mask = mask
+
     def _wrap(self, data, mask):
-        return MaskedArray(
-            data, mask=mask, fill_value=self.fill_value, hard_mask=self.hardmask
+        result = object.__new__(type(self))
+        MaskedArray._initialize(
+            result, data, mask=mask, fill_value=self.fill_value, hard_mask=self.hardmask
         )
+        result._optinfo.update(self._optinfo)
+        result.__dict__.update(result._optinfo)
+        return result
 
     def __getitem__(self, key):
         data = self.data[key]
         mask = self._mask[key]
-        if not isinstance(data, np.ndarray):
+        if not isinstance(mask, np.ndarray):
             if isinstance(mask, tuple):
                 return mvoid(data, mask=mask, dtype=self.dtype)
             return masked if mask else data
@@ -377,9 +483,12 @@ class MaskedArray(np.ndarray):
         )
 
     def __repr__(self):
+        name = "array" if self._baseclass is np.ndarray else self._baseclass.__name__
         return (
-            "masked_array(data="
-            + str(self)
+            "masked_"
+            + name
+            + "(data="
+            + str(self.tolist()).replace("None", str(masked_print_option))
             + ", mask="
             + str(self.mask)
             + ", fill_value="
@@ -390,7 +499,10 @@ class MaskedArray(np.ndarray):
     def __str__(self):
         if self is masked:
             return str(masked_print_option)
-        return str(self.tolist()).replace("None", str(masked_print_option))
+        shown = np.asarray(self.tolist(), dtype=object)
+        if self._baseclass is not np.ndarray:
+            shown = shown.view(self._baseclass)
+        return str(shown).replace("None", str(masked_print_option))
 
     def __bool__(self):
         if self is masked:
@@ -451,6 +563,8 @@ class MaskedArray(np.ndarray):
         return self.data.ctypes.data, self._mask.ctypes.data
 
     def count(self, axis=None, keepdims=False):
+        if issubclass(self._baseclass, np.matrix) and axis is not None:
+            keepdims = True
         return (~self._mask).sum(axis=axis, keepdims=keepdims)
 
     def nonzero(self):
@@ -460,6 +574,11 @@ class MaskedArray(np.ndarray):
         return self._wrap(self.data.astype(dtype, *args, **kw), self._mask.copy())
 
     def __array_ufunc__(self, ufunc, method, *args, **kw):
+        if builtins.any(
+            hasattr(type(x), "__array_ufunc__") and not isinstance(x, np.ndarray)
+            for x in args
+        ):
+            return NotImplemented
         return _apply(ufunc, method, *args, **kw)
 
 
@@ -539,12 +658,15 @@ def array(
 
 
 def asarray(a, dtype=None, order=None):
+    if type(a) is MaskedArray and dtype is None and order is None:
+        return a
+    return MaskedArray(a, dtype=dtype, order=order, subok=False)
+
+
+def asanyarray(a, dtype=None, order=None):
     if isinstance(a, MaskedArray) and dtype is None and order is None:
         return a
     return MaskedArray(a, dtype=dtype, order=order)
-
-
-asanyarray = asarray
 
 
 def filled(a, fill_value=None):
@@ -622,6 +744,8 @@ def _apply(fn, method, *args, **kw):
                 multiply="prod",
                 maximum="max",
                 minimum="min",
+                fmin="min",
+                fmax="max",
                 logical_and="all",
                 logical_or="any",
             )[name],
@@ -636,12 +760,17 @@ def _apply(fn, method, *args, **kw):
         )
     xs = [getdata(x) if isMaskedArray(x) else x for x in args]
     masks = [getmaskarray(x) for x in args]
+    owner = next(
+        (v for v in args if isinstance(v, MaskedArray) and v is not masked), None
+    )
     if method == "outer":
+        if builtins.any(isinstance(v, np.matrix) for v in xs):
+            raise TypeError("matrix arguments cannot be used with outer")
         return _apply(
             fn,
             "__call__",
-            asarray(args[0]).ravel()[:, None],
-            asarray(args[1]).ravel()[None, :],
+            asanyarray(args[0]).ravel()[:, None],
+            asanyarray(args[1]).ravel()[None, :],
             out=out,
             **kw,
         )
@@ -673,6 +802,8 @@ def _apply(fn, method, *args, **kw):
         mask = np.logical_or(mask, np.asarray(xs[1]) == 0)
     if isinstance(y, tuple):
         return tuple(_result(v, mask) for v in y)
+    if owner is not None and out is None and np.ndim(y):
+        return owner._wrap(y, mask)
     return _result(y, mask, out)
 
 
@@ -760,7 +891,9 @@ abs = absolute
 
 
 def _reduce(name, a, axis=None, dtype=None, out=None, keepdims=False, **kw):
-    x = asarray(a)
+    x = asanyarray(a)
+    if issubclass(x._baseclass, np.matrix) and axis is not None:
+        keepdims = True
     valid = ~x._mask
     if "where" in kw:
         valid = valid & kw.pop("where")

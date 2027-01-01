@@ -70,6 +70,8 @@ def fromstring(string, dtype=float, count=-1, *, sep, like=None):
         values.pop()
     if count >= 0:
         values = values[:count]
+    if dt.kind == "c" and any(s.strip().lower().endswith(("+j", "-j")) for s in values):
+        raise ValueError("complex input must specify the imaginary coefficient")
     return asarray([_parse(x.strip(), dt) for x in values], dt)
 
 
@@ -121,7 +123,10 @@ class memmap(ndarray):
         with _file(
             filename, {"r": "rb", "c": "rb", "r+": "r+b", "w+": "w+b"}[mode]
         ) as f:
+            f.flush()
             length = os.fstat(f.fileno()).st_size
+            if not length and mode in ("r", "c"):
+                raise ValueError("cannot mmap an empty file")
             if shape is None:
                 count, extra = divmod(length - offset, dt.itemsize)
                 if extra:
@@ -148,19 +153,35 @@ class memmap(ndarray):
                 if count
                 else memoryview(bytearray())
             )
-            self.filename = (
-                os.path.abspath(f.name) if isinstance(f.name, (str, bytes)) else None
-            )
+            from pathlib import Path
+
+            if isinstance(filename, Path):
+                self.filename = filename.absolute()
+            else:
+                self.filename = (
+                    os.path.abspath(f.name)
+                    if isinstance(f.name, (str, bytes))
+                    else None
+                )
         self.mode = mode
         self.offset = offset
         _external(self, raw, shape + dt.shape, dt.base, mode == "r", order, self._mmap)
 
     def _view(self, shape, strides, offset):
-        view = object.__new__(memmap)
+        view = object.__new__(type(self))
         view.__dict__.update(self.__dict__)
         view._shape, view._strides, view._offset = shape, strides, offset
-        view._base = self
+        view._base = self._base if isinstance(self._base, memmap) else self
         return view
+
+    def __array_wrap__(self, obj, context=None, return_scalar=False, /):
+        # A fresh allocation no longer owns a file mapping.
+        if type(self) is memmap:
+            return obj[()] if return_scalar and not obj.ndim else obj
+        result = super().__array_wrap__(obj, context, return_scalar)
+        if result._storage is not self._storage:
+            result._mmap = result.filename = result.mode = result.offset = None
+        return result
 
     def flush(self):
         if self._mmap is not None:

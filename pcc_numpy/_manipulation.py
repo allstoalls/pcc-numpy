@@ -167,8 +167,9 @@ def unstack(x, /, *, axis=0):
 def expand_dims(a, axis):
     """Expand the shape of an array."""
     from ._construction import asanyarray
+    from ._classes import matrix
 
-    a = asanyarray(a)
+    a = asarray(a) if isinstance(a, matrix) else asanyarray(a)
 
     if not isinstance(axis, (tuple, list)):
         axis = (axis,)

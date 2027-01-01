@@ -111,6 +111,8 @@ def _quantile(a, q, axis, out, method, keepdims, weights, scale, ignore):
             raise ValueError("weights must be nonnegative")
         weight_groups = _groups(w, axes, True)
     stride = np._layout.size_of(shape)
+    if ignore and not a.size and stride:
+        warnings.warn("Mean of empty slice", RuntimeWarning, stacklevel=3)
     for i, group in enumerate(_groups(a, axes, True)):
         values = list(group)
         ws = list(next(weight_groups)) if weights is not None else None
@@ -121,6 +123,8 @@ def _quantile(a, q, axis, out, method, keepdims, weights, scale, ignore):
         ]
         if not values and not ignore:
             raise IndexError("cannot select from an empty axis")
+        if ignore and values and not valid:
+            warnings.warn("All-NaN slice encountered", RuntimeWarning, stacklevel=3)
         indices = [valid[j] for j in _merge([values[j] for j in valid])]
         row = [values[j] for j in indices]
         row_weights = [ws[j] for j in indices] if ws is not None else None

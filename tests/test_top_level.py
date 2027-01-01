@@ -134,10 +134,15 @@ class TopLevel(unittest.TestCase):
         self.assertEqual(raw[-1], 123)
         with self.assertRaises(ValueError):
             np.frombuffer(bytes(raw), dtype=">i2")[0] = 3
-        b = np.from_dlpack(a)
-        a[0] = 11
+        with self.assertRaises(BufferError):
+            np.from_dlpack(a)
+        native = a.astype("=i2")
+        b = np.from_dlpack(native)
+        native[0] = 11
         self.assertEqual(b.tolist(), [11, 123])
-        self.assertFalse(b.flags.writeable)
+        self.assertTrue(b.flags.writeable)
+        native.setflags(write=False)
+        self.assertFalse(np.from_dlpack(native).flags.writeable)
         obj = (ctypes.c_double * 2)(1.0, 3.0)
         v = np.ctypeslib.as_array(obj)
         v[1] = 6

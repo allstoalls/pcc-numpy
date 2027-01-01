@@ -11,7 +11,7 @@ import itertools
 import pytest
 
 import pcc_numpy as np
-from pcc_numpy import normalize_axis_tuple
+from pcc_numpy._axes import normalize_axis_tuple
 from pcc_numpy.ma.core import (
     MaskedArray,
     arange,

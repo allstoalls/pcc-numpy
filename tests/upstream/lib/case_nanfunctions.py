@@ -5,7 +5,7 @@ from functools import partial
 import pytest
 
 import pcc_numpy as np
-from pcc_numpy import normalize_axis_tuple
+from pcc_numpy._axes import normalize_axis_tuple
 from pcc_numpy.exceptions import AxisError, ComplexWarning
 from pcc_numpy._reductions import _nan_mask, _replace_nan
 from pcc_numpy.testing import (

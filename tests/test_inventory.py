@@ -47,6 +47,7 @@ class InventoryTests(unittest.TestCase):
         counts = Counter(r["group"] for r in records)
         self.assertEqual(len(records) - counts["fixture"], 195)
         self.assertEqual(counts["excluded"], 51)
+        self.assertEqual(sum(r["native_imports"] != "-" for r in records), 31)
         groups = dict(numpy_upstream.selected_tests())
         self.assertEqual(len(groups), sum(map(len, numpy_upstream.GROUPS.values())))
         targets = set()

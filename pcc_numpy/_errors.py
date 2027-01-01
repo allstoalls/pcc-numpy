@@ -76,6 +76,9 @@ class errstate:
         seterrcall(self.old_call)
 
     def __call__(self, func):
+        from functools import wraps
+
+        @wraps(func)
         def wrapped(*args, **kwargs):
             with errstate(**self.options):
                 return func(*args, **kwargs)

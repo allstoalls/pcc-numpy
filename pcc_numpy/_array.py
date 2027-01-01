@@ -3,7 +3,8 @@
 from ._array_methods import ArrayMethods
 from ._advanced import Selection, is_advanced
 from ._axes import normalize_axis_index, normalize_axis_tuple
-from ._dtype import can_cast, infer_scalar, promote_types
+from ._dtype import can_cast, infer_scalar, promote_types, cast_for_write
+from ._errors import report
 from ._dtype import dtype as _dtype
 from ._layout import (
     broadcast_strides,
@@ -110,7 +111,9 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         if order == "F" and self.size:
             self._strides = c_strides(self.shape[::-1])[::-1]
         if strides is not None:
-            if len(strides) != self.ndim or any(s % self.itemsize for s in strides):
+            if len(strides) != self.ndim or any(
+                n != 1 and s % self.itemsize for n, s in zip(self.shape, strides)
+            ):
                 raise ValueError(
                     "strides must be integral element offsets matching ndim"
                 )
@@ -142,6 +145,9 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             ):
                 raise ValueError("strides are incompatible with shape and buffer")
 
+    def __array_finalize__(self, obj):
+        """Subclasses can copy metadata from the source of a new view."""
+
     def __array__(self, dtype=None, copy=None):
         return asarray(self, dtype, copy=copy)
 
@@ -168,11 +174,10 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         return result
 
     def _view(self, shape, strides, offset, *, subok=True):
-        # Classes implementing their own indexing (matrix, recarray and
-        # masked arrays) wrap the base view after handling their metadata.
+        # Specializations wrapping a base slice opt out of implicit views.
         cls = (
             type(self)
-            if subok and type(self).__getitem__ is ndarray.__getitem__
+            if subok and not getattr(type(self), "_wraps_slices", False)
             else ndarray
         )
         view = object.__new__(cls)
@@ -319,6 +324,17 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
 
     def astype(self, /, dtype, order="K", casting="unsafe", subok=True, copy=True):
         target = _dtype(dtype)
+        if target.kind in "SU" and not target.itemsize:
+            from ._dtype import _chars
+
+            target = _dtype(
+                target.byteorder
+                + target.kind
+                + str(
+                    _chars(self.dtype)
+                    or max((len(str(x)) for x in self.flat), default=1)
+                )
+            )
         if not can_cast(self.dtype, target, casting):
             raise TypeError("cannot cast according to the requested rule")
         from ._construction import arranged
@@ -439,7 +455,14 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             dt, offset = self.dtype.fields[key]
             return self._field(dt, offset)
         if is_advanced(key):
-            return Selection(self, key).gather(self)
+            result = Selection(self, key).gather(self)
+            if (
+                isinstance(result, ndarray)
+                and type(self) is not ndarray
+                and type(self).__getitem__ is ndarray.__getitem__
+            ):
+                return self.__array_wrap__(result)
+            return result
         shape, strides, start, scalar = index_layout(
             self._shape, self._strides, self._offset, key
         )
@@ -474,7 +497,10 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             or (isinstance(value, tuple) and self.dtype.fields is not None)
             or (scalar and self.dtype.hasobject)
         ):
-            number = self.dtype.convert(value)
+            flags = set()
+            number = cast_for_write(self.dtype, value, flags)
+            if flags:
+                report(flags, "cast")
             if (
                 key is Ellipsis
                 and self.size > 1
@@ -510,13 +536,16 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             source = source.squeeze(0)
         steps = broadcast_strides(source.shape, source._strides, shape)
         reads = offsets(shape, steps, source._offset)
+        flags = set()
         for dest, src in zip(targets, reads, strict=True):
             value = source._storage[src]
             if source.dtype.kind in "mM" and self.dtype.kind in "mM":
                 value = rescale(
                     value, source.dtype.unit, self.dtype.unit, source.dtype.kind == "M"
                 )
-            self._storage[dest] = self.dtype.convert(value, casting=True)
+            self._storage[dest] = cast_for_write(self.dtype, value, flags, casting=True)
+        if flags:
+            report(flags, "cast")
 
     def transpose(self, /, *axes):
         if not axes or (len(axes) == 1 and axes[0] is None):
@@ -844,7 +873,7 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
                 offset=interface.get("offset", 0),
                 strides=interface.get("strides"),
             )
-    if not isinstance(obj, ndarray) and hasattr(obj, "__array__"):
+    if not isinstance(obj, (ndarray, generic, type)) and hasattr(obj, "__array__"):
         obj = obj.__array__(dt, copy=copy)
         if not isinstance(obj, ndarray):
             raise TypeError("__array__ must return a pcc_numpy array")
@@ -906,8 +935,11 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
                 )
                 dt = promote_types(dt, _dtype("M8[" + unit + "]"))
         result = ndarray(shape, dt)
+        flags = set()
         for index, value in enumerate(flat):
-            result._storage[index] = dt.convert(value)
+            result._storage[index] = cast_for_write(dt, value, flags)
+        if flags:
+            report(flags, "cast")
     if order == "F" and not result.flags.f_contiguous:
         result = result.copy("F")
     if result.ndim < ndmin:

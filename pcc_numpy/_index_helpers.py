@@ -15,7 +15,7 @@ from ._manipulation import expand_dims, moveaxis
 from ._scalars import complexfloating
 
 
-def _range(s):
+def _range(s, *, grid=False):
     if not isinstance(s, slice):
         raise TypeError("grid indices must be slices")
     start = 0 if s.start is None else s.start
@@ -23,8 +23,16 @@ def _range(s):
     if isinstance(step, (complex, complexfloating)):
         count = int(abs(step))
         stride = (s.stop - start) / (count - 1) if count > 1 else 0.0
-        return arange(count, dtype=float) * stride + start
-    return arange(start, s.stop, step)
+        dt = result_type(
+            start,
+            s.stop,
+            step.dtype.component if isinstance(step, complexfloating) else float,
+        )
+        return arange(count, dtype=dt) * stride + start
+    dt = result_type(start, s.stop, step)
+    if not grid and dt.kind == "f" and dt.itemsize < 8:
+        dt = float
+    return arange(start, s.stop, step, dtype=dt)
 
 
 class nd_grid:
@@ -34,7 +42,7 @@ class nd_grid:
     def __getitem__(self, key):
         if not isinstance(key, tuple):
             return _range(key)
-        vectors = [_range(s) for s in key]
+        vectors = [_range(s, grid=True) for s in key]
         dt = result_type(*vectors)
         shape = tuple(v.size for v in vectors)
         open_grid = tuple(
