@@ -10,6 +10,25 @@ from tools.numpy_inventory import public_rows
 
 
 class ModuleComparison(unittest.TestCase):
+    def test_deprecated_access_warnings(self):
+        def observed(lib):
+            result = []
+            for f in (
+                lambda: lib.dtype("a4"),
+                lambda: lib.dtype("f,(2)f"),
+                lambda: lib.arange(3).flat[True],
+                lambda: lib.finfo(None),
+                lambda: lib.bincount([0.5, 1.2]),
+                lambda: hasattr(lib, "str"),
+            ):
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    f()
+                    result.append([w.category.__name__ for w in caught])
+            return result
+
+        self.assertEqual(observed(np), observed(ref))
+
     def test_runtime_descriptors(self):
         def observe(xp):
             from importlib import import_module

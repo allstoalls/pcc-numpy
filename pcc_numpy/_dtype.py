@@ -108,22 +108,35 @@ def _product(shape):
     return size
 
 
-def _subarray_string(spec):
+def _subarray_string(spec, *, warn=False):
     """Expand compact subarray formats such as 2i4 or (2,3)f8."""
+    if isinstance(spec, str) and re.fullmatch(r"[<>=|]?a[0-9]*", spec):
+        if warn:
+            import warnings
+
+            warnings.warn(
+                "alias 'a' was deprecated in NumPy 2.0. Use 'S' instead.",
+                DeprecationWarning,
+                stacklevel=4,
+            )
+        return spec.replace("a", "S")
+    if isinstance(spec, str) and spec.startswith("()"):
+        return spec[2:]
     if isinstance(spec, str) and "," in spec:
         fields = re.split(r",\s*(?![^()]*\))", spec.rstrip(","))
         if len(fields) > 1 or spec.endswith(","):
             result = []
             for i, v in enumerate(fields):
                 v = v.strip()
-                if re.match(r"^\(\d+\)[A-Za-z]", v):
-                    import warnings
+                if re.match(r"^\(\d+\)[A-Za-z0-9]", v):
+                    if warn:
+                        import warnings
 
-                    warnings.warn(
-                        "Using a parenthesized single number as a dtype shape is deprecated",
-                        DeprecationWarning,
-                        stacklevel=3,
-                    )
+                        warnings.warn(
+                            "Passing in a parenthesized single number as a dtype shape is deprecated",
+                            DeprecationWarning,
+                            stacklevel=4,
+                        )
                     v = v.replace(")", ",)", 1)
                 result.append(("f" + str(i), v))
             return result
@@ -451,11 +464,11 @@ class dtype(metaclass=_DTypeMeta):
             from .exceptions import VisibleDeprecationWarning
 
             warnings.warn(
-                "dtype align should be passed as Python bool",
+                f"dtype(): align should be passed as Python or NumPy boolean but got {type(align).__name__}",
                 VisibleDeprecationWarning,
                 stacklevel=2,
             )
-        spec = _subarray_string(spec)
+        spec = _subarray_string(spec, warn=True)
         if isinstance(spec, s.generic):
             spec = spec.dtype
         self.fields = None
@@ -1483,6 +1496,15 @@ class finfo(_Limits):
     _cache = {}
 
     def __new__(cls, spec):
+        if spec is None:
+            import warnings
+
+            warnings.warn(
+                "Passing None to finfo is deprecated. Use float instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            spec = float
         dt = _as_dtype(spec).component
         if dt.kind != "f":
             raise ValueError("expected a floating dtype")

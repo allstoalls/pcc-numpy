@@ -530,6 +530,26 @@ from ._interop import (
 
 
 def __getattr__(name):
+    if name in {"str", "object", "bytes"}:
+        _warnings.warn(
+            f"In the future np.{name} will be defined as the corresponding NumPy scalar.",
+            FutureWarning,
+            stacklevel=2,
+        )
+    if name in {"str", "object", "float", "int", "complex"}:
+        raise AttributeError(
+            f"module {__name__!r} has no attribute {name!r}\n"
+            f"`np.{name}` was a deprecated alias for the builtin `{name}`."
+        )
+    if name == "chararray":
+        _warnings.warn(
+            "np.chararray is deprecated. Use a string array instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        from .char import chararray
+
+        return chararray
     # File IO, version parsing and typing have no role in an array calculation.
     if name in (
         "lib",

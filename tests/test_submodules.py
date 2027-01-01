@@ -12,6 +12,45 @@ from pcc_numpy.lib import recfunctions as rf
 
 
 class Modules(unittest.TestCase):
+    def test_deprecated_layout_and_wrap(self):
+        a = np.arange(6, dtype="i4")
+        with self.assertWarns(DeprecationWarning):
+            a.strides = 2
+        self.assertFalse(a.flags.aligned)
+        with self.assertWarns(DeprecationWarning):
+            self.assertRaises(ValueError, setattr, a, "strides", (16,))
+        self.assertEqual(a.strides, (2,))
+
+        class Owner:
+            def __array__(self, dtype=None, copy=None):
+                return np.arange(3)
+
+            def __array_wrap__(self, values, context=None):
+                return values.tolist()
+
+        with self.assertWarns(DeprecationWarning):
+            self.assertEqual(np.negative(Owner()), [0, -1, -2])
+
+        class Broken(Owner):
+            def __array_wrap__(self, values, context, return_scalar):
+                raise TypeError("implementation error")
+
+        self.assertRaisesRegex(TypeError, "implementation error", np.negative, Broken())
+
+    def test_python_structured_loops(self):
+        from pcc_numpy._core import (
+            _struct_ufunc_tests as records,
+            _operand_flag_tests as operands,
+        )
+        from pcc_numpy.linalg import _umath_linalg
+
+        a = np.array([(1, 2, 3)], dtype="u8,u8,u8")
+        self.assertEqual(records.add_triplet(a, a).tolist(), [(2, 4, 6)])
+        b = np.array(2)
+        operands.inplace_add(b, [5, 6])
+        self.assertEqual(b.item(), 13)
+        self.assertEqual(_umath_linalg.det(np.eye(2), keepdims=True).tolist(), [[1.0]])
+
     def test_dispatch_metadata_and_storage_owner(self):
         from pcc_numpy._core._cpu import features
         from pcc_numpy._core import multiarray, _multiarray_tests, _internal

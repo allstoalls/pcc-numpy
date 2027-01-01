@@ -31,7 +31,7 @@ GROUPS = {
     "scalarmath": ["_core/scalarmath"],
     "statistics": ["lib/function_base"],
     "operations": ["_core/numeric", "matrixlib/matrix_linalg"],
-    "descriptors": ["_core/dtype", "_core/custom_dtypes"],
+    "descriptors": ["_core/dtype", "_core/custom_dtypes", "_core/deprecations"],
     "linalg": ["linalg/linalg", "linalg/regression"],
     "randomstate": ["random/random", "random/randomstate"],
     "assertions": ["testing/utils"],

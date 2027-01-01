@@ -909,6 +909,11 @@ def bincount(x, /, weights=None, minlength=0):
     if a.dtype.kind not in "biu" and a.size:
         if isinstance(x, ndarray):
             raise TypeError("indices must be integers")
+        warnings.warn(
+            "Non-integer inputs to bincount are deprecated",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         a = a.astype(int)
     if a.size and a.min() < 0:
         raise ValueError("negative bin index")

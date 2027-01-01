@@ -323,3 +323,11 @@ def create_custom_field_dtype(blueprint, scalar_type, error_path, /):
     result = dtype(blueprint, copy=True)
     result.type = scalar_type
     return result
+
+
+def fromstring_null_term_c_api(data):
+    from .._io import fromstring
+
+    if not isinstance(data, bytes):
+        raise TypeError("expected bytes")
+    return fromstring(data.partition(b"\0")[0], sep=" ")

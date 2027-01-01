@@ -212,7 +212,7 @@ class flatiter:
             and key.dtype.kind == "b"
         ):
             warnings.warn(
-                "Using a 0-dimensional boolean index on a flat iterator is deprecated",
+                "Indexing flat iterators with a 0-dimensional boolean index is deprecated",
                 DeprecationWarning,
                 stacklevel=3,
             )
@@ -515,6 +515,23 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     @property
     def strides(self):
         return tuple(step * self._storage.pitch for step in self._strides)
+
+    @strides.setter
+    def strides(self, steps):
+        import warnings
+        from .lib.stride_tricks import as_strided
+
+        warnings.warn(
+            "Setting the strides on a NumPy array has been deprecated. Create a view with the required strides instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        if hasattr(steps, "__index__"):
+            steps = (steps,)
+        view = as_strided(self, strides=steps)
+        self._strides = view._strides
+        self._storage = view._storage
+        self._offset = view._offset
 
     @property
     def nbytes(self):

@@ -279,6 +279,35 @@ def _contiguous_doubles(name, arrays, target, flags):
     return True
 
 
+def _wrap_output(owner, value, context, scalar):
+    """Support legacy hooks without swallowing an exception from their body."""
+    wrap = owner.__array_wrap__
+    try:
+        return wrap(value, context, scalar)
+    except TypeError as error:
+        import inspect
+        import warnings
+
+        try:
+            sig = inspect.signature(wrap)
+        except (ValueError, TypeError):
+            raise error
+        try:
+            sig.bind(value, context, scalar)
+        except TypeError:
+            warnings.warn(
+                "__array_wrap__ must accept context and return_scalar arguments",
+                DeprecationWarning,
+                stacklevel=4,
+            )
+            try:
+                sig.bind(value, context)
+            except TypeError:
+                return wrap(value)
+            return wrap(value, context)
+        raise
+
+
 def _override(f, method, operands, kwargs):
     """Consult foreign array implementations before coercing the operands."""
     from ._array import ndarray
@@ -442,6 +471,14 @@ class ufunc:
         if not self.nin <= len(args) <= self.nargs:
             raise TypeError(f"{name} expects {self.nin} inputs")
         if len(args) > self.nin:
+            if name in ("maximum", "minimum"):
+                import warnings
+
+                warnings.warn(
+                    "Passing more than 2 positional arguments to np.maximum and np.minimum is deprecated. Pass out by keyword.",
+                    DeprecationWarning,
+                    stacklevel=2,
+                )
             if any(v is Ellipsis for v in args[self.nin :]):
                 raise TypeError("out=... is only allowed as a keyword argument.")
             if out is not None:
@@ -588,11 +625,11 @@ class ufunc:
                 return t
             if o is not None and type(o).__array_wrap__ is not ndarray.__array_wrap__:
                 finish(t, asarray(o), mask)
-                return o.__array_wrap__(o, (self, args, i), False)
+                return _wrap_output(o, o, (self, args, i), False)
             if o is not None or owner is None:
                 return finish(t, o, mask)
-            return owner.__array_wrap__(
-                t, (self, args, i), not t.ndim and not keep_array
+            return _wrap_output(
+                owner, t, (self, args, i), not t.ndim and not keep_array
             )
 
         mask = None

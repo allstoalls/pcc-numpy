@@ -13,3 +13,14 @@ conj = _ops.conjugate
 mod = _ops.remainder
 _ones_like = ufunc("_ones_like", 1)
 del _name, _op
+
+
+def _add_newdoc_ufunc(func, text):
+    import warnings
+
+    warnings.warn(
+        "Adding docstrings to ufuncs is deprecated", DeprecationWarning, stacklevel=2
+    )
+    if func.__doc__ is not None:
+        raise ValueError("cannot replace an existing ufunc docstring")
+    func.__doc__ = text

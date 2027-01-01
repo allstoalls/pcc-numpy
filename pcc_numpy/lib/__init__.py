@@ -14,6 +14,15 @@ __all__ = [
 
 
 def __getattr__(name):
+    if name == "math":
+        import math, warnings
+
+        warnings.warn(
+            "np.lib.math is deprecated. Import math directly.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return math
     if name == "_nanfunctions_impl":
         from importlib import import_module
 

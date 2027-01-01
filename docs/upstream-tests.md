@@ -8,7 +8,7 @@ files. Parametrization changes the number of cases that pytest runs.
 ## What runs
 
 Each group runs whole files. The [group list](../tools/numpy_upstream.py)
-and the `group` column in the inventory identify the 131 files enabled in CI.
+and the `group` column in the inventory identify the 132 files enabled in CI.
 Run one group at a time in a fresh interpreter. The runner requires an
 environment without NumPy and disables automatic pytest plugin loading.
 For `display`, `scalarmath`, `statistics`, `operations` and `descriptors`, Hypothesis imports
@@ -49,7 +49,7 @@ python -S -m unittest tests.test_reference_vectors tests.test_inventory
 | masked | 1 | Masked scalars, shared data and masks, structured fields, filling, sorting, dtype changes and reductions |
 | randomstate | 2 | Legacy MT19937 sampling, state interchange, choice, shuffle, broadcasting and eight million-draw distribution checks |
 | sampling | 5 | Seeded distributions, output buffers, broadcast bounds, state restoration and legacy random streams |
-| descriptors | 2 | Structured fields, nested shapes, dtype classes, metadata, promotion, pickling, ctypes layouts and scaled float loops |
+| descriptors | 3 | Deprecation warnings, structured fields, nested shapes, dtype classes, metadata, promotion, pickling, ctypes layouts and scaled float loops |
 | linalg | 2 | Solvers, matrix rank, factorizations, condition numbers, norms, batched and strided operands, and large matrix products |
 | operations | 2 | Type promotion and metadata, clipping, broadcasting, masked statistics, array construction, floating point exceptions and matrix factorizations |
 | assertions | 1 | Numerical comparisons, precision diagnostics, warning filters and cycle detection |
@@ -113,7 +113,7 @@ tracked separately from successful test executions. The installed command
 group exercises the wheel in isolation. It does not verify a native ABI.
 `_get_ndarray_c_version()` returns zero for the Python backend.
 
-Twenty-two enabled files originally import native modules. The replacements
+Twenty-three enabled files originally import native modules. The replacements
 exercise Python arithmetic, descriptor resolution, sequence indexing, argument
 conversion, object identity, iterator size checks and rational scalars. Passing these helpers does
 not establish NumPy C ABI compatibility. Python's ctypes supplies pointer
@@ -132,8 +132,8 @@ but the exported snapshot cannot reflect those updates.
 
 ## Scope of the mirror
 
-- `pending` marks the other 13 mirrored test modules. These files have not
-  passed as a group. The `native_imports` column flags 9 of these files with
+- `pending` marks the other 12 mirrored test modules. These files have not
+  passed as a group. The `native_imports` column flags 8 of these files with
   explicit imports of native NumPy modules such as `_multiarray_tests`.
   This includes function-local imports. Dynamic imports and indirect
   dependencies can impose additional requirements.
