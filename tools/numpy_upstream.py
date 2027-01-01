@@ -600,6 +600,11 @@ def main():
     import os
     import sys
 
+    if sys.version_info[:3] != (3, 15, 3):
+        raise SystemExit(
+            f"pcc-numpy requires Python 3.15.3, found {sys.version} at {sys.executable}"
+        )
+
     parser = argparse.ArgumentParser(
         description="Run complete groups of Python tests without NumPy"
     )

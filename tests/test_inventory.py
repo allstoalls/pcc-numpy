@@ -14,6 +14,18 @@ def rows(name):
 
 
 class InventoryTests(unittest.TestCase):
+    def test_pcc_python_version(self):
+        import sys
+        import tomllib
+
+        target = (inventory.ROOT / ".python-version").read_text().strip()
+        self.assertEqual(target, "3.15.3")
+        project = tomllib.loads((inventory.ROOT / "pyproject.toml").read_text())[
+            "project"
+        ]
+        self.assertEqual(project["requires-python"], "==" + target)
+        self.assertEqual(sys.version_info[:3], (3, 15, 3), sys.executable)
+
     def test_archive_identity_and_partition(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp, "numpy-2.4.4.tar.gz")

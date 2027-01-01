@@ -108,18 +108,45 @@ For another transfer, preserve its upstream notices and record it in
 compare a small case with NumPy. Check whether mutating the result must
 affect the input. Regenerate the reports after changing source positions.
 
+## Reference environment
+
+Use CPython 3.15.3 even when a prebuilt NumPy wheel is unavailable. The
+following commands use the verified PyPI archive to build the reference in
+its own virtual environment. Only the reference uses external BLAS. The
+macOS build uses Apple Clang and pkg-config to locate the OpenBLAS library.
+
+```sh
+set -e
+mkdir -p build/sources
+archive=build/sources/numpy-2.4.4.tar.gz
+curl -fL https://files.pythonhosted.org/packages/d7/9f/b8cef5bffa569759033adda9481211426f12f53299629b410340795c2514/numpy-2.4.4.tar.gz -o "$archive"
+echo "2d390634c5182175533585cc89f3608a4682ccb173cc9bb940b2881c8d6f8fa0  $archive" | shasum -a 256 -c -
+ref="$PWD/build/ref-python3153"
+uv venv --no-project --python 3.15.3 "$ref"
+(
+    if [ "$(uname -s)" = Darwin ]; then
+        uv pip install --python "$ref/bin/python" scipy-openblas32==0.3.34.481.8
+        "$ref/bin/python" -I -c 'import scipy_openblas32 as lib; print(lib.get_pkg_config())' > "$ref/scipy-openblas.pc"
+        export PKG_CONFIG_PATH="$ref"
+        export CC=/usr/bin/clang CXX=/usr/bin/clang++
+        export LDFLAGS="-Wl,-rpath,$(pkg-config --variable=libdir scipy-openblas)"
+    fi
+    uv pip install --no-cache --python "$ref/bin/python" --config-setting=compile-args=-j4 "$archive"
+)
+"$ref/bin/python" -I -c 'import sys, numpy; print(sys.executable, sys.version, numpy.__file__); assert sys.version_info[:3] == (3, 15, 3) and numpy.__version__ == "2.4.4"'
+```
+
 ## Reproduce the inventory
 
-The checked-in API inventory uses CPython 3.14.7 and the NumPy 2.4.4 wheel
+Use the [reference environment](#reference-environment) above.
+The checked-in API inventory uses CPython 3.15.3 and an independent build of NumPy 2.4.4
 on macOS arm64. Exported types and platform-specific names can vary with the
 reference environment. The source inventory uses the same archive on all hosts.
 The tool verifies the SHA-256 of the entire archive before reading entries.
 It reads the source as data. It never executes code from the archive.
 
 ```sh
-mkdir -p build/sources
-curl -fL https://files.pythonhosted.org/packages/d7/9f/b8cef5bffa569759033adda9481211426f12f53299629b410340795c2514/numpy-2.4.4.tar.gz -o build/sources/numpy-2.4.4.tar.gz
-uv run --no-project --python 3.14 --with numpy==2.4.4 python tools/numpy_inventory.py build/sources/numpy-2.4.4.tar.gz --check
+build/ref-python3153/bin/python tools/numpy_inventory.py build/sources/numpy-2.4.4.tar.gz --check
 ```
 
 Omit `--check` to refresh the reports. Both modes verify all mirrored tests

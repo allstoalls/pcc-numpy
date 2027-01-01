@@ -854,6 +854,10 @@ def implementation(obj, np):
 def public_rows():
     import numpy as np
 
+    if sys.version_info[:3] != (3, 15, 3):
+        raise ValueError(
+            f"Use Python 3.15.3 for the reference, found {sys.version} at {sys.executable}"
+        )
     if np.__version__ != VERSION:
         raise ValueError(f"Need NumPy {VERSION}, found {np.__version__}")
     sys.path.insert(0, str(ROOT))

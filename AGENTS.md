@@ -1,5 +1,11 @@
 # pcc-numpy
 
+PCC supports exactly Python 3.15.3. Pin CPython 3.15.3 for development,
+helper scripts, builds, tests, CI and official NumPy reference runs. Check
+`sys.executable` and `sys.version_info[:3]` before running comparisons.
+Keep the pcc0, pcc1 and CPython plus NumPy measurements on that same version.
+Do not switch Python versions to obtain a prebuilt reference wheel.
+
 Keep the implementation in Python, including storage, arithmetic and inner
 loops. Use Python built-ins and compile the same source with PCC. Keep NumPy,
 BLAS and other numerical libraries out of the runtime import and call paths.

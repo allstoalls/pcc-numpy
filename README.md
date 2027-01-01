@@ -28,7 +28,8 @@ generator outputs from the release.
 
 ## Try it
 
-From the checkout, run `python -S example.py` with Python 3.11 or later.
+PCC and pcc-numpy target exactly Python 3.15.3. From the checkout, run
+`uv run --no-project --python 3.15.3 python -S example.py`.
 
 ```python
 import pcc_numpy as np
@@ -95,11 +96,13 @@ The public `strides` property reports bytes. [Shape helpers](pcc_numpy/_shape.py
 use the same indexing operations as application code.
 
 The first command runs the dependency-free tests. The second compares results
-with an isolated installation of NumPy 2.4.4.
+with an [isolated build of NumPy 2.4.4](docs/migration.md#reference-environment)
+on the same CPython 3.15.3 version. Set up that environment once before the
+second command.
 
 ```sh
-python -S -m unittest tests.test_arrays tests.test_reuse tests.test_inventory tests.test_numeric tests.test_indexing tests.test_sorting tests.test_top_level tests.test_submodules tests.test_reference_vectors
-uv run --no-project --python 3.14 --with numpy==2.4.4 python -m unittest tests.against_numpy tests.compare_reuse tests.compare_numeric tests.compare_indexing tests.compare_sorting tests.compare_top_level tests.compare_submodules
+uv run --no-project --python 3.15.3 python -S -m unittest tests.test_arrays tests.test_reuse tests.test_inventory tests.test_numeric tests.test_indexing tests.test_sorting tests.test_top_level tests.test_submodules tests.test_reference_vectors
+build/ref-python3153/bin/python -m unittest tests.against_numpy tests.compare_reuse tests.compare_numeric tests.compare_indexing tests.compare_sorting tests.compare_top_level tests.compare_submodules
 ```
 
 We track three goals separately.
@@ -111,9 +114,11 @@ We track three goals separately.
 2. **Extension compatibility.** The first target is an unchanged downstream
    extension reading shape and strides and writing through a view using the
    NumPy C API. The implementation must stay in Python.
-3. **Performance.** Compare PCC-compiled kernels against OpenBLAS and MKL
-   using equal inputs, layouts and thread counts. Report numerical error
-   alongside timings. These comparisons are pending.
+3. **Performance.** Compare the same pcc-numpy workload compiled by `pcc0`
+   and `pcc1` with official NumPy 2.4.4 on CPython 3.15.3. All three use
+   Python 3.15.3, identical inputs, layouts and thread counts. Report compiler
+   identity, numerical error and runtime separately from compilation time.
+   These measurements are pending.
 
 ## License and source
 

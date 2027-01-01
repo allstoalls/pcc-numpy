@@ -5,19 +5,19 @@ members in addition to the 497 top-level names on macOS arm64. All resolve
 with the reference category. The same function can have multiple import
 paths. For example, `ma.masked_where` and `ma.core.masked_where` count twice.
 
-The baseline is NumPy 2.4.4's public module list on Python 3.14.
+The baseline is NumPy 2.4.4's public module list on Python 3.15.3.
 [The generator](../tools/numpy_inventory.py) checks each module's
 `__all__` or its public attributes, plus selected classes. It also checks
 `lib.format` via public attributes and the optional `typing.mypy_plugin.plugin`
 entry point because their export lists are empty. For the deprecated
 `matlib` module it checks eight matrix-specific functions without recounting
 the full top-level namespace. The list excludes private modules, build
-tools such as the Python 3.11-only `distutils` tree, and the native C API.
+tools such as the historical `distutils` tree, and the native C API.
 Membership alone cannot establish compatible results, errors or performance.
 
 ## A few checks to try
 
-Run this from the checkout with Python 3.11 or newer and no site packages.
+Run this from the checkout with Python 3.15.3 and no site packages.
 
 ```python
 import pcc_numpy as np
@@ -78,9 +78,12 @@ np.testing.assert_allclose(matrix @ solution, rhs)
 
 ## Reproduce
 
+Set up the [Python 3.15.3 reference environment](migration.md#reference-environment)
+before running the second command.
+
 ```sh
-python -S -m unittest tests.test_submodules
-uv run --no-project --python 3.14 --with numpy==2.4.4 python -m unittest tests.compare_submodules
+uv run --no-project --python 3.15.3 python -S -m unittest tests.test_submodules
+build/ref-python3153/bin/python -m unittest tests.compare_submodules
 ```
 
 The [standalone checks](../tests/test_submodules.py) run without NumPy.

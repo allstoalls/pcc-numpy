@@ -16,7 +16,7 @@ For `display`, `scalarmath`, `statistics`, `operations` and `descriptors`, Hypot
 that name and the typing and random modules to their `pcc_numpy` equivalents
 during the test and verifies each binding on exit.
 The package itself never sets this alias.
-Python 3.14 provides the Python-level buffer protocol used by the Unicode tests.
+Python 3.15.3 provides the Python-level buffer protocol used by the Unicode tests.
 CI sets `NPY_AVAILABLE_MEM=2GiB` for NumPy’s memory guard. Four string cases
 that request about 4.3 GB each require a larger test environment. The format
 tests read historical NumPy object arrays from the verified archive. Object
@@ -25,11 +25,11 @@ loading requires explicit pickle permission. Only enable it for trusted data.
 ```sh
 for group in transforms arrays numeric scalars storage strings precision sampling casting display scalarmath statistics assertions operations descriptors linalg randomstate masked iterators io threads platform regression vectors overlap ufunc umath generator multiarray
 do
-    uv run --no-project --isolated --python 3.14 --with pytest==9.2.0 --with hypothesis==6.179.0 python tools/numpy_upstream.py "$group" || exit 1
+    uv run --no-project --isolated --python 3.15.3 --with pytest==9.2.0 --with hypothesis==6.179.0 python tools/numpy_upstream.py "$group" || exit 1
 done
-uv build --wheel
-uv run --no-project --isolated --python 3.14 --with pytest==9.2.0 --with dist/*.whl python -I tools/numpy_upstream.py commands
-python -S -m unittest tests.test_reference_vectors tests.test_inventory
+uv build --python 3.15.3 --wheel
+uv run --no-project --isolated --python 3.15.3 --with pytest==9.2.0 --with dist/*.whl python -I tools/numpy_upstream.py commands
+uv run --no-project --python 3.15.3 python -S -m unittest tests.test_reference_vectors tests.test_inventory
 ```
 
 | Group | Files | Coverage |
@@ -86,10 +86,10 @@ The runner reports skips, expected failures and unexpected passes separately.
 The [independent vector checks](../tests/test_reference_vectors.py) read
 20 floating-point datasets. They compare IEEE encodings against the error
 budget in each row, including exceptional values. The 10 generator datasets
-compare each raw word exactly. These checks run on CPython 3.11 and 3.14.
+compare each raw word exactly. These checks run on CPython 3.15.3.
 The two legacy random files also verify the release hashes of one million
-samples each for eight integer distributions on CPython 3.14.
-Comparisons with an installed NumPy wheel run in a separate step.
+samples each for eight integer distributions on CPython 3.15.3.
+The official NumPy 2.4.4 reference runs separately on the same interpreter version.
 
 The masked group includes a 10,000 by 10,000 unsigned integer mean with a
 float64 input mask. Its input arrays alone need about 1 GB of memory.

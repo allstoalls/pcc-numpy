@@ -192,9 +192,12 @@ outputs and error types on selected inputs.
 
 Run the focused tests from the checkout.
 
+Set up the [Python 3.15.3 reference environment](migration.md#reference-environment)
+before running the second command.
+
 ```sh
-python -S -m unittest tests.test_numeric
-uv run --no-project --python 3.14 --with numpy==2.4.4 python -m unittest tests.compare_numeric
+uv run --no-project --python 3.15.3 python -S -m unittest tests.test_numeric
+build/ref-python3153/bin/python -m unittest tests.compare_numeric
 ```
 
 The deterministic comparison grid checks all 14 numeric types pairwise for
@@ -220,7 +223,7 @@ Use a matching compiler and runtime archive for the next check.
 
 ```sh
 mkdir -p build
-python -S example.py > build/reference.txt
+uv run --no-project --python 3.15.3 python -S example.py > build/reference.txt
 pcc1 --backend self example.py -o build/numeric-example
 ./build/numeric-example > build/native.txt
 diff -u build/reference.txt build/native.txt
