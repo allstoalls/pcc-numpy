@@ -137,19 +137,32 @@ def _raw_fft(a, n, axis, is_real, is_forward, norm, out=None):
     source, dest = a._storage, result._storage
     step, stride = a._strides[axis], result._strides[axis]
     for start, target in zip(starts(a), starts(result), strict=True):
-        data = [complex(source[start + i * step]) for i in range(used)]
+        data = [source[start + i * step] for i in range(used)]
+        if width != 16:
+            data = [complex(x) for x in data]
         data.extend([0j] * (count - used))
         if is_real and not is_forward:
-            data[0] = complex(data[0].real)
+            data[0] = data[0].real
             if n % 2 == 0:
-                data[-1] = complex(data[-1].real)
+                data[-1] = data[-1].real
             data.extend(data[k].conjugate() for k in range(n - count, 0, -1))
+        if width == 16:
+            from ._wide import transform
+
+            values = transform(data, is_forward, norm, cache)
+            if values is not None:
+                for j in range(size):
+                    dest[target + j * stride] = (
+                        values[j].real if dt.kind == "f" else values[j]
+                    )
+                continue
+            data = [complex(v) for v in data]
         if abs(data[0]) < float("inf") and data.count(data[0]) == n:
             # The transform of a constant signal has only a DC component.
             first = data[0].real if dt.kind == "f" else data[0]
             dest[target] = first * (n * factor)
             continue
-        y = _transform(data, -1 if is_forward else 1, cache)
+        y = _transform(data, -1 if is_forward else 1, {} if width == 16 else cache)
         for j in range(size):
             dest[target + j * stride] = (y[j].real if dt.kind == "f" else y[j]) * factor
     if out is None:

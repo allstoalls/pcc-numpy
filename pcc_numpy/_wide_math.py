@@ -165,10 +165,22 @@ def tangent(x, half_pi):
     full = (n << 1152) // d
     k = (full + half_pi // 2) // half_pi
     r = (full - k * half_pi) >> (1152 - _BITS)
+    sine, cosine = _sincos(r)
+    return -cosine / sine if k % 2 else sine / cosine
+
+
+def _sincos(r):
+    """Integer sine and cosine of a reduced angle in fixed-point radians."""
     t = -r * r
     sine = cosine = _ONE
     for j in range(36, 0, -2):
         sine = _ONE + sine * t // (_ONE * _ONE * j * (j + 1))
         cosine = _ONE + cosine * t // (_ONE * _ONE * j * (j - 1))
-    sine = sine * r >> _BITS
-    return -cosine / sine if k % 2 else sine / cosine
+    return sine * r >> _BITS, cosine
+
+
+def phase(k, n):
+    """Return cos and sin of 2*pi*k/n with exact quadrant rotations."""
+    q = (8 * k + n) // (2 * n)
+    s, c = _sincos(((4 * k - q * n) * _HALF_PI) // n)
+    return ((c, s), (-s, c), (-c, -s), (s, -c))[q % 4]

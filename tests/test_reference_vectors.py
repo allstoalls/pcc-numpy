@@ -126,6 +126,22 @@ class ArrayRegressions(unittest.TestCase):
         self.assertAlmostEqual(float(roots[1]), 1.0, places=11)
         self.assertAlmostEqual(float(roots[2]) / 1e20, 1.0, places=14)
 
+    def test_extended_fft_preserves_bits_below_double(self):
+        from pcc_numpy._extended import _pack, decode
+        from pcc_numpy.fft._wide import transform
+
+        for precision in (63, 112):
+            with self.subTest(precision=precision):
+                scale = 1 << precision
+                x = decode(_pack(scale + 1, scale, precision), precision)
+                y = transform([x, 0, 0, 0, 0, 0, 0], True, None, {}, precision)
+                self.assertTrue(
+                    all(v.real.as_integer_ratio() == (scale + 1, scale) for v in y)
+                )
+                z = transform(y, False, None, {}, precision)
+                self.assertEqual(z[0].real.as_integer_ratio(), (scale + 1, scale))
+                self.assertTrue(all(abs(v) < 2**-precision for v in z[1:]))
+
     def test_scalar_and_array_integer_overflow(self):
         with np.errstate(over="raise"):
             with self.assertRaises(FloatingPointError):
