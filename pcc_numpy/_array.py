@@ -17,7 +17,7 @@ from ._layout import (
     size_of,
 )
 from ._scalars import generic, bind_array_methods
-from ._time import datetime64, parse_date, rescale
+from ._time import discover_unit, as_python, rescale
 from .lib.mixins import NDArrayOperatorsMixin
 
 
@@ -397,7 +397,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
                 raise ValueError(
                     "can only convert an array of size 1 to a Python scalar"
                 )
-            return self._storage[self._offset]
+            return self._item_value(self._offset)
         if len(args) == 1 and isinstance(args[0], int):
             return self.reshape(-1)._data_item(args[0])
         return self._data_item(args[0] if len(args) == 1 else args)
@@ -406,10 +406,37 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         _, _, start, scalar = index_layout(self.shape, self._strides, self._offset, key)
         if not scalar:
             raise ValueError("incorrect number of indices")
-        return self._storage[start]
+        return self._item_value(start)
+
+    def _item_value(self, offset):
+        value = self._storage[offset]
+        if self.dtype.kind in "mM":
+            return as_python(value, self.dtype.unit, self.dtype.kind == "M")
+        return value
 
     def astype(self, /, dtype, order="K", casting="unsafe", subok=True, copy=True):
         target = dtype if isinstance(dtype, _dtype) else _dtype(dtype)
+        if target.kind in "mM" and target.unit == "generic":
+            if self.dtype.kind in "mM":
+                unit = self.dtype.unit
+            elif self.dtype.kind in "OSUT":
+                unit = discover_unit(self.flat, target.kind == "M")
+            else:
+                unit = "generic"
+            target = _dtype(f"{target.kind}8[{unit}]")
+        if target.kind in "mM" and self.dtype.kind in "mM":
+            from ._time import unpack, _FACTORS
+
+            src, dst = unpack(self.dtype.unit)[0], unpack(target.unit)[0]
+            if "generic" not in (src, dst):
+                factors = {
+                    **_FACTORS,
+                    "Y": _FACTORS["D"] * 365,
+                    "M": _FACTORS["D"] * 30,
+                }
+                x, y = sorted((factors[src], factors[dst]))
+                if y // x >= (1 << 56):
+                    raise OverflowError("datetime conversion factor overflow")
         if target.kind in "SU" and not target.itemsize:
             from ._dtype import _chars
 
@@ -663,6 +690,8 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
                         value = scalar_string(value, source.dtype)
                 else:
                     value = str(value)
+            elif source.dtype.kind in "mM" and self.dtype.kind == "O":
+                value = as_python(value, source.dtype.unit, source.dtype.kind == "M")
             elif source.dtype.kind == "M" and self.dtype.kind in "SU":
                 value = str(source.dtype.scalar(value))
             elif source.dtype.kind in "fc" and self.dtype.kind in "SU":
@@ -773,7 +802,12 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
 
     def tolist(self, /):
         if self.ndim == 0:
-            return self._storage[self._offset]
+            return self._item_value(self._offset)
+        if self.ndim == 1 and self.dtype.kind in "mM":
+            return [
+                self._item_value(i)
+                for i in offsets(self.shape, self._strides, self._offset)
+            ]
         if self.ndim == 1:
             if (
                 self.dtype.kind in "SU"
@@ -995,7 +1029,10 @@ def _inferred(flat):
         return _dtype(float)
     dt = infer_scalar(flat[0])
     for value in flat[1:]:
-        dt = promote_types(dt, infer_scalar(value))
+        try:
+            dt = promote_types(dt, infer_scalar(value))
+        except TypeError:
+            return _dtype(object)
     return dt
 
 
@@ -1120,14 +1157,9 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
                     )
                 )
             )
-        if dt.kind == "M" and dt.unit == "generic":
-            for value in flat:
-                unit = (
-                    parse_date(value)[1]
-                    if isinstance(value, str)
-                    else getattr(value, "unit", "generic")
-                )
-                dt = promote_types(dt, _dtype("M8[" + unit + "]"))
+        if dt.kind in "mM" and dt.unit == "generic":
+            unit = discover_unit(flat, dt.kind == "M")
+            dt = _dtype(f"{dt.kind}8[{unit}]")
         result = ndarray(shape, dt)
         flags = set()
         for index, value in enumerate(flat):
@@ -1202,15 +1234,41 @@ def zeros_like(a, dtype=None, order="K", subok=True, shape=None):
 
 
 def arange(start, stop=None, step=1, dtype=None):
-    if stop is None:
-        start, stop = 0, start
-    if dtype is not None and _dtype(dtype).kind == "M":
+    values = (start, stop, step)
+    if dtype is None:
+        kinds = [getattr(getattr(x, "dtype", None), "kind", None) for x in values]
+        if "M" in kinds or "m" in kinds:
+            dtype = "M" if "M" in kinds else "m"
+    if dtype is not None and _dtype(dtype).kind in "mM":
+        from ._time import common_unit, time_parts, NAT, timedelta64
+
         dt = _dtype(dtype)
-        first, last = datetime64(start), datetime64(stop)
-        if dt.unit == "generic":
-            dt = promote_types(first.dtype, last.dtype)
-        start, stop = dt.convert(first), dt.convert(last)
-        dtype = dt
+        date = dt.kind == "M"
+        if stop is None:
+            if date:
+                raise ValueError("arange requires a start and a stop for datetime")
+            start, stop = 0, start
+        start, stop, step = (
+            x[()] if isinstance(x, ndarray) and not x.ndim else x
+            for x in (start, stop, step)
+        )
+        relative = date and isinstance(stop, (int, timedelta64))
+        a, ua = time_parts(start, date)
+        b, ub = time_parts(stop, date and not relative)
+        c, uc = time_parts(step, False)
+        if NAT in (a, b, c):
+            raise ValueError("arange cannot use NaT")
+        unit = dt.unit
+        if unit == "generic":
+            unit = common_unit(common_unit(ua, ub, date and not relative), uc, False)
+            dtype = _dtype(f"{dt.kind}8[{unit}]")
+        start = rescale(a, ua, unit, date)
+        stop = rescale(b, ub, unit, date and not relative) + (start if relative else 0)
+        step = rescale(c, uc, unit, False)
+        if not step:
+            raise ValueError("arange step cannot be zero")
+    elif stop is None:
+        start, stop = 0, start
     if step == 0:
         raise ZeroDivisionError("division by zero")
     if dtype is None:

@@ -51,6 +51,10 @@ __all__ = [
 
 
 def accumulator_dtype(f, source, requested):
+    if source.kind == "M" and f.__name__ == "subtract":
+        raise TypeError(
+            "the resolved dtypes are not compatible for datetime subtraction"
+        )
     if f.nin != 2 or f.nout != 1 or f.signature is not None:
         raise ValueError(
             "reductions require a binary elementwise ufunc with one output"

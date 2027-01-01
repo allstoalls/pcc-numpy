@@ -31,6 +31,8 @@ MATRIX = ("matmul", "matvec", "vecmat", "vecdot")
 def loop_types(name, inputs, common, requested=None):
     """Return the input calculation type and output types for one loop."""
     dt = common if requested is None else dtype(requested)
+    if common.kind in "mM" and name in COMPARISONS and inputs[0].kind != inputs[1].kind:
+        raise TypeError("cannot compare datetime with another kind")
     if name in COMPARISONS + LOGICAL + PREDICATES:
         if requested is not None and dt.kind == "O" and name in COMPARISONS:
             return dt, (dt,)
@@ -45,21 +47,40 @@ def loop_types(name, inputs, common, requested=None):
         kinds = "".join(t.kind for t in inputs)
         if name == "subtract" and kinds == "MM":
             return dt, (dtype("m8[" + dt.unit + "]"),)
-        if name == "divide" and kinds == "mm":
-            return dt, (dtype(float),)
-        if name == "add" and kinds == "MM" or name == "subtract" and kinds == "mM":
-            raise TypeError("invalid date operation")
-        if name not in EXTREMA + (
-            "add",
-            "subtract",
-            "absolute",
-            "negative",
-            "positive",
-            "divide",
-            "multiply",
+        if name in EXTREMA and kinds in ("mm", "MM"):
+            return dt, (dt,)
+        if name in ("positive", "negative", "absolute", "sign") and kinds == "m":
+            return dt, (dt,)
+        if name in ("add", "subtract"):
+            if (
+                kinds[0] in "mM"
+                and kinds[1] in "mbiu"
+                or name == "add"
+                and kinds[1] in "mM"
+                and kinds[0] in "mbiu"
+                or kinds[1] == "m"
+                and kinds[0] in "biu"
+            ):
+                return dt, (dt,)
+        if kinds == "mm":
+            if name == "divide":
+                return dt, (dtype(float),)
+            if name == "divmod":
+                return dt, (dtype("int64"), dt)
+            if name == "floor_divide":
+                return dt, (dtype("int64"),)
+            if name == "remainder":
+                return dt, (dt,)
+        if (
+            name in ("divide", "floor_divide", "multiply")
+            and kinds[0] == "m"
+            and kinds[1] in "biuf"
+            or name == "multiply"
+            and kinds[1] == "m"
+            and kinds[0] in "biuf"
         ):
-            raise TypeError("no time loop")
-        return dt, (dt,)
+            return dt, (dt,)
+        raise TypeError(f"ufunc '{name}' cannot use operands with types {inputs}")
     if dt.kind in "SUVT" and not (dt.kind in "SUT" and name in ("add",) + EXTREMA):
         raise TypeError(f"{name} has no loop for {dt}")
     if name in BITS + ("gcd", "lcm") and dt.kind not in "biuO":

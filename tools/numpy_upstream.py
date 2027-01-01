@@ -32,7 +32,7 @@ GROUPS = {
         ma/arrayobject matrixlib/numeric matrixlib/multiarray linalg/deprecations
     """.split(),
     "numeric": """
-        _core/abc _core/arrayobject _core/finfo _core/function_base _core/getlimits _core/half
+        _core/abc _core/datetime _core/arrayobject _core/finfo _core/function_base _core/getlimits _core/half
         _core/scalarinherit _core/unicode lib/arraysetops lib/histograms
         matrixlib/interaction matrixlib/regression ma/deprecations
         package/numpy_version
@@ -115,7 +115,19 @@ def relocate(data):
             )
 
     for node in ast.walk(ast.parse(data)):
-        if isinstance(node, ast.ImportFrom) and not node.level and node.module:
+        if (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, bytes)
+            and node.value.startswith(b"cnumpy\ndtype\n")
+        ):
+            # Protocol 0 starts with a GLOBAL instruction importing numpy.dtype.
+            # Change just its module, leaving the entire descriptor state intact.
+            start = starts[node.lineno - 1] + node.col_offset
+            stop = starts[node.end_lineno - 1] + node.end_col_offset
+            pos = data.find(rb"cnumpy\ndtype\n", start, stop)
+            if pos != -1:
+                edits.append((pos + 1, pos + 1, b"pcc_"))
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
             start = starts[node.lineno - 1] + node.col_offset
             if not (node.module == "numpy" or node.module.startswith("numpy.")):
                 continue

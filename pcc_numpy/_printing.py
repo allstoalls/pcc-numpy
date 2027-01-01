@@ -284,6 +284,8 @@ def _formatter(a, opts, values):
         or formats.get("all")
     )
     if chosen:
+        if k in "mM":
+            return lambda x: chosen(a.dtype.scalar(x))
         return chosen
     if k == "f":
         return _floats(values, opts, a.itemsize)
@@ -301,8 +303,16 @@ def _formatter(a, opts, values):
 
         width = 5 if k == "b" else max(map(lambda v: len(text(v)), values), default=0)
         return lambda x: text(x).rjust(width)
-    if k == "M":
-        return lambda x: repr(str(a.dtype.scalar(x)))
+    if k in "mM":
+        from ._time import NAT
+
+        def render_time(x):
+            if x == NAT:
+                return "'NaT'"
+            return repr(str(a.dtype.scalar(x))) if k == "M" else str(x)
+
+        width = max((len(render_time(x)) for x in values), default=0)
+        return lambda x: render_time(x).rjust(width)
     return repr
 
 

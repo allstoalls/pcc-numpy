@@ -3,7 +3,7 @@
 from ._array import asarray, ndarray
 from ._dtype import can_cast
 from ._selection import broadcast_arrays, _values
-from ._time import datetime64, NAT, UNITS, unpack, rescale
+from ._time import format_datetime, NAT, UNITS, unpack, rescale
 from ._ufunc import finish
 
 
@@ -25,7 +25,7 @@ class busdaycalendar:
             else:
                 names = "Mon Tue Wed Thu Fri Sat Sun".split()
                 mask = [False] * 7
-                text = weekmask.replace(" ", "")
+                text = "".join(weekmask.split())
                 for i in range(0, len(text), 3):
                     mask[names.index(text[i : i + 3])] = True
         else:
@@ -69,7 +69,7 @@ class busdaycalendar:
 
     def offset(self, d, n, roll):
         if not self.valid(d):
-            if roll == "nat":
+            if roll == "nat" or d == NAT and roll != "raise":
                 return NAT
             if roll == "raise" or d == NAT:
                 raise ValueError("date is not a business day")
@@ -105,12 +105,15 @@ class busdaycalendar:
         return d + high if n > 0 else d - high
 
 
+_DEFAULT_MASK = object()
+
+
 def _calendar(mask, holidays, cal):
     if cal is None:
-        return busdaycalendar(mask, holidays)
+        return busdaycalendar("1111100" if mask is _DEFAULT_MASK else mask, holidays)
     if not isinstance(cal, busdaycalendar):
         raise TypeError("expected a busdaycalendar")
-    if not isinstance(mask, str) or mask != "1111100" or holidays is not None:
+    if mask is not _DEFAULT_MASK or holidays is not None:
         raise ValueError("calendar conflicts with weekmask or holidays")
     return cal
 
@@ -123,14 +126,19 @@ def _apply(fn, values, dt, out):
     return finish(result, out)
 
 
-def is_busday(dates, weekmask="1111100", holidays=None, busdaycal=None, out=None):
+def is_busday(dates, weekmask=_DEFAULT_MASK, holidays=None, busdaycal=None, out=None):
     return _apply(
         _calendar(weekmask, holidays, busdaycal).valid, [_days(dates)], bool, out
     )
 
 
 def busday_count(
-    begindates, enddates, weekmask="1111100", holidays=None, busdaycal=None, out=None
+    begindates,
+    enddates,
+    weekmask=_DEFAULT_MASK,
+    holidays=None,
+    busdaycal=None,
+    out=None,
 ):
     return _apply(
         _calendar(weekmask, holidays, busdaycal).count,
@@ -144,7 +152,7 @@ def busday_offset(
     dates,
     offsets,
     roll="raise",
-    weekmask="1111100",
+    weekmask=_DEFAULT_MASK,
     holidays=None,
     busdaycal=None,
     out=None,
@@ -173,7 +181,15 @@ def datetime_as_string(arr, unit=None, timezone="naive", casting="same_kind"):
         raise TypeError("expected a datetime64 value")
     source = arr.dtype.unit
     use = unpack(source)[0] if unit in (None, "auto") else unit
-    if use == "generic":
+    if casting == "same_value":
+        raise ValueError("same_value is not supported by datetime_as_string")
+    if (
+        timezone not in ("naive", "UTC")
+        and use in ("Y", "M", "W", "D")
+        and casting != "unsafe"
+    ):
+        raise TypeError("cannot apply a timezone to a calendar date")
+    if use in ("generic", "W"):
         use = "D"
     widths = dict(zip(UNITS, (22, 25, 28, 28, 32, 35, 38, 42, 45, 48, 51, 54, 57)))
     if use not in widths:
@@ -202,7 +218,7 @@ def datetime_as_string(arr, unit=None, timezone="naive", casting="same_kind"):
             d = rescale(d, source, "as", True) + delta * 10**18
             suffix = local.strftime("%z")
         origin = source if timezone in ("naive", "UTC") else "as"
-        text = str(datetime64(rescale(d, origin, use, True), use))
+        text = format_datetime(rescale(d, origin, use, True), use)
         if unit == "auto" and "T" in text:
             if "." in text:
                 while text.endswith("000"):

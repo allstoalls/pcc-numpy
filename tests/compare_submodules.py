@@ -25,6 +25,33 @@ class ModuleComparison(unittest.TestCase):
             self.assertEqual(a.dtype.descr, b.dtype.descr)
             self.assertEqual(a.tolist(), b.tolist())
 
+    def test_time_units_and_calendar(self):
+        def observations(m):
+            dates = m.array(["1969-12-31", "1900-03-01", "2000-02-29", "NaT"], "M8")
+            intervals = m.array([-20, -1, 0, 7, 123], "m8[h]")
+            q, r = divmod(intervals, m.timedelta64(-43, "m"))
+            series = m.arange("2000-02-28", 7, 2, dtype="M8")
+            cal = m.busdaycalendar(weekmask="Mon Wed Fri", holidays=["2000-03-01"])
+            rolled = m.busday_offset(series, 1, roll="modifiedfollowing", busdaycal=cal)
+            return (
+                dates.tolist(),
+                series.tolist(),
+                q.tolist(),
+                r.tolist(),
+                rolled.tolist(),
+                m.datetime_as_string(dates, unit="ns").tolist(),
+                (intervals * 1.5).tolist(),
+                (intervals / 2).tolist(),
+                (dates + m.timedelta64(3, "h")).tobytes(),
+            )
+
+        self.assertEqual(observations(np), observations(ref))
+        import pickle
+
+        for spec in (">M8[7D]", "m8[3h]", "M8[ns]"):
+            buf = io.BytesIO(pickle.dumps(ref.dtype(spec)))
+            self.assertEqual(np.load(buf, allow_pickle=True), np.dtype(spec))
+
     def test_public_interfaces(self):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", PendingDeprecationWarning)

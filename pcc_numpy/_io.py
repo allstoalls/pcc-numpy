@@ -200,6 +200,9 @@ class _PickledDType:
 
     def __setstate__(self, state):
         version, byteorder, sub, names, fields, size, alignment, *rest = state
+        if self.value.kind in "mM" and version == 4:
+            self.value.__setstate__(state)
+            return
         if names is not None:
             self.value = descriptor(
                 dict(

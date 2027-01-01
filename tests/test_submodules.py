@@ -12,6 +12,24 @@ from pcc_numpy.lib import recfunctions as rf
 
 
 class Modules(unittest.TestCase):
+    def test_calendar_ticks_and_intervals(self):
+        import datetime
+
+        dates = np.array(["1969-12-31", "NaT", "2000-02-29"], "M8[D]")
+        self.assertEqual(
+            dates[::-1].tolist(),
+            [datetime.date(2000, 2, 29), None, datetime.date(1969, 12, 31)],
+        )
+        self.assertIsNone(dates.item(1))
+        self.assertEqual(str(dates[0] + np.timedelta64(24, "h")), "1970-01-01T00")
+        self.assertEqual(np.promote_types("m8[6h]", "m8[16m]"), np.dtype("m8[8m]"))
+        q, r = divmod(np.timedelta64(-1, "h"), np.timedelta64(17, "m"))
+        self.assertEqual((int(q), r.item()), (-4, datetime.timedelta(minutes=8)))
+        with self.assertRaises(TypeError):
+            np.timedelta64(1, "M") % np.timedelta64(2, "D")
+        with self.assertRaises(AssertionError):
+            np.testing.assert_equal(np.datetime64("NaT"), np.timedelta64("NaT"))
+
     def test_record_storage_and_pickle(self):
         rows = np.zeros(3, dtype=[("tag", "u1"), ("xy", ">f4", 2)])
         rows[::-1]["xy"][:] = [[1, 2], [3, 4], [5, 6]]

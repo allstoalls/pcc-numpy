@@ -8,7 +8,7 @@ files. Parametrization changes the number of cases that pytest runs.
 ## What runs
 
 Each group runs whole files. The [group list](../tools/numpy_upstream.py)
-and the `group` column in the inventory identify the 83 files enabled in CI.
+and the `group` column in the inventory identify the 84 files enabled in CI.
 Run one group at a time in a fresh interpreter. The runner requires an
 environment without NumPy and disables automatic pytest plugin loading.
 Python 3.14 provides the Python-level buffer protocol used by the Unicode tests.
@@ -36,7 +36,9 @@ python -S -m unittest tests.test_reference_vectors tests.test_inventory
 
 Each test retains its assertions, tolerance, parameters and pytest marks.
 The generator redirects imports and qualified package names in checks of
-`__module__` and in pytest warning filters. Other literal values stay unchanged.
+`__module__` and in pytest warning filters. For embedded protocol 0 dtype
+pickles the leading GLOBAL import changes from `numpy.dtype` to
+`pcc_numpy.dtype`. The serialized state and all other literals stay unchanged.
 The runner reports skips, expected failures and unexpected passes separately.
 The [independent vector checks](../tests/test_reference_vectors.py) read
 20 floating-point datasets. They compare IEEE encodings against the error
@@ -46,7 +48,7 @@ Comparisons with an installed NumPy wheel run in a separate step.
 
 ## Scope of the mirror
 
-- `pending` marks the other 61 mirrored test modules. Their behavior remains
+- `pending` marks the other 60 mirrored test modules. Their behavior remains
   unverified. The `native_imports` column flags 31 of these files with
   explicit imports of native NumPy modules such as `_multiarray_tests`.
   This includes function-local imports. Dynamic imports and indirect

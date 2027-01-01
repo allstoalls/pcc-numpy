@@ -45,6 +45,8 @@ def _check(actual, desired, predicate, err_msg, strict=False):
 
         dt = promote_types(a.dtype, b.dtype)
         a, b = a.astype(dt, copy=False), b.astype(dt, copy=False)
+    if a.dtype.kind in "mM" and b.dtype.kind in "mM" and a.dtype.kind != b.dtype.kind:
+        raise AssertionError("datetime and timedelta values cannot be equal")
     a, b = broadcast_arrays(a, b)
     for i, (x, y) in enumerate(zip(_values(a), _values(b), strict=True)):
         if not predicate(x, y):

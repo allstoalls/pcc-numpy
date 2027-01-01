@@ -113,6 +113,8 @@ def _operands(args):
 
 
 def _inputs(name, args, arrays, dt, casting):
+    if dt.kind in "mM":
+        return
     for index, (value, a) in enumerate(zip(args, arrays, strict=True)):
         if name == "ldexp" and index == 1 or name in LOGICAL and casting == "same_kind":
             continue
@@ -141,6 +143,12 @@ def _inputs(name, args, arrays, dt, casting):
 def _cast(x, source, dt, name, index):
     if source.kind in "mM" and dt.kind in "mM":
         return rescale(x, source.unit, dt.unit, source.kind == "M")
+    if dt.kind in "mM":
+        return x
+    if dt.kind == "O" and source.kind in "mM":
+        from ._time import as_python
+
+        return as_python(x, source.unit, source.kind == "M")
     if name in ("equal", "not_equal") and source.kind == "S" and dt.kind == "U":
         # Byte strings and Unicode have distinct equality domains.
         return x
@@ -411,19 +419,16 @@ class ufunc:
             ):
                 raise _UFuncNoLoopError(self, [a.dtype for a in arrays] + [None])
             common = result_type(*arrays)
-        elif (
-            name in ("add", "subtract")
-            and any(isinstance(v, (ndarray,)) or hasattr(v, "dtype") for v in args)
-            and any(
-                getattr(getattr(v, "dtype", None), "kind", None) == "M" for v in args
-            )
+        elif any(
+            getattr(getattr(v, "dtype", None), "kind", None) in ("m", "M") for v in args
         ):
             arrays = tuple(asarray(v) for v in args)
-            kinds = "".join(x.dtype.kind for x in arrays)
-            if kinds in ("Mi", "Mu") or name == "add" and kinds in ("iM", "uM"):
-                common = arrays[kinds.index("M")].dtype
-            else:
-                arrays, common = _operands(args)
+            times = [a.dtype for a in arrays if a.dtype.kind in "mM"]
+            common = (
+                descriptor(object)
+                if any(a.dtype.kind == "O" for a in arrays)
+                else result_type(*times)
+            )
         else:
             arrays, common = _operands(args)
         if self._function is not None:
@@ -501,7 +506,20 @@ class ufunc:
                 _cast(a._storage[positions[i]], a.dtype, dt, name, i)
                 for i, a in enumerate(arrays)
             ]
-            value = _run(self, values, dt, flags)
+            if dt.kind == "m" and name in (
+                "divide",
+                "floor_divide",
+                "remainder",
+                "divmod",
+                "multiply",
+            ):
+                from ._time import interval_math
+
+                value = interval_math(
+                    name, *values, "".join(t.kind for t in inputs), flags
+                )
+            else:
+                value = _run(self, values, dt, flags)
             if scalar_integer and dt.convert(value, casting=True) != value:
                 flags.add("over")
             if dt.kind in "fc" and name in (

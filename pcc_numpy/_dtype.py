@@ -6,7 +6,7 @@ import sys
 from . import _scalars as s
 from . import _extended
 from ._storage import Buffer, rounded
-from ._time import UNITS, datetime64, timedelta64, unpack
+from ._time import datetime64, timedelta64, normalize_unit, common_unit, can_cast_time
 
 # char: (kind, bytes, dtype number, Python scalar)
 _TYPES = {
@@ -232,6 +232,15 @@ class dtype:
         return object.__new__(cls)
 
     def __init__(self, spec=None, align=False, copy=False, metadata=None):
+        if type(align) is int:
+            import warnings
+            from .exceptions import VisibleDeprecationWarning
+
+            warnings.warn(
+                "dtype align should be passed as Python bool",
+                VisibleDeprecationWarning,
+                stacklevel=2,
+            )
         spec = _subarray_string(spec)
         self.fields = None
         self.names = None
@@ -297,7 +306,7 @@ class dtype:
             order, spec = spec[0], spec[1:]
         if "[" in spec and spec.endswith("]"):
             spec, self.unit = spec[:-1].split("[", 1)
-            unpack(self.unit)
+            self.unit = normalize_unit(self.unit)
         length = None
         if len(spec) > 1 and spec[0] in "aSUV" and spec[1:].isdigit():
             length = int(spec[1:])
@@ -341,6 +350,32 @@ class dtype:
             self.name += str(8 * self.itemsize)
         if self.unit != "generic":
             self.name += "[" + self.unit + "]"
+
+    def __setstate__(self, state):
+        if isinstance(state, dict):
+            self.__dict__.update(state)
+            return
+        if (
+            self.kind not in "mM"
+            or not isinstance(state, tuple)
+            or len(state) != 9
+            or state[0] != 4
+        ):
+            raise ValueError("invalid dtype state")
+        payload = state[-1]
+        if not isinstance(payload, tuple) or len(payload) != 2:
+            raise ValueError("invalid time metadata")
+        meta, info = payload
+        if not isinstance(info, tuple) or len(info) != 4:
+            raise TypeError("invalid time unit state")
+        order = state[1]
+        if isinstance(order, bytes):
+            order = order.decode("ascii")
+        if order not in ("=", "<", ">"):
+            raise ValueError("invalid byte order")
+        unit = normalize_unit(info[:2])
+        restored = dtype(f"{order}{self.kind}8[{unit}]", metadata=meta)
+        self.__dict__.update(restored.__dict__)
 
     def _record(self, spec, align):
         offset = 0
@@ -586,10 +621,22 @@ class dtype:
         if k == "b":
             return bool(value)
         if k in "mM":
+            if casting and isinstance(value, complex):
+                value = value.real
             if casting and isinstance(value, float) and not -_INF < value < _INF:
                 from ._time import NAT
 
                 return NAT
+            if casting and isinstance(value, float):
+                value = int(value)
+            if casting and isinstance(value, int):
+                return (int(value) + (1 << 63)) % (1 << 64) - (1 << 63)
+            if k == "M" and isinstance(value, (str, bytes)) and self.unit != "generic":
+                from ._time import time_parts, rescale
+
+                ticks, src = time_parts(value, True)
+                ticks = rescale(ticks, src, self.unit, True)
+                return (ticks + (1 << 63)) % (1 << 64) - (1 << 63)
             return int(self.type(value, self.unit))
         if k == "U":
             return (value.decode("ascii") if isinstance(value, bytes) else str(value))[
@@ -735,13 +782,10 @@ def promote_types(left, right):
         if a.kind not in "mM" or b.kind not in "mM":
             time = b if b.kind in "mM" else a
             other = a if time is b else b
-            if time.kind == "m" and other.kind in "biu":
+            if time.kind == "m" and other.kind in "biu" and other.char not in "LQ":
                 return time
             raise TypeError("incompatible date and numeric types")
-        unit = max(
-            (a.unit, b.unit),
-            key=lambda u: -1 if u == "generic" else UNITS.index(unpack(u)[0]),
-        )
+        unit = common_unit(a.unit, b.unit, "M" in (a.kind, b.kind))
         return dtype(("M" if "M" in (a.kind, b.kind) else "m") + "8[" + unit + "]")
     if a.kind in "US" or b.kind in "US":
         return dtype(
@@ -815,6 +859,8 @@ def can_cast(source, target, casting="safe"):
         return True
     if casting == "equiv":
         return False
+    if b.kind in "mM":
+        return can_cast_time(a, b, casting)
     if b.kind == "O" or (b.kind == "T" and a.kind == "U"):
         return True
     if a.kind == "O":
