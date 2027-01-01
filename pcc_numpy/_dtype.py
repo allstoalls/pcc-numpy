@@ -555,12 +555,26 @@ class dtype(metaclass=_DTypeMeta):
 
     def __repr__(self):
         if self.names is not None:
-            return f"dtype({self.descr!r})"
+            return f"dtype({self!s})"
         return f"dtype({str(self)!r})"
 
     def __str__(self):
         if self.fields is not None:
-            return str(self.descr)
+
+            def display(fields):
+                result = []
+                for name, fmt, *shape in fields:
+                    if isinstance(fmt, list):
+                        fmt = display(fmt)
+                    elif isinstance(fmt, str) and fmt.startswith("|"):
+                        fmt = "?" if fmt == "|b1" else fmt[1:]
+                    result.append((name, fmt, *shape))
+                return result
+
+            fields = display(self.descr)
+            if getattr(self.type, "_record_type", False):
+                return f"(numpy.record, {fields!r})"
+            return str(fields)
         if self.subdtype:
             return str(self.subdtype)
         return self.name if self.isnative and self.kind not in "SUVT" else self.str

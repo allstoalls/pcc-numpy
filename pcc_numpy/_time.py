@@ -6,7 +6,7 @@ import re
 import warnings
 from functools import lru_cache
 from math import gcd
-from ._scalars import generic, signedinteger
+from ._scalars import generic, signedinteger, _legacy
 
 NAT = -(1 << 63)
 UNITS = ("Y", "M", "W", "D", "h", "m", "s", "ms", "us", "ns", "ps", "fs", "as")
@@ -575,7 +575,8 @@ class datetime64(_Time):
             if self._ticks == NAT or unpack(self.unit)[1] != 1 or self.unit == "W"
             else ""
         )
-        return f"np.datetime64('{text}'{extra})"
+        prefix = "numpy" if _legacy() <= 125 else "np"
+        return f"{prefix}.datetime64('{text}'{extra})"
 
     def __str__(self):
         return format_datetime(self._ticks, self.unit)
@@ -619,10 +620,11 @@ class timedelta64(_Time, signedinteger):
         return bool(self._ticks)
 
     def __repr__(self):
+        prefix = "numpy" if _legacy() <= 125 else "np"
         if self._ticks == NAT:
-            return "np.timedelta64('NaT')"
+            return f"{prefix}.timedelta64('NaT')"
         extra = "" if self.unit == "generic" else f",'{self.unit}'"
-        return f"np.timedelta64({self._ticks}{extra})"
+        return f"{prefix}.timedelta64({self._ticks}{extra})"
 
     def __str__(self):
         if self._ticks == NAT:

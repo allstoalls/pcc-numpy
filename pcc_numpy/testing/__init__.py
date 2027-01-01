@@ -166,6 +166,7 @@ def assert_no_warnings(*args, **kwargs):
 
 
 from ._support import (
+    _gen_alignment_data as _gen_alignment_data,
     _glibc_older_than as _glibc_older_than,
     requires_memory as requires_memory,
     KnownFailureException,

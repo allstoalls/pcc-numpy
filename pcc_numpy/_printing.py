@@ -146,6 +146,9 @@ def _decimal(x, precision, unique, trim, sign, min_digits, scientific, fractiona
         if v:
             digits = str(v)
             exponent = len(digits) - places - 1
+            # Carry into a new decade moves the decimal point in scientific notation.
+            if (scientific or not fractional) and len(digits) > needed:
+                digits = digits[:needed]
         else:
             digits = "0"
             exponent = 0
@@ -211,109 +214,221 @@ def format_float_scientific(
     )
 
 
-def _floats(data, opts, width, imag=False):
-    precision = opts["precision"]
-    magnitudes = [abs(v) for v in data if finite(v) and v]
-    scientific = bool(magnitudes) and (
-        max(magnitudes) >= 1e8
-        or not opts["suppress"]
-        and (min(magnitudes) < 1e-4 or max(magnitudes) / min(magnitudes) > 1000)
+# Formatters and layout from numpy/_core/arrayprint.py.
+import functools
+from threading import get_ident
+from ._core.arrayprint import BoolFormat
+from ._array import array, ndarray
+from ._scalars import complex128, float64, flexible, int64 as int_
+from ._calendar import datetime_as_string
+from ._time import datetime_data
+from ._errors import errstate
+from ._join import concatenate
+from ._ops import absolute, isfinite, isinf, isnat
+
+_nt = np
+dragon4_positional = format_float_positional
+dragon4_scientific = format_float_scientific
+
+
+def _leading_trailing(a, edgeitems, index=()):
+    """
+    Keep only the N-D corners (leading and trailing edges) of an array.
+
+    Should be passed a base-class ndarray, since it makes no guarantees about
+    preserving subclasses.
+    """
+    axis = len(index)
+    if axis == a.ndim:
+        return a[index]
+
+    if a.shape[axis] > 2 * edgeitems:
+        return concatenate(
+            (
+                _leading_trailing(a, edgeitems, index + np.index_exp[:edgeitems]),
+                _leading_trailing(a, edgeitems, index + np.index_exp[-edgeitems:]),
+            ),
+            axis=axis,
+        )
+    else:
+        return _leading_trailing(a, edgeitems, index + np.index_exp[:])
+
+
+def _object_format(o):
+    """Object arrays containing lists should be printed unambiguously"""
+    if type(o) is list:
+        fmt = "list({!r})"
+    else:
+        fmt = "{!r}"
+    return fmt.format(o)
+
+
+def repr_format(x):
+    if isinstance(x, (np.str_, np.bytes_)):
+        return repr(x.item())
+    return repr(x)
+
+
+def str_format(x):
+    if isinstance(x, (np.str_, np.bytes_)):
+        return str(x.item())
+    return str(x)
+
+
+def _get_formatdict(
+    data, *, precision, floatmode, suppress, sign, legacy, formatter, **kwargs
+):
+    # note: extra arguments in kwargs are ignored
+
+    # wrapped in lambdas to avoid taking a code path
+    # with the wrong type of data
+    formatdict = {
+        "bool": lambda: BoolFormat(data),
+        "int": lambda: IntegerFormat(data, sign),
+        "float": lambda: FloatingFormat(
+            data, precision, floatmode, suppress, sign, legacy=legacy
+        ),
+        "longfloat": lambda: FloatingFormat(
+            data, precision, floatmode, suppress, sign, legacy=legacy
+        ),
+        "complexfloat": lambda: ComplexFloatingFormat(
+            data, precision, floatmode, suppress, sign, legacy=legacy
+        ),
+        "longcomplexfloat": lambda: ComplexFloatingFormat(
+            data, precision, floatmode, suppress, sign, legacy=legacy
+        ),
+        "datetime": lambda: DatetimeFormat(data, legacy=legacy),
+        "timedelta": lambda: TimedeltaFormat(data),
+        "object": lambda: _object_format,
+        "void": lambda: str_format,
+        "numpystr": lambda: repr_format,
+    }
+
+    # we need to wrap values in `formatter` in a lambda, so that the interface
+    # is the same as the above values.
+    def indirect(x):
+        return lambda: x
+
+    if formatter is not None:
+        fkeys = [k for k in formatter.keys() if formatter[k] is not None]
+        if "all" in fkeys:
+            for key in formatdict.keys():
+                formatdict[key] = indirect(formatter["all"])
+        if "int_kind" in fkeys:
+            for key in ["int"]:
+                formatdict[key] = indirect(formatter["int_kind"])
+        if "float_kind" in fkeys:
+            for key in ["float", "longfloat"]:
+                formatdict[key] = indirect(formatter["float_kind"])
+        if "complex_kind" in fkeys:
+            for key in ["complexfloat", "longcomplexfloat"]:
+                formatdict[key] = indirect(formatter["complex_kind"])
+        if "str_kind" in fkeys:
+            formatdict["numpystr"] = indirect(formatter["str_kind"])
+        for key in formatdict.keys():
+            if key in fkeys:
+                formatdict[key] = indirect(formatter[key])
+
+    return formatdict
+
+
+def _get_format_function(data, **options):
+    """
+    find the right formatting function for the dtype_
+    """
+    dtype_ = data.dtype
+    dtypeobj = dtype_.type
+    formatdict = _get_formatdict(data, **options)
+    if dtypeobj is None:
+        return formatdict["numpystr"]()
+    elif issubclass(dtypeobj, _nt.bool):
+        return formatdict["bool"]()
+    elif issubclass(dtypeobj, _nt.integer):
+        if issubclass(dtypeobj, _nt.timedelta64):
+            return formatdict["timedelta"]()
+        else:
+            return formatdict["int"]()
+    elif issubclass(dtypeobj, _nt.floating):
+        if issubclass(dtypeobj, _nt.longdouble):
+            return formatdict["longfloat"]()
+        else:
+            return formatdict["float"]()
+    elif issubclass(dtypeobj, _nt.complexfloating):
+        if issubclass(dtypeobj, _nt.clongdouble):
+            return formatdict["longcomplexfloat"]()
+        else:
+            return formatdict["complexfloat"]()
+    elif issubclass(dtypeobj, (_nt.str_, _nt.bytes_)):
+        return formatdict["numpystr"]()
+    elif issubclass(dtypeobj, _nt.datetime64):
+        return formatdict["datetime"]()
+    elif issubclass(dtypeobj, _nt.object_):
+        return formatdict["object"]()
+    elif dtype_.kind == "V":
+        if dtype_.names is not None:
+            return StructuredVoidFormat.from_data(data, **options)
+        else:
+            return formatdict["void"]()
+    else:
+        return formatdict["numpystr"]()
+
+
+def _recursive_guard(fillvalue="..."):
+    "Like the python 3.2 reprlib.recursive_repr, but forwards *args and **kwargs"
+
+    def decorating_function(f):
+        repr_running = set()
+
+        @functools.wraps(f)
+        def wrapper(self, *args, **kwargs):
+            key = id(self), get_ident()
+            if key in repr_running:
+                return fillvalue
+            repr_running.add(key)
+            try:
+                return f(self, *args, **kwargs)
+            finally:
+                repr_running.discard(key)
+
+        return wrapper
+
+    return decorating_function
+
+
+@_recursive_guard()
+def _array2string(a, options, separator=" ", prefix=""):
+    # The formatter __init__s in _get_format_function cannot deal with
+    # subclasses yet, and we also need to avoid recursion issues in
+    # _formatArray with subclasses which return 0d arrays in place of scalars
+    data = asarray(a)
+    if a.shape == ():
+        a = data
+
+    if a.size > options["threshold"]:
+        summary_insert = "..."
+        data = _leading_trailing(data, options["edgeitems"])
+    else:
+        summary_insert = ""
+
+    # find the right formatting function for the array
+    format_function = _get_format_function(data, **options)
+
+    # skip over "["
+    next_line_prefix = " "
+    # skip over array(
+    next_line_prefix += " " * len(prefix)
+
+    lst = _formatArray(
+        a,
+        format_function,
+        options["linewidth"],
+        next_line_prefix,
+        separator,
+        options["edgeitems"],
+        summary_insert,
+        options["legacy"],
     )
-    mode = opts["floatmode"]
-
-    def number(v):
-        if v != v:
-            return opts["nanstr"]
-        sign = (
-            "-"
-            if signbit(v)
-            else "+"
-            if imag or opts["sign"] == "+"
-            else " "
-            if opts["sign"] == " "
-            else ""
-        )
-        if not finite(v):
-            return sign + opts["infstr"]
-        fn = format_float_scientific if scientific else format_float_positional
-        x = abs(v)
-        if width == 4:
-            x = np.float32(x)
-        elif width == 2:
-            x = np.float16(x)
-        return sign + fn(
-            x, None if mode == "unique" else precision, unique=mode != "fixed"
-        )
-
-    texts = [number(v) for v in data]
-    left = max((len(t.partition(".")[0]) for t in texts), default=0)
-    right = max((len(t.partition(".")[2].partition("e")[0]) for t in texts), default=0)
-
-    def render(v):
-        text = number(v)
-        first, dot, rest = text.partition(".")
-        if not dot:
-            return text.rjust(left + right + 1 + (4 if scientific else 0))
-        tail, e, power = rest.partition("e")
-        pad = "0" if scientific or mode in ("fixed", "maxprec_equal") else " "
-        return first.rjust(left) + "." + tail.ljust(right, pad) + e + power
-
-    return render
-
-
-def _formatter(a, opts, values):
-    k = a.dtype.kind
-    formats = opts.get("formatter") or {}
-    group = {
-        "i": "int",
-        "u": "int",
-        "f": "float",
-        "c": "complexfloat",
-        "b": "bool",
-        "U": "numpystr",
-        "S": "numpystr",
-        "O": "object",
-        "M": "datetime",
-        "m": "timedelta",
-    }.get(k, "void")
-    chosen = (
-        formats.get(group)
-        or formats.get(
-            group.replace("float", "") + "_kind" if k == "c" else group + "_kind"
-        )
-        or formats.get("all")
-    )
-    if chosen:
-        if k in "mM":
-            return lambda x: chosen(a.dtype.scalar(x))
-        return chosen
-    if k == "f":
-        return _floats(values, opts, a.itemsize)
-    if k == "c":
-        real = _floats([v.real for v in values], opts, a.itemsize // 2)
-        imag = _floats([v.imag for v in values], opts, a.itemsize // 2, True)
-        return lambda v: (
-            real(v.real) + (imag(v.imag).rstrip() + "j").ljust(len(imag(v.imag)) + 1)
-        )
-    if k in "iub":
-        sign = opts["sign"] if k != "b" else "-"
-
-        def text(x):
-            return str(x) if k == "b" else format(x, sign + "d")
-
-        width = 5 if k == "b" else max(map(lambda v: len(text(v)), values), default=0)
-        return lambda x: text(x).rjust(width)
-    if k in "mM":
-        from ._time import NAT
-
-        def render_time(x):
-            if x == NAT:
-                return "'NaT'"
-            return repr(str(a.dtype.scalar(x))) if k == "M" else str(x)
-
-        width = max((len(render_time(x)) for x in values), default=0)
-        return lambda x: render_time(x).rjust(width)
-    return repr
+    return lst
 
 
 def array2string(
@@ -332,105 +447,726 @@ def array2string(
     suffix="",
     legacy=None,
 ):
-    a = asarray(a)
-    if not a.size:
-        return "[]"
-    opts = get_printoptions()
-    opts.update(
-        _make_options_dict(
-            precision,
-            threshold,
-            edgeitems,
-            max_line_width,
-            suppress_small,
-            sign=sign,
-            formatter=formatter,
-            floatmode=floatmode,
-            legacy=legacy,
-        )
+    "Return a string representation of an array."
+    if not isinstance(a, ndarray):
+        a = asarray(a)
+    overrides = _make_options_dict(
+        precision,
+        threshold,
+        edgeitems,
+        max_line_width,
+        suppress_small,
+        None,
+        None,
+        sign,
+        formatter,
+        floatmode,
+        legacy,
     )
-    edge = opts["edgeitems"]
-    short = a.size > opts["threshold"]
+    options = format_options.get().copy()
+    options.update(overrides)
 
-    def indices(n):
-        if short and n > 2 * edge:
-            return [*range(edge), None, *range(n - edge, n)]
-        return range(n)
+    if options["legacy"] <= 113:
+        if a.shape == () and a.dtype.names is None:
+            return repr(a.item())
 
-    def positions(axis, start):
-        if axis == a.ndim:
-            yield start
+    if options["legacy"] > 113:
+        options["linewidth"] -= len(suffix)
+
+    # treat as a null array if any of shape elements == 0
+    if a.size == 0:
+        return "[]"
+
+    return _array2string(a, options, separator, prefix)
+
+
+def _extendLine(s, line, word, line_width, next_line_prefix, legacy):
+    needs_wrap = len(line) + len(word) > line_width
+    if legacy > 113:
+        # don't wrap lines if it won't help
+        if len(line) <= len(next_line_prefix):
+            needs_wrap = False
+
+    if needs_wrap:
+        s += line.rstrip() + "\n"
+        line = next_line_prefix
+    line += word
+    return s, line
+
+
+def _extendLine_pretty(s, line, word, line_width, next_line_prefix, legacy):
+    """
+    Extends line with nicely formatted (possibly multi-line) string ``word``.
+    """
+    words = word.splitlines()
+    if len(words) == 1 or legacy <= 113:
+        return _extendLine(s, line, word, line_width, next_line_prefix, legacy)
+
+    max_word_length = max(len(word) for word in words)
+    if len(line) + max_word_length > line_width and len(line) > len(next_line_prefix):
+        s += line.rstrip() + "\n"
+        line = next_line_prefix + words[0]
+        indent = next_line_prefix
+    else:
+        indent = len(line) * " "
+        line += words[0]
+
+    for word in words[1::]:
+        s += line.rstrip() + "\n"
+        line = indent + word
+
+    suffix_length = max_word_length - len(words[-1])
+    line += suffix_length * " "
+
+    return s, line
+
+
+def _formatArray(
+    a,
+    format_function,
+    line_width,
+    next_line_prefix,
+    separator,
+    edge_items,
+    summary_insert,
+    legacy,
+):
+    """formatArray is designed for two modes of operation:
+
+    1. Full output
+
+    2. Summarized output
+
+    """
+
+    def recurser(index, hanging_indent, curr_width):
+        """
+        By using this local function, we don't need to recurse with all the
+        arguments. Since this function is not created recursively, the cost is
+        not significant
+        """
+        axis = len(index)
+        axes_left = a.ndim - axis
+
+        if axes_left == 0:
+            return format_function(a[index])
+
+        # when recursing, add a space to align with the [ added, and reduce the
+        # length of the line by 1
+        next_hanging_indent = hanging_indent + " "
+        if legacy <= 113:
+            next_width = curr_width
         else:
-            for i in indices(a.shape[axis]):
-                if i is not None:
-                    yield from positions(axis + 1, start + i * a._strides[axis])
+            next_width = curr_width - len("]")
 
-    render = _formatter(a, opts, [a._storage[i] for i in positions(0, a._offset)])
+        a_len = a.shape[axis]
+        show_summary = summary_insert and 2 * edge_items < a_len
+        if show_summary:
+            leading_items = edge_items
+            trailing_items = edge_items
+        else:
+            leading_items = 0
+            trailing_items = a_len
 
-    def show(axis, start):
-        if axis == a.ndim:
-            return render(a._storage[start])
-        indent = " " * (len(prefix) + axis + 1)
-        remaining = a.ndim - axis - 1
-        items = [
-            "..." if k is None else show(axis + 1, start + k * a._strides[axis])
-            for k in indices(a.shape[axis])
-        ]
-        if remaining:
-            return (
-                "[" + (separator.rstrip() + "\n" * remaining + indent).join(items) + "]"
-            )
-        line = "["
-        lines = []
-        for item in items:
-            if (
-                line != "["
-                and len(line) + len(separator) + len(item) + len(suffix) + 1
-                > opts["linewidth"]
-            ):
-                lines.append(line + separator.rstrip())
-                line = indent + item
+        # stringify the array with the hanging indent on the first line too
+        s = ""
+
+        # last axis (rows) - wrap elements if they would not fit on one line
+        if axes_left == 1:
+            # the length up until the beginning of the separator / bracket
+            if legacy <= 113:
+                elem_width = curr_width - len(separator.rstrip())
             else:
-                line += ("" if line == "[" else separator) + item
-        return "\n".join(lines + [line + "]"])
+                elem_width = curr_width - max(len(separator.rstrip()), len("]"))
 
-    return show(0, a._offset)
+            line = hanging_indent
+            for i in range(leading_items):
+                word = recurser(index + (i,), next_hanging_indent, next_width)
+                s, line = _extendLine_pretty(
+                    s, line, word, elem_width, hanging_indent, legacy
+                )
+                line += separator
+
+            if show_summary:
+                s, line = _extendLine(
+                    s, line, summary_insert, elem_width, hanging_indent, legacy
+                )
+                if legacy <= 113:
+                    line += ", "
+                else:
+                    line += separator
+
+            for i in range(trailing_items, 1, -1):
+                word = recurser(index + (-i,), next_hanging_indent, next_width)
+                s, line = _extendLine_pretty(
+                    s, line, word, elem_width, hanging_indent, legacy
+                )
+                line += separator
+
+            if legacy <= 113:
+                # width of the separator is not considered on 1.13
+                elem_width = curr_width
+            word = recurser(index + (-1,), next_hanging_indent, next_width)
+            s, line = _extendLine_pretty(
+                s, line, word, elem_width, hanging_indent, legacy
+            )
+
+            s += line
+
+        # other axes - insert newlines between rows
+        else:
+            s = ""
+            line_sep = separator.rstrip() + "\n" * (axes_left - 1)
+
+            for i in range(leading_items):
+                nested = recurser(index + (i,), next_hanging_indent, next_width)
+                s += hanging_indent + nested + line_sep
+
+            if show_summary:
+                if legacy <= 113:
+                    # trailing space, fixed nbr of newlines,
+                    # and fixed separator
+                    s += hanging_indent + summary_insert + ", \n"
+                else:
+                    s += hanging_indent + summary_insert + line_sep
+
+            for i in range(trailing_items, 1, -1):
+                nested = recurser(index + (-i,), next_hanging_indent, next_width)
+                s += hanging_indent + nested + line_sep
+
+            nested = recurser(index + (-1,), next_hanging_indent, next_width)
+            s += hanging_indent + nested
+
+        # remove the hanging indent, and wrap in []
+        s = "[" + s[len(hanging_indent) :] + "]"
+        return s
+
+    try:
+        # invoke the recursive part with an initial index and prefix
+        return recurser(
+            index=(), hanging_indent=next_line_prefix, curr_width=line_width
+        )
+    finally:
+        # recursive closures have a cyclic reference to themselves, which
+        # requires gc to collect (gh-10620). To avoid this problem, for
+        # performance and PyPy friendliness, we break the cycle:
+        recurser = None
 
 
-def array_str(a, max_line_width=None, precision=None, suppress_small=None):
-    if not a.ndim:
-        return str(a[()])
-    return array2string(a, max_line_width, precision, suppress_small)
+def _none_or_positive_arg(x, name):
+    if x is None:
+        return None
+    if x < 0:
+        raise ValueError(f"{name} must be >= 0")
+    return x
+
+
+class FloatingFormat:
+    """Formatter for subtypes of np.floating"""
+
+    def __init__(
+        self, data, precision, floatmode, suppress_small, sign=False, *, legacy=None
+    ):
+        # for backcompatibility, accept bools
+        if isinstance(sign, bool):
+            sign = "+" if sign else "-"
+
+        self._legacy = legacy
+        if self._legacy <= 113:
+            # when not 0d, legacy does not support '-'
+            if data.shape != () and sign == "-":
+                sign = " "
+
+        self.floatmode = floatmode
+        if floatmode == "unique":
+            self.precision = None
+        else:
+            self.precision = precision
+
+        self.precision = _none_or_positive_arg(self.precision, "precision")
+
+        self.suppress_small = suppress_small
+        self.sign = sign
+        self.exp_format = False
+        self.large_exponent = False
+        self.fillFormat(data)
+
+    def fillFormat(self, data):
+        # only the finite values are used to compute the number of digits
+        finite_vals = data[isfinite(data)]
+
+        # choose exponential mode based on the non-zero finite values:
+        abs_non_zero = absolute(finite_vals[finite_vals != 0])
+        if len(abs_non_zero) != 0:
+            max_val = np.max(abs_non_zero)
+            min_val = np.min(abs_non_zero)
+            if self._legacy <= 202:
+                exp_cutoff_max = 1.0e8
+            else:
+                # consider data type while deciding the max cutoff for exp format
+                exp_cutoff_max = 10.0 ** min(8, np.finfo(data.dtype).precision)
+            with errstate(over="ignore"):  # division can overflow
+                if max_val >= exp_cutoff_max or (
+                    not self.suppress_small
+                    and (min_val < 0.0001 or max_val / min_val > 1000.0)
+                ):
+                    self.exp_format = True
+
+        # do a first pass of printing all the numbers, to determine sizes
+        if len(finite_vals) == 0:
+            self.pad_left = 0
+            self.pad_right = 0
+            self.trim = "."
+            self.exp_size = -1
+            self.unique = True
+            self.min_digits = None
+        elif self.exp_format:
+            trim, unique = ".", True
+            if self.floatmode == "fixed" or self._legacy <= 113:
+                trim, unique = "k", False
+            strs = (
+                dragon4_scientific(
+                    x,
+                    precision=self.precision,
+                    unique=unique,
+                    trim=trim,
+                    sign=self.sign == "+",
+                )
+                for x in finite_vals
+            )
+            frac_strs, _, exp_strs = zip(*(s.partition("e") for s in strs))
+            int_part, frac_part = zip(*(s.split(".") for s in frac_strs))
+            self.exp_size = max(len(s) for s in exp_strs) - 1
+
+            self.trim = "k"
+            self.precision = max(len(s) for s in frac_part)
+            self.min_digits = self.precision
+            self.unique = unique
+
+            # for back-compat with np 1.13, use 2 spaces & sign and full prec
+            if self._legacy <= 113:
+                self.pad_left = 3
+            else:
+                # this should be only 1 or 2. Can be calculated from sign.
+                self.pad_left = max(len(s) for s in int_part)
+            # pad_right is only needed for nan length calculation
+            self.pad_right = self.exp_size + 2 + self.precision
+        else:
+            trim, unique = ".", True
+            if self.floatmode == "fixed":
+                trim, unique = "k", False
+            strs = (
+                dragon4_positional(
+                    x,
+                    precision=self.precision,
+                    fractional=True,
+                    unique=unique,
+                    trim=trim,
+                    sign=self.sign == "+",
+                )
+                for x in finite_vals
+            )
+            int_part, frac_part = zip(*(s.split(".") for s in strs))
+            if self._legacy <= 113:
+                self.pad_left = 1 + max(len(s.lstrip("-+")) for s in int_part)
+            else:
+                self.pad_left = max(len(s) for s in int_part)
+            self.pad_right = max(len(s) for s in frac_part)
+            self.exp_size = -1
+            self.unique = unique
+
+            if self.floatmode in ["fixed", "maxprec_equal"]:
+                self.precision = self.min_digits = self.pad_right
+                self.trim = "k"
+            else:
+                self.trim = "."
+                self.min_digits = 0
+
+        if self._legacy > 113:
+            # account for sign = ' ' by adding one to pad_left
+            if self.sign == " " and not np.any(np.signbit(finite_vals)):
+                self.pad_left += 1
+
+        # if there are non-finite values, may need to increase pad_left
+        if data.size != finite_vals.size:
+            neginf = self.sign != "-" or np.any(data[isinf(data)] < 0)
+            offset = self.pad_right + 1  # +1 for decimal pt
+            current_options = format_options.get()
+            self.pad_left = max(
+                self.pad_left,
+                len(current_options["nanstr"]) - offset,
+                len(current_options["infstr"]) + neginf - offset,
+            )
+
+    def __call__(self, x):
+        if not np.isfinite(x):
+            with errstate(invalid="ignore"):
+                current_options = format_options.get()
+                if np.isnan(x):
+                    sign = "+" if self.sign == "+" else ""
+                    ret = sign + current_options["nanstr"]
+                else:  # isinf
+                    sign = "-" if x < 0 else "+" if self.sign == "+" else ""
+                    ret = sign + current_options["infstr"]
+                return " " * (self.pad_left + self.pad_right + 1 - len(ret)) + ret
+
+        if self.exp_format:
+            return dragon4_scientific(
+                x,
+                precision=self.precision,
+                min_digits=self.min_digits,
+                unique=self.unique,
+                trim=self.trim,
+                sign=self.sign == "+",
+                pad_left=self.pad_left,
+                exp_digits=self.exp_size,
+            )
+        else:
+            return dragon4_positional(
+                x,
+                precision=self.precision,
+                min_digits=self.min_digits,
+                unique=self.unique,
+                fractional=True,
+                trim=self.trim,
+                sign=self.sign == "+",
+                pad_left=self.pad_left,
+                pad_right=self.pad_right,
+            )
+
+
+class IntegerFormat:
+    def __init__(self, data, sign="-"):
+        if data.size > 0:
+            data_max = np.max(data)
+            data_min = np.min(data)
+            data_max_str_len = len(str(data_max))
+            if sign == " " and data_min < 0:
+                sign = "-"
+            if data_max >= 0 and sign in "+ ":
+                data_max_str_len += 1
+            max_str_len = max(data_max_str_len, len(str(data_min)))
+        else:
+            max_str_len = 0
+        self.format = f"{{:{sign}{max_str_len}d}}"
+
+    def __call__(self, x):
+        return self.format.format(x)
+
+
+class ComplexFloatingFormat:
+    """Formatter for subtypes of np.complexfloating"""
+
+    def __init__(
+        self, x, precision, floatmode, suppress_small, sign=False, *, legacy=None
+    ):
+        # for backcompatibility, accept bools
+        if isinstance(sign, bool):
+            sign = "+" if sign else "-"
+
+        floatmode_real = floatmode_imag = floatmode
+        if legacy <= 113:
+            floatmode_real = "maxprec_equal"
+            floatmode_imag = "maxprec"
+
+        self.real_format = FloatingFormat(
+            x.real, precision, floatmode_real, suppress_small, sign=sign, legacy=legacy
+        )
+        self.imag_format = FloatingFormat(
+            x.imag, precision, floatmode_imag, suppress_small, sign="+", legacy=legacy
+        )
+
+    def __call__(self, x):
+        r = self.real_format(x.real)
+        i = self.imag_format(x.imag)
+
+        # add the 'j' before the terminal whitespace in i
+        sp = len(i.rstrip())
+        i = i[:sp] + "j" + i[sp:]
+
+        return r + i
+
+
+class _TimelikeFormat:
+    def __init__(self, data):
+        non_nat = data[~isnat(data)]
+        if len(non_nat) > 0:
+            # Max str length of non-NaT elements
+            max_str_len = max(
+                len(self._format_non_nat(np.max(non_nat))),
+                len(self._format_non_nat(np.min(non_nat))),
+            )
+        else:
+            max_str_len = 0
+        if len(non_nat) < data.size:
+            # data contains a NaT
+            max_str_len = max(max_str_len, 5)
+        self._format = f"%{max_str_len}s"
+        self._nat = "'NaT'".rjust(max_str_len)
+
+    def _format_non_nat(self, x):
+        # override in subclass
+        raise NotImplementedError
+
+    def __call__(self, x):
+        if isnat(x):
+            return self._nat
+        else:
+            return self._format % self._format_non_nat(x)
+
+
+class DatetimeFormat(_TimelikeFormat):
+    def __init__(self, x, unit=None, timezone=None, casting="same_kind", legacy=False):
+        # Get the unit from the dtype
+        if unit is None:
+            if x.dtype.kind == "M":
+                unit = datetime_data(x.dtype)[0]
+            else:
+                unit = "s"
+
+        if timezone is None:
+            timezone = "naive"
+        self.timezone = timezone
+        self.unit = unit
+        self.casting = casting
+        self.legacy = legacy
+
+        # must be called after the above are configured
+        super().__init__(x)
+
+    def __call__(self, x):
+        if self.legacy <= 113:
+            return self._format_non_nat(x)
+        return super().__call__(x)
+
+    def _format_non_nat(self, x):
+        return "'%s'" % datetime_as_string(
+            x, unit=self.unit, timezone=self.timezone, casting=self.casting
+        )
+
+
+class TimedeltaFormat(_TimelikeFormat):
+    def _format_non_nat(self, x):
+        return str(x.astype("i8"))
+
+
+class SubArrayFormat:
+    def __init__(self, format_function, **options):
+        self.format_function = format_function
+        self.threshold = options["threshold"]
+        self.edge_items = options["edgeitems"]
+
+    def __call__(self, a):
+        self.summary_insert = "..." if a.size > self.threshold else ""
+        return self.format_array(a)
+
+    def format_array(self, a):
+        if np.ndim(a) == 0:
+            return self.format_function(a)
+
+        if self.summary_insert and a.shape[0] > 2 * self.edge_items:
+            formatted = (
+                [self.format_array(a_) for a_ in a[: self.edge_items]]
+                + [self.summary_insert]
+                + [self.format_array(a_) for a_ in a[-self.edge_items :]]
+            )
+        else:
+            formatted = [self.format_array(a_) for a_ in a]
+
+        return "[" + ", ".join(formatted) + "]"
+
+
+class StructuredVoidFormat:
+    "Formatter for structured np.void objects."
+
+    def __init__(self, format_functions):
+        self.format_functions = format_functions
+
+    @classmethod
+    def from_data(cls, data, **options):
+        """
+        This is a second way to initialize StructuredVoidFormat,
+        using the raw data as input. Added to avoid changing
+        the signature of __init__.
+        """
+        format_functions = []
+        for field_name in data.dtype.names:
+            format_function = _get_format_function(data[field_name], **options)
+            if data.dtype[field_name].shape != ():
+                format_function = SubArrayFormat(format_function, **options)
+            format_functions.append(format_function)
+        return cls(format_functions)
+
+    def __call__(self, x):
+        str_fields = [
+            format_function(field)
+            for field, format_function in zip(x, self.format_functions)
+        ]
+        if len(str_fields) == 1:
+            return f"({str_fields[0]},)"
+        else:
+            return f"({', '.join(str_fields)})"
+
+
+def _void_scalar_to_string(x, is_repr=True):
+    """
+    Implements the repr for structured-void scalars. It is called from the
+    scalartypes.c.src code, and is placed here because it uses the elementwise
+    formatters defined above.
+    """
+    options = format_options.get().copy()
+
+    if options["legacy"] <= 125:
+        return StructuredVoidFormat.from_data(array(x), **options)(x)
+
+    options["formatter"] = dict(options.get("formatter") or {})
+    options["formatter"].setdefault("float_kind", str)
+    val_repr = StructuredVoidFormat.from_data(array(x), **options)(x)
+    if not is_repr:
+        return val_repr
+    return f"np.void({val_repr}, dtype={x.dtype!s})"
+
+
+_typelessdata = [int_, float64, complex128, _nt.bool]
+
+
+def dtype_is_implied(dtype):
+    "Determine if the given dtype is implied by the representation"
+    dtype = np.dtype(dtype)
+    if format_options.get()["legacy"] <= 113 and dtype.type == np.bool:
+        return False
+
+    # not just void types can be structured, and names are not part of the repr
+    if dtype.names is not None:
+        return False
+
+    # should care about endianness *unless size is 1* (e.g., int8, bool)
+    if not dtype.isnative:
+        return False
+
+    return dtype.type in _typelessdata
+
+
+def dtype_short_repr(dtype):
+    "Convert a dtype to a short form which evaluates to the same dtype."
+    if type(dtype).__repr__ != np.dtype.__repr__:
+        # TODO: Custom repr for user DTypes, logic should likely move.
+        return repr(dtype)
+    if dtype.names is not None:
+        # structured dtypes give a list or tuple repr
+        return str(dtype)
+    elif issubclass(dtype.type, flexible):
+        # handle these separately so they don't give garbage like str256
+        return f"'{str(dtype)}'"
+
+    typename = dtype.name
+    if not dtype.isnative:
+        # deal with cases like dtype('<u2') that are identical to an
+        # established dtype (in this case uint16)
+        # except that they have a different endianness.
+        return f"'{str(dtype)}'"
+    # quote typenames which can't be represented as python variable names
+    if typename and not (typename[0].isalpha() and typename.isalnum()):
+        typename = repr(typename)
+    return typename
+
+
+def _array_repr_implementation(
+    arr,
+    max_line_width=None,
+    precision=None,
+    suppress_small=None,
+    array2string=array2string,
+):
+    """Internal version of array_repr() that allows overriding array2string."""
+    current_options = format_options.get()
+    override_repr = current_options["override_repr"]
+    if override_repr is not None:
+        return override_repr(arr)
+
+    if max_line_width is None:
+        max_line_width = current_options["linewidth"]
+
+    if type(arr) is not ndarray:
+        class_name = type(arr).__name__
+    else:
+        class_name = "array"
+
+    prefix = class_name + "("
+    if current_options["legacy"] <= 113 and arr.shape == () and not arr.dtype.names:
+        lst = repr(arr.item())
+    else:
+        lst = array2string(
+            arr, max_line_width, precision, suppress_small, ", ", prefix, suffix=")"
+        )
+
+    # Add dtype and shape information if these cannot be inferred from
+    # the array string.
+    extras = []
+    if (arr.size == 0 and arr.shape != (0,)) or (
+        current_options["legacy"] > 210 and arr.size > current_options["threshold"]
+    ):
+        extras.append(f"shape={arr.shape}")
+    if not dtype_is_implied(arr.dtype) or arr.size == 0:
+        extras.append(f"dtype={dtype_short_repr(arr.dtype)}")
+
+    if not extras:
+        return prefix + lst + ")"
+
+    arr_str = prefix + lst + ","
+    extra_str = ", ".join(extras) + ")"
+    # compute whether we should put extras on a new line: Do so if adding the
+    # extras would extend the last line past max_line_width.
+    # Note: This line gives the correct result even when rfind returns -1.
+    last_line_len = len(arr_str) - (arr_str.rfind("\n") + 1)
+    spacer = " "
+    if current_options["legacy"] <= 113:
+        if issubclass(arr.dtype.type, flexible):
+            spacer = "\n" + " " * len(prefix)
+    elif last_line_len + len(extra_str) + 1 > max_line_width:
+        spacer = "\n" + " " * len(prefix)
+
+    return arr_str + spacer + extra_str
 
 
 def array_repr(arr, max_line_width=None, precision=None, suppress_small=None):
-    override = get_printoptions().get("override_repr")
-    if override is not None:
-        return override(arr)
-    prefix = type(arr).__name__ if type(arr).__name__ != "ndarray" else "array"
-    body = array2string(
-        arr,
-        max_line_width,
-        precision,
-        suppress_small,
-        separator=", ",
-        prefix=prefix + "(",
-        suffix=")",
-    )
-    ending = ""
-    if not arr.size and arr.ndim != 1:
-        ending += f", shape={arr.shape}"
-    dt = arr.dtype
-    if not arr.size or dt.char not in ("l", "d", "D", "?") or not dt.isnative:
-        name = (
-            repr(dt.descr)
-            if dt.names
-            else repr(dt.str)
-            if dt.kind in "SUMmV" or not dt.isnative
-            else dt.name
-        )
-        ending += ", dtype=" + name
-    return prefix + "(" + body + ending + ")"
+    "Return the string representation of an array."
+    return _array_repr_implementation(arr, max_line_width, precision, suppress_small)
+
+
+@_recursive_guard()
+def _guarded_repr_or_str(v):
+    if isinstance(v, bytes):
+        return repr(v)
+    return str(v)
+
+
+def _array_str_implementation(
+    a,
+    max_line_width=None,
+    precision=None,
+    suppress_small=None,
+    array2string=array2string,
+):
+    """Internal version of array_str() that allows overriding array2string."""
+    if format_options.get()["legacy"] <= 113 and a.shape == () and not a.dtype.names:
+        return str(a.item())
+
+    # the str of 0d arrays is a special case: It should appear like a scalar,
+    # so floats are not truncated by `precision`, and strings are not wrapped
+    # in quotes. So we return the str of the scalar value.
+    if a.shape == ():
+        # obtain a scalar and call str on it, avoiding problems for subclasses
+        # for which indexing with () returns a 0d instead of a scalar by using
+        # ndarray's getindex. Also guard against recursive 0d object arrays.
+        return _guarded_repr_or_str(np.ndarray.__getitem__(a, ()))
+
+    return array2string(a, max_line_width, precision, suppress_small, " ", "")
+
+
+def array_str(a, max_line_width=None, precision=None, suppress_small=None):
+    "Return a string representation of the data in an array."
+    return _array_str_implementation(a, max_line_width, precision, suppress_small)
 
 
 # numpy/_core/arrayprint.py

@@ -135,7 +135,7 @@ def argparse_example_function(*args, **kwargs):
     _int_argument(args[0])
     for key in kwargs:
         if key not in ("arg2", "arg3"):
-            raise TypeError(f"got an unexpected keyword argument {key!r}")
+            raise TypeError(f"got an unexpected keyword argument {str(key)!r}")
         pos = int(key[-1]) - 1
         if pos < len(args):
             raise TypeError(f"given by name ('{key}') and position (position {pos})")

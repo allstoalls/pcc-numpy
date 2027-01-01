@@ -1000,6 +1000,11 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
 
         return array_repr(self)
 
+    def __format__(self, spec):
+        if self.ndim == 0:
+            return format(ndarray.__getitem__(self, ()), spec)
+        return object.__format__(self, spec)
+
     def __str__(self):
         from ._printing import array_str
 

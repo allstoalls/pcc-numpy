@@ -10,6 +10,35 @@ from tools.numpy_inventory import public_rows
 
 
 class ModuleComparison(unittest.TestCase):
+    def test_formatting_and_scalar_representations(self):
+        def samples(lib):
+            for code in "bhiqlBHIQLefdgFDG":
+                yield repr(lib.dtype(code).type(1))
+            for code, value in [
+                ("f4", 1.2),
+                ("U1", "é"),
+                ("S1", b"a"),
+                ("M8[Y]", "2003"),
+            ]:
+                yield repr(lib.array(value, dtype=code)[()])
+            yield repr(lib.array([(1.23, True)], dtype="f4,?"))
+            yield repr(lib.array([1.25, -0.0, 1e123]))
+            yield str(lib.array([1 + 2j, 1.75 - 0.125j]))
+            yield str(lib.arange(12).reshape(3, 4))
+
+        for legacy in [False, "1.25", "1.13"]:
+            for mode in ["unique", "maxprec", "maxprec_equal", "fixed"]:
+                opts = dict(legacy=legacy, floatmode=mode, precision=3, linewidth=21)
+                with np.printoptions(**opts), ref.printoptions(**opts):
+                    if legacy == "1.13" and mode == "unique":
+                        for lib in (np, ref):
+                            with self.assertRaises(TypeError):
+                                repr(lib.array([1.25, 1e123]))
+                    else:
+                        self.assertEqual(
+                            list(samples(np)), list(samples(ref)), (legacy, mode)
+                        )
+
     def same(self, a, b, tol=2.0e-10):
         if isinstance(b, tuple):
             self.assertEqual(len(a), len(b))

@@ -17,6 +17,7 @@ DEST = ROOT / "tests" / "upstream"
 
 # Each group runs entire release test files. Never suppress a failing node.
 GROUPS = {
+    "display": ["_core/arrayprint"],
     "transforms": """
         polynomial/chebyshev polynomial/classes polynomial/hermite
         polynomial/hermite_e polynomial/laguerre polynomial/legendre
@@ -354,9 +355,36 @@ def main():
     import pytest
 
     files = [str(path) for path, group in selected_tests() if group == args.group]
-    status = pytest.main(["--import-mode=importlib", "--tb=short", "-q", "-ra", *files])
-    if "numpy" in sys.modules:
-        raise RuntimeError("unexpected NumPy import")
+    # hypothesis.extra.numpy imports the package by its canonical name.
+    # Limit the alias to isolated groups using those strategies.
+    aliases = {}
+    if args.group == "display":
+        import pcc_numpy as candidate
+        import pcc_numpy._typing._nested_sequence
+        import pcc_numpy.random
+        import pcc_numpy.typing
+
+        aliases = {
+            "numpy": candidate,
+            "numpy.typing": pcc_numpy.typing,
+            "numpy._typing": pcc_numpy._typing,
+            "numpy._typing._nested_sequence": pcc_numpy._typing._nested_sequence,
+            "numpy.random": pcc_numpy.random,
+        }
+        sys.modules.update(aliases)
+    try:
+        status = pytest.main(
+            ["--import-mode=importlib", "--tb=short", "-q", "-ra", *files]
+        )
+    finally:
+        for name, module in aliases.items():
+            if sys.modules.pop(name, None) is not module:
+                raise RuntimeError(f"the Hypothesis provider for {name} changed")
+    unexpected = [
+        key for key in sys.modules if key == "numpy" or key.startswith("numpy.")
+    ]
+    if unexpected:
+        raise RuntimeError(f"unexpected NumPy import: {unexpected}")
     return status
 
 

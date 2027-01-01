@@ -1,6 +1,12 @@
 """Scalar values keep their declared width when passed back into a ufunc."""
 
 
+def _legacy():
+    from ._core.printoptions import format_options
+
+    return format_options.get()["legacy"]
+
+
 class generic:
     def __array__(self, dtype=None, copy=None):
         from ._array import asarray
@@ -252,7 +258,15 @@ class _Value:
     def __repr__(self):
         if type(self).__module__ != __name__:
             return f"{type(self).__name__}({self._value!r})"
-        return repr(self._value)
+        if isinstance(self, bool_):
+            return str(self) if _legacy() <= 125 else f"np.{self}_"
+        text = str(self)
+        if _legacy() <= 125:
+            return text
+        value = text.strip("()")
+        if isinstance(self, (longdouble, clongdouble)):
+            value = repr(value)
+        return f"np.{type(self).__name__}({value})"
 
     def __format__(self, spec):
         return format(self._value, spec)
@@ -453,7 +467,10 @@ class _IntValue(_Value):
             return super().__repr__()
         if format_options.get()["legacy"] <= 125:
             return str(self)
-        return f"np.{type(self).__name__}({self._value})"
+        name = {longlong: "int64", ulonglong: "uint64"}.get(
+            type(self), type(self).__name__
+        )
+        return f"np.{name}({self._value})"
 
     # Python integers compare exactly even beyond the fixed-width range.
     def _comparison(self, other, method):
@@ -590,9 +607,14 @@ class complex64(_Value, complexfloating):
 
 class float64(floating, float):
     def __str__(self):
+        if _legacy() <= 113:
+            text = format(float(self), ".12g")
+            return text + ".0" if text.lstrip("-").isdigit() else text
         return repr(float(self))
 
     def __repr__(self):
+        if _legacy() <= 125:
+            return repr(float(self))
         return f"np.float64({self!s})"
 
     def __new__(cls, value=0):
@@ -608,6 +630,23 @@ class float64(floating, float):
 
 
 class complex128(complexfloating, complex):
+    def __str__(self):
+        value = complex(self)
+        if _legacy() <= 113:
+            import math
+
+            text = format(value, ".12g")
+            if not math.isfinite(value.imag):
+                text = text[:-1] + "*j"
+            if value.real or math.copysign(1.0, value.real) < 0:
+                return f"({text})"
+            return text.split("+", 1)[-1] if value.imag >= 0 else text[1:]
+        return str(value)
+
+    def __repr__(self):
+        text = repr(complex(self))
+        return text if _legacy() <= 125 else f"np.complex128({text.strip('()')})"
+
     def __pow__(self, other):
         from ._ops import power
 
@@ -654,6 +693,10 @@ for _scalar, _builtin in ((float64, float), (complex128, complex)):
 
 
 class str_(str, character):
+    def __repr__(self):
+        text = str.__repr__(self)
+        return text if _legacy() <= 125 else f"np.str_({text})"
+
     def __add__(self, other):
         from ._array import ndarray
 
@@ -674,6 +717,10 @@ class str_(str, character):
 
 
 class bytes_(bytes, character):
+    def __repr__(self):
+        text = bytes.__repr__(self)
+        return text if _legacy() <= 125 else f"np.bytes_({text})"
+
     def __new__(cls, value=b"", /, *args, **kw):
         if not args and not kw and isinstance(value, (str, int, float, complex)):
             value = str(value).encode("ascii")
@@ -687,6 +734,26 @@ class bytes_(bytes, character):
 
 
 class void(bytes, flexible):
+    def __str__(self):
+        if self.dtype.fields is not None:
+            from ._printing import _void_scalar_to_string
+
+            return _void_scalar_to_string(self, is_repr=False)
+        return "b'" + "".join(f"\\x{b:02X}" for b in bytes(self)) + "'"
+
+    def __repr__(self):
+        if self.dtype.fields is not None:
+            from ._printing import _void_scalar_to_string
+
+            return _void_scalar_to_string(self)
+        prefix = "" if _legacy() <= 125 else "np."
+        return f"{prefix}void({self!s})"
+
+    def __iter__(self):
+        if self.dtype.fields is None:
+            return iter(bytes(self))
+        return (self[name] for name in self.dtype.names)
+
     def __new__(cls, value, dtype=None):
         from ._dtype import dtype as descriptor
         from ._array import ndarray, array
@@ -755,8 +822,9 @@ class void(bytes, flexible):
         if hasattr(self, "_view"):
             field = self._view[key if isinstance(key, str) else self.dtype.names[key]]
             return field if field.ndim else field[()]
-        index = self.dtype.names.index(key) if isinstance(key, str) else key
-        return self.item()[index]
+        name = key if isinstance(key, str) else self.dtype.names[key]
+        field = self._array_view()[name]
+        return field if field.ndim else field[()]
 
     def __setitem__(self, key, value):
         if not hasattr(self, "_view"):

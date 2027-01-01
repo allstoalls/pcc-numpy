@@ -12,6 +12,22 @@ from pcc_numpy.lib import recfunctions as rf
 
 
 class Modules(unittest.TestCase):
+    def test_scalar_repr_and_array_layout(self):
+        record = np.void((True, 2), dtype="?,<i8")
+        self.assertEqual(
+            repr(record), "np.void((True, 2), dtype=[('f0', '?'), ('f1', '<i8')])"
+        )
+        self.assertIsInstance(record[1], np.int64)
+        self.assertEqual(repr(np.void(b"AZ")), r"np.void(b'\x41\x5A')")
+        self.assertEqual(format(np.array(1.5), ".2f"), "1.50")
+        self.assertEqual(repr(np.float32(0.1)), "np.float32(0.1)")
+        with np.printoptions(legacy="1.25"):
+            self.assertEqual(repr(record), "(True, 2)")
+            self.assertEqual(repr(np.float32(0.1)), "0.1")
+        with np.printoptions(floatmode="fixed", precision=2):
+            self.assertEqual(str(np.array([1e123, 1.0])), "[1.00e+123 1.00e+000]")
+        self.assertEqual(repr(np.float32(0.1)), "np.float32(0.1)")
+
     def test_calendar_ticks_and_intervals(self):
         import datetime
 

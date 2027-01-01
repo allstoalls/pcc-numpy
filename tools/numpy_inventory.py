@@ -263,7 +263,7 @@ SELECTION = [
     (
         "_core/arrayprint",
         "_printing",
-        "set_printoptions get_printoptions _set_printoptions _make_options_dict printoptions array2string array_repr array_str format_float_scientific format_float_positional",
+        "set_printoptions get_printoptions _set_printoptions _make_options_dict printoptions array2string array_repr array_str format_float_scientific format_float_positional _leading_trailing _object_format repr_format str_format _get_formatdict _get_format_function _recursive_guard _array2string _extendLine _extendLine_pretty _formatArray _none_or_positive_arg FloatingFormat IntegerFormat ComplexFloatingFormat _TimelikeFormat DatetimeFormat TimedeltaFormat SubArrayFormat StructuredVoidFormat _void_scalar_to_string dtype_is_implied dtype_short_repr _array_repr_implementation _guarded_repr_or_str _array_str_implementation",
     ),
     ("_array_api_info", "_configuration", "__array_namespace_info__"),
     ("lib/_utils_impl", "_configuration", "show_runtime get_include info"),
@@ -307,7 +307,7 @@ SELECTION = [
     (
         "testing/_private/utils",
         "testing/_support",
-        "KnownFailureException IgnoreException assert_string_equal print_assert_equal runstring rundocs decorate_methods tempdir temppath clear_and_catch_warnings suppress_warnings break_cycles run_threaded build_err_msg assert_approx_equal requires_memory check_free_memory _parse_size _get_mem_available _get_glibc_version",
+        "KnownFailureException IgnoreException assert_string_equal print_assert_equal runstring rundocs decorate_methods tempdir temppath clear_and_catch_warnings suppress_warnings break_cycles run_threaded _gen_alignment_data build_err_msg assert_approx_equal requires_memory check_free_memory _parse_size _get_mem_available _get_glibc_version",
     ),
     (
         "lib/_format_impl",
