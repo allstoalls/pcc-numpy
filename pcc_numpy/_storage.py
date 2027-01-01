@@ -156,6 +156,10 @@ class _ObjectSlots(list):
             )
         return self._table
 
+    def is_null(self, index):
+        start = (index % len(self)) * 8
+        return self._table is not None and not any(self._table[start : start + 8])
+
     def __getitem__(self, index):
         value = super().__getitem__(index)
         if self._table is not None and not isinstance(index, slice):
@@ -184,6 +188,68 @@ class _ObjectSlots(list):
         super().__setitem__(index, value)
 
 
+def _read_record(raw, pos, dt, owned):
+    """Read packed fields while keeping object pointers tied to owned values."""
+    if dt.fields is not None:
+        return tuple(
+            _read_record(raw, pos + off, field, value)
+            for (field, off), value in zip(dt._field_layout(), owned, strict=True)
+        )
+    if dt.subdtype is not None:
+        return tuple(
+            _read_record(raw, pos + i * dt.base.itemsize, dt.base, value)
+            for i, value in enumerate(owned)
+        )
+    if dt.kind == "O":
+        address = int.from_bytes(raw[pos : pos + dt.itemsize], sys.byteorder)
+        if not address:
+            return None
+        if address != id(owned):
+            raise ValueError("object field contains an unowned pointer")
+        return owned
+    return _decode(raw, pos, dt)
+
+
+class _RecordSlots(list):
+    """Python tuples own the fields. Allocate a packed mirror only on export."""
+
+    def __init__(self, values, dt):
+        super().__init__(values)
+        self.dt = dt
+        self._packed = None
+
+    def export_records(self):
+        if self._packed is None:
+            raw = bytearray(self.dt.itemsize * len(self))
+            for i, record in enumerate(self):
+                _encode(raw, i * self.dt.itemsize, self.dt, record)
+            self._packed = raw
+        return self._packed
+
+    def __getitem__(self, index):
+        if self._packed is None:
+            return super().__getitem__(index)
+        if isinstance(index, slice):
+            return [self[i] for i in range(*index.indices(len(self)))]
+        value = super().__getitem__(index)
+        start = (index % len(self)) * self.dt.itemsize
+        value = _read_record(self._packed, start, self.dt, value)
+        super().__setitem__(index, value)
+        return value
+
+    def __setitem__(self, index, value):
+        if self._packed is not None:
+            if isinstance(index, slice):
+                for i, record in zip(
+                    range(*index.indices(len(self))), value, strict=True
+                ):
+                    self[i] = record
+                return
+            start = (index % len(self)) * self.dt.itemsize
+            _encode(self._packed, start, self.dt, value)
+        super().__setitem__(index, value)
+
+
 class Buffer:
     """A logical element stream with optional record pitch and field offset."""
 
@@ -205,6 +271,8 @@ class Buffer:
             and count
         ):
             raw = _ObjectSlots(raw)
+        elif dt.fields is not None and dt.hasobject and type(raw) is list and count:
+            raw = _RecordSlots(raw, dt)
         self.raw = raw
         self.components = None
         self.typed = None

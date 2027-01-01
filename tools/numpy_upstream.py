@@ -26,6 +26,7 @@ GROUPS = {
     "overlap": ["_core/mem_overlap"],
     "ufunc": ["_core/ufunc"],
     "umath": ["_core/umath"],
+    "multiarray": ["_core/multiarray"],
     "generator": ["random/generator_mt19937"],
     "regression": ["_core/regression", "_core/scalarbuffer"],
     "commands": ["package/configtool", "package/scripts"],
@@ -554,6 +555,26 @@ class GeneratorPartition(TestPartition):
     }
 
 
+class MultiarrayPartition(TestPartition):
+    cases = {
+        "test_sort_float": "sort",
+        "test_sort_float16": "sort",
+        "test_sort_int": "sort",
+        "test_sort_uint": "sort",
+        "test_argsort_float": "sort",
+        "test_argsort_int": "sort",
+        "test_sort_largearrays": "sort",
+        "test_argsort_largearrays": "sort",
+        "test_partition_int": "partition",
+        "test_partition_fp": "partition",
+        "test_count_nonzero_all": "counts",
+        "test_count_nonzero": "counts",
+        "test_zeros_big": "counts",
+        "test_accelerate_framework_sgemv_fix": "products",
+        "test_shapes": "products",
+    }
+
+
 class UmathPartition(TestPartition):
     cases = {
         "test_exp_float32": "exp",
@@ -578,6 +599,7 @@ def main():
         "linalg": (LinalgPartition, _LINALG_CLASSES),
         "overlap": (OverlapPartition, _OVERLAP_CASES),
         "umath": (UmathPartition, UmathPartition.cases),
+        "multiarray": (MultiarrayPartition, MultiarrayPartition.cases),
         "generator": (GeneratorPartition, GeneratorPartition.cases),
     }
     plugins = []
@@ -601,7 +623,7 @@ def main():
         os.environ["PYTHONPATH"] = str(ROOT)
     if importlib.util.find_spec("numpy") is not None:
         parser.error("Use an isolated Python environment without NumPy")
-    if args.group in {"iterators", "io", "regression", "ufunc"}:
+    if args.group in {"iterators", "io", "regression", "ufunc", "multiarray"}:
         # Respect upstream resource guards for the largest allocations.
         os.environ.setdefault("NPY_AVAILABLE_MEM", "2GiB")
     os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"

@@ -135,6 +135,38 @@ class DTypes(unittest.TestCase):
                 np.array(values).astype(kind, casting="same_value")
         self.assertTrue(np.isnan(np.array([None], dtype="f8")[0]))
 
+    def test_weighted_histogram_and_array_pickle(self):
+        import pickle
+        from decimal import Decimal
+
+        counts, _ = np.histogram(
+            [1, 2], bins=[0, 2, 3, 4], weights=[Decimal("1.25"), Decimal("0.5")]
+        )
+        self.assertEqual(counts.tolist(), [Decimal("1.25"), Decimal("0.5"), 0])
+        chars = np.char.array(["ab", "cd"], itemsize=2)
+        self.assertEqual(pickle.loads(pickle.dumps(chars, 4)).tolist(), chars.tolist())
+        bad = type("MissingType", (), {"__array_interface__": {}})
+        self.assertRaises(ValueError, np.array, [bad()])
+
+    def test_record_pointer_ownership(self):
+        import ctypes
+        import sys
+
+        obj = object()
+        records = np.array([(17, obj)], dtype="i,O")
+        ptr = records.ctypes.data
+        offset = records.dtype.fields["f1"][1]
+        self.assertIs(records[0]["f1"], obj)
+        ctypes.memset(ptr + offset, 0, np.dtype(object).itemsize)
+        self.assertIsNone(records[0]["f1"])
+        self.assertEqual(records[0]["f0"], 17)
+        records["f1"][0] = obj
+        self.assertIs(records[0]["f1"], obj)
+        # Unrecognized addresses must never become Python references.
+        ctypes.memset(ptr + offset, 1, np.dtype(object).itemsize)
+        self.assertRaises(ValueError, records.item)
+        self.assertGreater(sys.getsizeof(records), sys.getsizeof(records[:]))
+
     def test_object_buffer_lifetime(self):
         import ctypes, weakref
 
@@ -500,6 +532,21 @@ class Ufuncs(unittest.TestCase):
             TypeError, np.vecdot, np.array([[1, 2], [3, 4]], object), data, out
         )
         self.assertEqual(out.tolist(), [5, 0])
+
+    def test_owned_flatten_and_strided_products(self):
+        a = np.arange(24.0).reshape(4, 6)[::-1, ::-2]
+        self.assertTrue(a.ravel().flags.owndata)
+        v = np.array([1.0, 2.0, 3.0])
+        self.assertEqual(np.dot(a, v).tolist(), [122.0, 86.0, 50.0, 14.0])
+        with np.errstate(invalid="raise"):
+            self.assertRaises(
+                FloatingPointError, np.dot, a, np.array([np.inf, 1.0, -np.inf])
+            )
+        x = np.array([0, 1, "NaT", 2], dtype="m8[D]")
+        self.assertEqual(np.argmin(x), 2)
+        self.assertEqual(np.argmax(x), 2)
+        self.assertFalse(np.array([-0.0, 0.0]).any())
+        self.assertTrue(np.array([0.0, np.nan]).any())
 
     def test_matrix_and_vectors(self):
         m = np.arange(12).reshape(2, 2, 3)

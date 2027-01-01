@@ -181,6 +181,23 @@ class InventoryTests(unittest.TestCase):
             seen.extend(selected)
         self.assertCountEqual(seen, nodes)
 
+    def test_multiarray_partition_coverage(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from tools.numpy_upstream import MultiarrayPartition
+
+        nodes = [
+            SimpleNamespace(originalname=name)
+            for name in (*MultiarrayPartition.cases, "test_new_case")
+        ]
+        seen = []
+        for part in ("sort", "partition", "counts", "products", "other"):
+            selected = list(nodes)
+            MultiarrayPartition(part).pytest_collection_modifyitems(Mock(), selected)
+            self.assertTrue(selected)
+            seen.extend(selected)
+        self.assertCountEqual(seen, nodes)
+
     def test_generator_partition_coverage(self):
         from types import SimpleNamespace
         from unittest.mock import Mock

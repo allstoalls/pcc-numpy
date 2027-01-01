@@ -6,7 +6,7 @@ from ._dtype import dtype as descriptor
 from ._errors import report
 from ._globals import _signature_descriptor
 from ._layout import broadcast_shape, broadcast_strides, elementwise_strides, offsets
-from ._loops import COMPARISONS, LOGICAL, MATRIX, compute, loop_types
+from ._loops import COMPARISONS, LOGICAL, MATRIX, comparable, compute, loop_types
 from ._time import rescale
 
 _MISSING = object()
@@ -106,6 +106,40 @@ def _matrix(name, a, b, dt, out=None):
             for k in range(j, rows * cols, cols):
                 target[k] = (0.0 + left[u] * x) + left[u + dx] * y
                 u += da
+        return result
+    if (
+        name == "matmul"
+        and dt.char == "d"
+        and a.dtype.kind in "iuf"
+        and b.dtype.kind in "iuf"
+        and a._storage.typed is not None
+        and b._storage.typed is not None
+        and result._storage.typed is not None
+    ):
+        left, right, target = a._storage.typed, b._storage.typed, result._storage.typed
+        dest = 0
+        last_q = None
+        dx = a._strides[-1]
+        for p, q in zip(
+            offsets(batch, sa, a._offset), offsets(batch, sb, b._offset), strict=True
+        ):
+            # All batches can share a broadcast right-hand matrix.
+            if q != last_q:
+                columns = [
+                    [float(right[q + j * db + k * step]) for k in range(depth)]
+                    for j in range(cols)
+                ]
+                last_q = q
+            for i in range(rows):
+                start = p + i * da
+                for column in columns:
+                    value = 0.0
+                    pos = start
+                    for x in column:
+                        value += left[pos] * x
+                        pos += dx
+                    target[dest] = value
+                    dest += 1
         return result
     # With independent object buffers each completed dot product is
     # visible even if a subsequent Python multiplication raises.
@@ -910,7 +944,12 @@ class ufunc:
             try:
                 dt, types = loop_types(name, inputs, common, dtype)
             except TypeError:
-                if name in ("gcd", "lcm", "positive", "sign"):
+                if (name in COMPARISONS and not comparable(*inputs)) or name in (
+                    "gcd",
+                    "lcm",
+                    "positive",
+                    "sign",
+                ):
                     raise _UFuncNoLoopError(self, inputs + [None] * self.nout) from None
                 raise
             _inputs(name, args, arrays, dt, casting)
@@ -997,7 +1036,10 @@ class ufunc:
                     raise ValueError("output core dimensions do not match")
                 from ._selection import broadcast_to
 
-                result = broadcast_to(result, dest.shape)
+                try:
+                    result = broadcast_to(result, dest.shape)
+                except ValueError as exc:
+                    raise ValueError("non-broadcastable output operand") from exc
             return wrap(result, dest, 0)
         shape = ()
         for a in arrays + outputs:

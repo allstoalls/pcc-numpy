@@ -42,7 +42,7 @@ jobs:
 
   upstream:
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ (matrix.group == 'linalg' || matrix.group == 'iterators' || matrix.group == 'overlap' || matrix.group == 'ufunc' || matrix.group == 'umath' || matrix.group == 'generator') && 25 || 10 }}
+    timeout-minutes: ${{ (matrix.group == 'linalg' || matrix.group == 'iterators' || matrix.group == 'overlap' || matrix.group == 'ufunc' || matrix.group == 'umath' || matrix.group == 'generator' || matrix.group == 'multiarray') && 25 || 10 }}
     strategy:
       fail-fast: false
       matrix:
@@ -68,6 +68,11 @@ jobs:
           - {group: generator, part: dirichlet}
           - {group: generator, part: hypergeometric}
           - {group: generator, part: other}
+          - {group: multiarray, part: sort}
+          - {group: multiarray, part: partition}
+          - {group: multiarray, part: counts}
+          - {group: multiarray, part: products}
+          - {group: multiarray, part: other}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

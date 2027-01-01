@@ -290,6 +290,25 @@ class NumericComparison(unittest.TestCase):
             with self.assertRaises(ValueError):
                 lib.array([3.25]).astype("i2", casting="same_value")
 
+    def test_strided_products_and_index_reductions(self):
+        def sample(xp):
+            a = xp.arange(48, dtype="f8").reshape(2, 4, 6)[:, ::-1, ::2]
+            b = xp.arange(9, dtype="i4").reshape(3, 3).T
+            mat = a.copy()
+            mat @= b
+            dates = xp.array(["2025-10", "NaT", "2030-07"], dtype="M8[M]")
+            return (
+                mat.tolist(),
+                xp.dot(a[1], b[:, 1].astype("f8")).tolist(),
+                a.ravel("K").tolist(),
+                a.ravel("K").flags.owndata,
+                dates.argmax().item(),
+                dates.argmin().item(),
+                xp.round(a[0].T).strides,
+            )
+
+        self.assertEqual(sample(np), sample(ref))
+
     def test_array_discovery_and_protocols(self):
         import pickle
 

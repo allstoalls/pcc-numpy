@@ -167,7 +167,14 @@ class flatiter:
         return self._view.flatten()
 
     def __array__(self, /, dtype=None, copy=None):
-        return asarray(self._view.ravel(), dtype=dtype, copy=copy)
+        if copy is False and not self._view.flags.c_contiguous:
+            raise ValueError(
+                "unable to expose a non-contiguous flat iterator without a copy"
+            )
+        result = asarray(self._view.ravel(), dtype=dtype, copy=copy)
+        if not self._view.flags.c_contiguous and copy is not True:
+            result.flags.writeable = False
+        return result
 
     def __init__(self, array):
         self.base = array
@@ -348,7 +355,26 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     __mul__ = _priority_binary(NDArrayOperatorsMixin.__mul__)
     __truediv__ = _priority_binary(NDArrayOperatorsMixin.__truediv__)
     __floordiv__ = _priority_binary(NDArrayOperatorsMixin.__floordiv__)
-    __pow__ = _priority_binary(NDArrayOperatorsMixin.__pow__)
+
+    def __pow__(self, other, modulo=None):
+        if self._defer_compare(other) or modulo is not None:
+            return NotImplemented
+        if type(other) is int and other == 2 and self.dtype.fields is not None:
+            from ._ops import square
+
+            return square(self)
+        return super().__pow__(other)
+
+    def __imatmul__(self, other):
+        from ._ops import matmul
+
+        if self.ndim < 1 or getattr(other, "ndim", 2) < 2:
+            raise ValueError(
+                "in-place matrix multiplication requires a matrix on the right"
+            )
+        return matmul(self, other, out=self)
+
+    __divmod__ = _priority_binary(NDArrayOperatorsMixin.__divmod__)
     __mod__ = _priority_binary(NDArrayOperatorsMixin.__mod__)
     __and__ = _priority_binary(NDArrayOperatorsMixin.__and__)
     __or__ = _priority_binary(NDArrayOperatorsMixin.__or__)
@@ -487,17 +513,21 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
                 from ._layout import broadcast_shape
                 from ._ufunc import finish
 
-                return finish(
-                    full(broadcast_shape(self.shape, b.shape), value, dtype=bool)
-                )
+                result = full(broadcast_shape(self.shape, b.shape), value, dtype=bool)
+                owner = self if type(self) is not ndarray else other
+                if isinstance(owner, ndarray) and type(owner) is not ndarray:
+                    return owner.__array_wrap__(result, None, not result.ndim)
+                return finish(result)
         return NotImplemented
 
     def _defer_compare(self, other):
-        return (
-            not isinstance(other, (ndarray, generic))
-            and not hasattr(other, "__array_ufunc__")
-            and getattr(other, "__array_priority__", -1) > self.__array_priority__
-        )
+        if isinstance(other, (ndarray, generic)) or hasattr(other, "__array_ufunc__"):
+            return False
+        try:
+            priority = float(getattr(other, "__array_priority__", -1e6))
+        except Exception:
+            priority = -1e6
+        return priority > self.__array_priority__
 
     def __lt__(self, other):
         return NotImplemented if self._defer_compare(other) else super().__lt__(other)
@@ -967,7 +997,11 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
                 buf[i * width : (i + 1) * width]
                 for i in offsets(self.shape, self._strides, self._offset)
             )
-        if order == "C" and self.dtype.fields is not None and self.dtype.hasobject:
+        if (
+            order == "C"
+            and self.dtype.hasobject
+            and (self.dtype.fields is not None or self.dtype.kind == "O")
+        ):
             from ._storage import _encode
 
             raw = bytearray(self.nbytes)
@@ -1006,6 +1040,10 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     @property
     def flat(self):
         """Return a one-dimensional iterator over the elements in C order."""
+        if self.ndim > 32:
+            raise RuntimeError(
+                f"flat iterator supports at most 32 dimensions but the array has {self.ndim}"
+            )
         return flatiter(self)
 
     @flat.setter
@@ -1076,9 +1114,12 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         return self._number(float)
 
     def __complex__(self, /):
-        if self.dtype.kind in "mM":
+        if self.dtype.kind in "mMSUTV":
             raise TypeError(f"Unable to convert dtype {self.dtype} to complex")
         return self._number(complex)
+
+    def __contains__(self, value):
+        return bool(asarray(self == value).any())
 
     def __bool__(self):
         if self.size != 1:
@@ -1399,10 +1440,18 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             return self.T.ravel()
         if order not in ("C", "A"):
             raise ValueError("invalid order")
-        result = self.reshape(-1)
-        if result.size > 1 and result._strides != (1,):
-            return result.copy()
-        return result
+        if not self.flags.c_contiguous:
+            result = self.copy(order="C")
+            result._shape = (self.size,)
+            result._strides = (1,)
+            return result
+        if (
+            self._storage.pitch != self.itemsize
+            and self.itemsize
+            and not self.dtype.hasobject
+        ):
+            return self._byte_view(self.dtype, (self.size,), (self.itemsize,))
+        return self.reshape(-1)
 
     def tolist(self, /):
         if self.ndim == 0:
@@ -1437,6 +1486,16 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             ]
         return [self[i].tolist() for i in range(len(self))]
 
+    def __sizeof__(self, /):
+        # Shape and stride tuples are per-array. Only the owner accounts for
+        # the backing data, so transposes and other views do not count it twice.
+        metadata = self._shape.__sizeof__() + self._strides.__sizeof__()
+        return (
+            object.__sizeof__(self)
+            + metadata
+            + (self.nbytes if self.flags.owndata else 0)
+        )
+
     def __repr__(self):
         from ._printing import array_repr
 
@@ -1459,15 +1518,18 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
 
         return array_str(self)
 
-    def conj(self, /):
+    def conj(self, /, out=None):
+        return self.conjugate(out)
+
+    def conjugate(self, /, out=None):
         from ._ops import conjugate
 
-        return conjugate(self)
-
-    def conjugate(self, /):
-        from ._ops import conjugate
-
-        return conjugate(self)
+        try:
+            return conjugate(self, out=out)
+        except AttributeError as error:
+            if self.dtype.kind != "O":
+                raise
+            raise TypeError("object does not support conjugate") from error
 
     def sort(self, /, axis=-1, kind=None, order=None, *, stable=None):
         from ._sorting import _arrange, _kind
@@ -1534,7 +1596,9 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     def trace(self, /, offset=0, axis1=0, axis2=1, dtype=None, out=None):
         from ._products import trace
 
-        return trace(self, offset, axis1, axis2, dtype, out)
+        return self._wrap_method_result(
+            trace(self, offset, axis1, axis2, dtype, out), out
+        )
 
     def sum(self, /, *args, **kwargs):
         from ._reductions import sum
@@ -1549,11 +1613,19 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     def all(self, /, *args, **kwargs):
         from ._reductions import all
 
+        if "dtype" in kwargs:
+            from ._ops import logical_and
+
+            return logical_and.reduce(self, *args, **kwargs)
         return all(self, *args, **kwargs)
 
     def any(self, /, *args, **kwargs):
         from ._reductions import any
 
+        if "dtype" in kwargs:
+            from ._ops import logical_or
+
+            return logical_or.reduce(self, *args, **kwargs)
         return any(self, *args, **kwargs)
 
     def min(self, /, *args, **kwargs):
@@ -2000,6 +2072,8 @@ def array(
         base = getattr(
             obj, "base", getattr(interface, "owner", getattr(payload, "owner", None))
         )
+        if "typestr" not in interface:
+            raise ValueError("Missing __array_interface__ typestr")
         typestr = interface["typestr"]
         if not isinstance(typestr, str) or not typestr.isascii():
             raise TypeError("invalid array interface typestr")

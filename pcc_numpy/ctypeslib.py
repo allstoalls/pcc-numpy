@@ -189,12 +189,18 @@ class _ArrayCTypes:
     @property
     def data(self):
         a = self._array
-        if not a.size:
+        if not a.nbytes:
             return 0
         buf = a._storage.raw
-        if isinstance(buf, list):
+        if hasattr(buf, "export_records"):
+            if a._storage.path or a._storage.columns is not None:
+                raise TypeError(
+                    "cannot expose object fields as a contiguous pointer table"
+                )
+            buf = buf.export_records()
+        elif isinstance(buf, list):
             if a.dtype.kind != "O" or not hasattr(buf, "pointers"):
-                raise TypeError("structured object arrays have no packed pointer table")
+                raise TypeError("array has no packed pointer table")
             buf = buf.pointers()
         start = _buffer_address(buf)
         return start + a._storage.offset + a._offset * a._storage.pitch

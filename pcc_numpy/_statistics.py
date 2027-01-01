@@ -997,7 +997,7 @@ def histogram(a, bins=10, range=None, density=None, weights=None):
     edges = histogram_bin_edges(a, bins, range, weights)
     values = edges.tolist()
     w = asarray(weights).ravel() if weights is not None else None
-    counts = ndarray(max(0, edges.size - 1), w.dtype if w is not None else int)
+    counts = np.zeros(max(0, edges.size - 1), w.dtype if w is not None else int)
     for i, x in enumerate(a.ravel().tolist()):
         k = _bin(values, x)
         if k >= 0:

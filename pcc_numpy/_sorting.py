@@ -167,7 +167,7 @@ def _kind(kind, stable):
     if kind is None:
         return "stable" if stable else "quick"
     if stable is not None:
-        raise ValueError("kind and stable cannot be specified together")
+        raise ValueError("`kind` and keyword parameters can't be provided at the same time")
     if not isinstance(kind, str):
         raise TypeError("sort kind must be a string")
     mode = {"q": "quick", "h": "heap", "m": "stable", "s": "stable"}.get(
@@ -247,6 +247,8 @@ def argsort(a, axis=-1, kind=None, order=None, *, stable=None):
 
 
 def _partition(a, kth, axis, kind, order, *, indirect=False, inplace=False):
+    if not isinstance(kind, str):
+        raise TypeError("selection kind must be a string")
     if kind != "introselect":
         raise ValueError("selection kind must be introselect")
     return _arrange(
@@ -303,10 +305,10 @@ def searchsorted(a, v, side="left", sorter=None):
         raise ValueError("side must be left or right")
     if sorter is not None:
         sorter = asarray(sorter)
-        if sorter.ndim != 1 or sorter.size != a.size:
-            raise ValueError("sorter must be a vector of the same size as a")
         if sorter.dtype.kind not in "iu":
             raise TypeError("sorter must contain integers")
+        if sorter.ndim != 1 or sorter.size != a.size:
+            raise ValueError("sorter must be a vector of the same size as a")
     if (
         a.dtype.fields
         and not isinstance(v, (tuple, list, ndarray))

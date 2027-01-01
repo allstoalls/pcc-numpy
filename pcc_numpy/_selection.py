@@ -296,6 +296,8 @@ def put(a, ind, v, mode="raise"):
     if not values:
         return
     indices = list(_values(_indices(ind)))
+    if not a.size and indices:
+        raise IndexError("cannot replace elements of an empty array")
     for i, k in enumerate(indices):
         j = _bound(k, a.size, mode)
         a._storage[_flat_position(a, j)] = values[i % len(values)]
@@ -324,7 +326,7 @@ def _masked_write(a, mask, values, sequential):
             count += 1
 
 
-def putmask(a, mask, values, /):
+def putmask(a, /, mask, values):
     """Cycle values by flat destination position."""
     _masked_write(a, mask, values, False)
 
@@ -349,11 +351,15 @@ def compress(condition, a, axis=None, out=None):
 def choose(a, choices, out=None, mode="raise"):
     keys = _indices(a)
     choices = list(choices)
+    if len(choices) + 1 > 64:
+        raise ValueError("Need at least 0 and at most 64 array objects")
     arrays = [asarray(c) for c in choices]
     if not arrays:
         raise ValueError("no choices supplied")
     _mode(mode)
     shape = broadcast_shapes(keys.shape, *(x.shape for x in arrays))
+    if len(shape) > 32:
+        raise RuntimeError(f"iterator supports at most 32 dimensions but the array has {len(shape)}")
     if out is not None:
         _writable(out)
 

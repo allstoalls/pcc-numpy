@@ -708,8 +708,10 @@ class dtype(metaclass=_DTypeMeta):
             if isinstance(name, tuple):
                 title, name = name
             name = name or f"f{i}"
-            if not isinstance(name, str) or name in fields:
-                raise ValueError("invalid or duplicate field name")
+            if not isinstance(name, str):
+                raise TypeError("field names must be strings")
+            if name in fields:
+                raise ValueError("duplicate field name")
             if isinstance(fmt, (list, dict)) and align:
                 fmt = dtype(fmt, align=True)
             dt = dtype((fmt, entry[2]) if len(entry) == 3 else fmt)

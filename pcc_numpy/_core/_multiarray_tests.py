@@ -474,6 +474,112 @@ def npy_abuse_writebackifcopy(a):
     temp = npy_create_writebackifcopy(a)
     if temp.flags.writebackifcopy:
         try:
-            warnings.warn("WRITEBACKIFCOPY detected in array_dealloc", RuntimeWarning)
+            warnings.warn(
+                "WRITEBACKIFCOPY detected in array_dealloc",
+                RuntimeWarning,
+                stacklevel=2,
+            )
         finally:
             npy_resolve(temp)
+
+
+def incref_elide(a):
+    owned = a.copy(order="K")
+    return owned, owned + owned
+
+
+def incref_elide_l(items):
+    return items[4] + items[4]
+
+
+def npy_char_deprecation():
+    raise ValueError("NPY_CHAR is no longer supported")
+
+
+def get_struct_alignments():
+    """Obtain host ABI sizes independently of our structured dtype layout."""
+    import ctypes
+
+    class Pair(ctypes.Structure):
+        _fields_ = [("real", ctypes.c_float), ("imag", ctypes.c_float)]
+
+    class BytePair(ctypes.Structure):
+        _fields_ = [("head", ctypes.c_uint8), ("tail", Pair)]
+
+    class WordPair(ctypes.Structure):
+        _fields_ = [("head", ctypes.c_uint32), ("tail", Pair)]
+
+    class Nested(ctypes.Structure):
+        _fields_ = [("head", ctypes.c_uint8), ("tail", BytePair)]
+
+    return [
+        (ctypes.alignment(t), ctypes.sizeof(t)) for t in (BytePair, WordPair, Nested)
+    ]
+
+
+def _neighborhood(a, bounds, fill, mode, origin):
+    from .. import empty, ndindex
+
+    if len(bounds) != 2 * a.ndim or mode not in range(5):
+        raise ValueError("invalid neighborhood bounds or padding mode")
+    low = bounds[::2]
+    shape = tuple(
+        stop - start + 1 for start, stop in zip(low, bounds[1::2], strict=True)
+    )
+    result = empty(shape, dtype=a.dtype)
+    for cell in ndindex(shape):
+        source = []
+        for axis, length in enumerate(a.shape):
+            p = origin[axis] + low[axis] + cell[axis]
+            if p < 0 or p >= length:
+                if mode < 3:
+                    result[cell] = fill if mode == 2 else mode
+                    break
+                if not length:
+                    raise ValueError("cannot wrap an empty axis")
+                if mode == 3:
+                    p %= length
+                else:
+                    p %= 2 * length
+                    if p >= length:
+                        p = 2 * length - p - 1
+            source.append(p)
+        else:
+            result[cell] = a[tuple(source)]
+    return result
+
+
+def test_neighborhood_iterator(a, bounds, fill, mode, start=0):
+    from .. import asarray, ndindex
+
+    a = asarray(a)
+    return [
+        _neighborhood(a, bounds, fill, mode, center)
+        for i, center in enumerate(ndindex(a.shape))
+        if i >= start
+    ]
+
+
+def test_neighborhood_iterator_oob(a, outer, mode, inner, inner_mode):
+    from .. import asarray, ndindex
+
+    a = asarray(a)
+    if len(outer) != 2 * a.ndim:
+        raise ValueError("expected a pair of bounds per dimension")
+    # The inner iterator can visit the entire original array even if the
+    # first iterator visits only part of it. Pad its full reachable extent.
+    lo = tuple(min(0, p) for p in outer[::2])
+    hi = tuple(max(n - 1, end) for n, end in zip(a.shape, outer[1::2], strict=True))
+    extent = [edge for pair in zip(lo, hi, strict=True) for edge in pair]
+    padded = _neighborhood(a, extent, 0, mode, (0,) * a.ndim)
+    shape = tuple(
+        stop - start + 1 for start, stop in zip(outer[::2], outer[1::2], strict=True)
+    )
+    results = []
+    for index in ndindex(shape):
+        center = tuple(
+            p + start - left
+            for p, start, left in zip(index, outer[::2], lo, strict=True)
+        )
+        results.append(_neighborhood(padded, inner, 0, inner_mode, center))
+    return results

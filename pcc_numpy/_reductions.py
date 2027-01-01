@@ -109,7 +109,7 @@ def _values(a, inner, steps, start, mask, mask_steps, mask_start):
                 yield a._storage[i]
 
 
-def _groups(a, axes, where):
+def _groups(a, axes, where, *, null_marker=None):
     """Walk independent outputs and reduce each selected set of axes in C order."""
     keep = tuple(i for i in range(a.ndim) if i not in axes)
     inner = tuple(a.shape[i] for i in axes)
@@ -118,7 +118,17 @@ def _groups(a, axes, where):
     bases = offsets(outer, tuple(a._strides[i] for i in keep), a._offset)
     if where is True:
         for start in bases:
-            yield _values(a, inner, steps, start, None, (), 0)
+            if (
+                null_marker is not None
+                and getattr(a._storage.raw, "_table", None) is not None
+            ):
+                slots = a._storage.raw
+                yield (
+                    null_marker if slots.is_null(i) else slots[i]
+                    for i in offsets(inner, steps, start)
+                )
+            else:
+                yield _values(a, inner, steps, start, None, (), 0)
     else:
         mask = asarray(where)
         if isinstance(where, ndarray) and mask.dtype.kind != "b":
@@ -249,6 +259,22 @@ def reduce(f, array, axis, dtype, out, keepdims, initial, where):
         raise ValueError(
             f"output shape does not match reduction operation {f.__name__}"
         )
+    if (
+        f is ops.logical_or
+        and dt.kind == "b"
+        and start is False
+        and where is True
+        and len(axes) == a.ndim
+        and a.dtype.kind in "biufc"
+        and a.flags.forc
+        and a._storage.pitch == a.itemsize
+        and isinstance(a._storage.raw, bytearray)
+    ):
+        # An all-zero byte span is false for every numeric format, including
+        # complex components. Negative zero still uses the typed path below.
+        begin = a._storage.offset + a._offset * a.itemsize
+        if a._storage.raw.count(0, begin, begin + a.nbytes) == a.nbytes:
+            return _finish_reduction(array, result, axis, dest)
     if (
         where is True
         and a._storage.typed is not None
@@ -540,7 +566,11 @@ def _stats(
                 squares = ((x - mu).real ** 2 + (x - mu).imag ** 2 for x in values)
                 value = _pairwise(squares, n, work.component) / (n - ddof)
                 if kind == "std":
-                    value = sqrt(value)
+                    value = (
+                        value.sqrt()
+                        if dt.kind == "O" and hasattr(value, "sqrt")
+                        else sqrt(value)
+                    )
         result._storage[i] = dt.convert(value, casting=True)
     if warned and warn_empty:
         warnings.warn(
@@ -630,11 +660,18 @@ def _arg(a, axis, out, keepdims, largest, skip_nan):
             else "attempt to get argmin of an empty sequence"
         )
     result = ndarray(_shape(a, axes, keepdims), int)
-    for i, values in enumerate(_groups(a, axes, True)):
+    from ._time import NAT
+
+    null = object()
+    for i, values in enumerate(_groups(a, axes, True, null_marker=null)):
         index = -1
         best = None
+        has_null = False
         for j, x in enumerate(values):
-            if x != x:
+            if x is null:
+                has_null = True
+                continue
+            if x != x or (a.dtype.kind in "mM" and x == NAT):
                 if skip_nan:
                     continue
                 index = j
@@ -643,6 +680,8 @@ def _arg(a, axis, out, keepdims, largest, skip_nan):
             if index < 0 or (key > best if largest else key < best):
                 best = key
                 index = j
+        if index < 0 and has_null:
+            index = 0
         if index < 0:
             raise ValueError("All-NaN slice encountered")
         result._storage[i] = index

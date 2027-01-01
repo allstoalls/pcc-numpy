@@ -508,7 +508,7 @@ class _Value:
             other, _Time
         ):
             return NotImplemented
-        if isinstance(other, (tuple, list)):
+        if isinstance(other, (tuple, list, str, bytes)):
             return method(self._array_view(), other)
         if not isinstance(other, (Number, bool_)):
             return NotImplemented
@@ -973,6 +973,8 @@ class void(bytes, flexible):
     def __getitem__(self, key):
         if self.dtype.fields is None:
             return super().__getitem__(key)
+        if isinstance(key, bytes):
+            raise IndexError("invalid field index")
         if isinstance(key, tuple) and not key:
             return self
         if isinstance(key, list):
@@ -984,13 +986,28 @@ class void(bytes, flexible):
         field = self._array_view()[name]
         return field if field.ndim else field[()]
 
+    def __deepcopy__(self, memo, /):
+        from copy import deepcopy
+
+        if self.dtype.fields is None:
+            return type(self)(bytes(self))
+        return type(self)(deepcopy(self.item(), memo), dtype=self.dtype)
+
     def __delitem__(self, key):
         raise ValueError("cannot delete scalar fields")
 
     def __setitem__(self, key, value):
         if not hasattr(self, "_view"):
-            raise TypeError("scalar does not reference writable record storage")
+            if self.dtype.fields is None:
+                raise TypeError("scalar does not reference writable record storage")
+            from ._array import ndarray
+
+            backing = ndarray((), self.dtype)
+            backing._storage[0] = self.item()
+            self._view = backing
         field = key if isinstance(key, str) else self.dtype.names[key]
+        if field not in self.dtype.fields:
+            raise ValueError(f"no field of name {field}")
         if self.dtype.fields[field][0].kind == "O":
             self._view[field][()] = value
         else:
@@ -1057,7 +1074,12 @@ class void(bytes, flexible):
             return NotImplemented
         return not self == other
 
-    __hash__ = bytes.__hash__
+    def __hash__(self):
+        if self.dtype.fields is None:
+            return bytes.__hash__(self)
+        if not hasattr(self, "_view") or self._view.flags.writeable:
+            raise TypeError("unhashable type: 'writeable void-scalar'")
+        return hash(self.item())
 
 
 class object_(generic):

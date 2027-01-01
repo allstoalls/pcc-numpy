@@ -5,7 +5,7 @@
 import builtins
 import operator
 import sys
-from ._array import asarray, iscomplexobj, zeros, ndarray
+from ._array import asarray, iscomplexobj, zeros
 from ._construction import asanyarray
 from ._manipulation import imag
 from ._ops import isnan
@@ -62,7 +62,7 @@ def round(a, decimals=0, out=None):
     decimals = operator.index(decimals)
     if a.dtype.kind == "b" and decimals:
         raise TypeError("scaled rounding cannot write a boolean result")
-    result = ndarray(a.shape, np.float16 if a.dtype.kind == "b" else a.dtype)
+    result = np.empty_like(a, np.float16 if a.dtype.kind == "b" else a.dtype, order="K")
     component = a.real.dtype if a.dtype.kind == "c" else result.dtype
     if a.dtype.kind not in "biufc":
         raise TypeError("unsupported dtype for rounding")
@@ -81,7 +81,9 @@ def round(a, decimals=0, out=None):
         y = builtins.round(v, 0)
         return y / scale if decimals >= 0 else y * scale
 
-    for i, x in enumerate(np._selection._values(a)):
+    for i, x in zip(
+        np._selection._positions(result, a.shape), np._selection._values(a), strict=True
+    ):
         v = (
             complex(rounded(x.real), rounded(x.imag))
             if isinstance(x, complex)

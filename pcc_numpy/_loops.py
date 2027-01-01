@@ -123,7 +123,7 @@ def loop_types(name, inputs, common, requested=None):
     ):
         raise TypeError(f"{name} has no loop for mixed strings and numbers")
     if dt.kind in "SUVT" and not (dt.kind in "SUT" and name in ("add",) + EXTREMA):
-        raise TypeError(f"{name} has no loop for {dt}")
+        raise TypeError(f"ufunc '{name}' not supported for the input types: {dt}")
     if name in BITS + ("gcd", "lcm") and dt.kind not in "biuO":
         raise TypeError(f"{name} requires integer inputs")
     if (

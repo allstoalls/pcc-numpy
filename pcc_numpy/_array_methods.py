@@ -348,6 +348,11 @@ class ArrayMethods:
         return self.__reduce__()
 
     def __setstate__(self, state, /):
+        if isinstance(state, dict):
+            # Subclass reducers can return a constructed array followed by
+            # Python attributes instead of the legacy raw-data tuple.
+            self.__dict__.update(state)
+            return
         if len(state) == 4:
             state = (0, *state)
         version, shape, dt, fortran, data = state

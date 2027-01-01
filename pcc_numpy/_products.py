@@ -110,15 +110,69 @@ def _walk(layouts, labels, shape, starts):
     return zip(*streams, strict=True)
 
 
+def _real_vector_data(a):
+    if not a.dtype.isnative or a.dtype.char not in "fd" or a._storage.pitch != a.itemsize:
+        return None
+    if a._storage.typed is not None:
+        return a._storage.typed
+    if isinstance(a._storage.raw, list) or getattr(a._storage, "unbacked", False):
+        return None
+    raw = memoryview(a._storage.raw).cast("B")[a._storage.offset:]
+    return raw[:len(raw) // a.itemsize * a.itemsize].cast(a.dtype.char)
+
+
+def _real_dot_rows(a, b, result):
+    """Walk the vector and each row using their individual element strides."""
+    left, right = _real_vector_data(a), _real_vector_data(b)
+    if left is None or right is None:
+        return False
+    from ._errors import report
+
+    rows, depth = a.shape
+    target = result._storage.typed
+    vector = [right[b._offset + k * b._strides[0]] for k in range(depth)]
+    row_step, step = a._strides
+    flags = set()
+    for i in range(rows):
+        row = a._offset + i * row_step
+        pos = row
+        total = 0.0
+        for value in vector:
+            total += left[pos] * value
+            pos += step
+        if total != total:
+            partial = 0.0
+            for k, value in enumerate(vector):
+                x = left[row + k * step]
+                product = x * value
+                updated = partial + product
+                if (product != product and x == x and value == value) or (
+                    partial == partial and product == product and updated != updated
+                ):
+                    flags.add("invalid")
+                partial = updated
+        target[i] = total
+    if flags:
+        report(flags, "dot")
+    return True
+
+
 def _contract(arrays, terms, output, dt, order="C", *, conjugate=False, einsum=False):
     """Multiply at each combined index and sum labels absent from the result."""
-    if dt.kind not in "biufcO":
+    if dt.kind not in "biufcO" and (einsum or dt.kind != "m"):
         raise TypeError("no product loop for this dtype")
     sizes, layouts = _layout(arrays, terms)
     summed = tuple(label for label in sizes if label not in output)
     shape = tuple(sizes[label] for label in output)
     reduced = tuple(sizes[label] for label in summed)
     result = _allocate(shape, dt, order, arrays, layouts, output, summed)
+    if (not einsum and tuple(map(tuple, terms)) == ((0, 1), (1,))
+        and dt.char in "fd" and result._storage.typed is not None
+        and _real_dot_rows(*arrays, result)
+    ):
+        return result
+    check_invalid = not einsum and dt.kind in "fc"
+    invalid = False
     starts = _walk(layouts, output, shape, [a._offset for a in arrays])
     buffers = [a._storage for a in arrays]
     convert = [a.dtype != dt for a in arrays]
@@ -176,7 +230,10 @@ def _contract(arrays, terms, output, dt, order="C", *, conjugate=False, einsum=F
                         value.conjugate() if conjugate and dt.kind in "cO" else value
                     )
                 else:
+                    factor = product
                     product = product * value
+                    if check_invalid and product != product and factor == factor and value == value:
+                        invalid = True
                     if narrow:
                         product = dt.convert(product, casting=True)
             lane = index % lanes
@@ -184,11 +241,17 @@ def _contract(arrays, terms, output, dt, order="C", *, conjugate=False, einsum=F
                 total = product
             else:
                 total = totals[lane] + product
+                if check_invalid and total != total and product == product and totals[lane] == totals[lane]:
+                    invalid = True
             totals[lane] = dt.convert(total, casting=True) if narrow else total
         final = merge(totals)
         result._storage[dest] = dt.convert(
             final if partial is None else partial + final, casting=True
         )
+    if invalid:
+        from ._errors import report
+
+        report({"invalid"}, "dot")
     return result
 
 
