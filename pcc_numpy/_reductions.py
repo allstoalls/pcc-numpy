@@ -63,9 +63,11 @@ def accumulator_dtype(f, source, requested):
     if f._function is not None:
         return descriptor(object)
     if f.__name__ in LOGICAL:
-        if requested is not None and descriptor(requested).kind != "b":
-            raise TypeError("logical reduction requires bool")
-        return descriptor(bool)
+        if requested is None:
+            return descriptor(object if source.kind == "O" else bool)
+        if descriptor(requested).kind not in "bO":
+            raise TypeError("logical reduction requires bool or object")
+        return descriptor(requested)
     if requested is not None:
         dt = descriptor(requested)
     elif f in (ops.add, ops.multiply) and source.kind in "biu" and source.itemsize < 8:
@@ -128,11 +130,21 @@ def _groups(a, axes, where):
             yield _values(a, inner, steps, start, mask, mask_steps, m)
 
 
-def _pairwise(values, n, dt):
+def _pairwise(values, n, dt, flags=None):
     """Eight partial sums per block and a balanced tree over contiguous blocks."""
 
     def plus(x, y):
-        return dt.convert(x + y, casting=True)
+        value = dt.convert(x + y, casting=True)
+        if flags is not None:
+            if value != value and x == x and y == y:
+                flags.add("invalid")
+            elif (
+                abs(value) == float("inf")
+                and abs(x) != float("inf")
+                and abs(y) != float("inf")
+            ):
+                flags.add("over")
+        return value
 
     if dt.kind == "O":
         result = next(values)
@@ -146,7 +158,9 @@ def _pairwise(values, n, dt):
         return result
     if n > 128:
         cut = (n // 2) // 8 * 8
-        return plus(_pairwise(values, cut, dt), _pairwise(values, n - cut, dt))
+        return plus(
+            _pairwise(values, cut, dt, flags), _pairwise(values, n - cut, dt, flags)
+        )
     lanes = [dt.convert(next(values), casting=True) for _ in range(8)]
     for i in range(8, n - n % 8):
         lanes[i % 8] = plus(lanes[i % 8], next(values))
@@ -205,10 +219,14 @@ def reduce(f, array, axis, dtype, out, keepdims, initial, where):
         f is ops.multiply and dtype is not None and descriptor(dtype).kind == "T"
     )
     dt = descriptor(dtype) if string_product else accumulator_dtype(f, a.dtype, dtype)
+    if initial is _NoValue:
+        initial = _MISSING
     if initial is _MISSING and dt.kind == "T" and f is ops.add:
         initial = ""
     if initial is _MISSING:
-        initial = f.identity
+        # Non-empty object loops begin with a real element. The arithmetic
+        # identity may be the wrong Python type (e.g. 0 plus a string).
+        initial = None if dt.kind == "O" and a.size and where is True else f.identity
     if initial is None and where is not True:
         raise ValueError(
             "a reduction without an identity requires initial when using where"
@@ -270,15 +288,17 @@ def reduce(f, array, axis, dtype, out, keepdims, initial, where):
         and dt.kind in "fc"
         and where is True
         and axes
-        and a._strides[axes[-1]] == 1
+        and (len(axes) == 1 or a._strides[axes[-1]] == 1)
     )
     for i, values in enumerate(_groups(a, axes, where)):
         if pairwise and count:
             work = descriptor("f") if dt.char == "e" else dt
-            v = _pairwise(values, count, work)
+            v = _pairwise(values, count, work, flags)
             if start is not _MISSING:
                 v += start
-            v = dt.convert(v, casting=True)
+            from ._ufunc import _store
+
+            v = _store(v, dt, flags)
         else:
             v = _fold(f, values, dt, start, flags)
         result._storage[i] = v
@@ -358,11 +378,15 @@ def prod(
 
 
 def all(a, axis=None, out=None, keepdims=False, *, where=True):
-    return ops.logical_and.reduce(a, axis, out=out, keepdims=keepdims, where=where)
+    return ops.logical_and.reduce(
+        a, axis, dtype=bool, out=out, keepdims=keepdims, where=where
+    )
 
 
 def any(a, axis=None, out=None, keepdims=False, *, where=True):
-    return ops.logical_or.reduce(a, axis, out=out, keepdims=keepdims, where=where)
+    return ops.logical_or.reduce(
+        a, axis, dtype=bool, out=out, keepdims=keepdims, where=where
+    )
 
 
 def min(a, axis=None, out=None, keepdims=False, initial=_MISSING, where=True):

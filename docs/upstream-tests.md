@@ -8,7 +8,7 @@ files. Parametrization changes the number of cases that pytest runs.
 ## What runs
 
 Each group runs whole files. The [group list](../tools/numpy_upstream.py)
-and the `group` column in the inventory identify the 137 files enabled in CI.
+and the `group` column in the inventory identify the 138 files enabled in CI.
 Run one group at a time in a fresh interpreter. The runner requires an
 environment without NumPy and disables automatic pytest plugin loading.
 For `display`, `scalarmath`, `statistics`, `operations` and `descriptors`, Hypothesis imports
@@ -23,7 +23,7 @@ tests read historical NumPy object arrays from the verified archive. Object
 loading requires explicit pickle permission. Only enable it for trusted data.
 
 ```sh
-for group in transforms arrays numeric scalars storage strings precision sampling casting display scalarmath statistics assertions operations descriptors linalg randomstate masked iterators io threads platform regression vectors overlap
+for group in transforms arrays numeric scalars storage strings precision sampling casting display scalarmath statistics assertions operations descriptors linalg randomstate masked iterators io threads platform regression vectors overlap ufunc
 do
     uv run --no-project --isolated --python 3.14 --with pytest==9.2.0 --with hypothesis==6.179.0 python tools/numpy_upstream.py "$group" || exit 1
 done
@@ -44,6 +44,7 @@ python -S -m unittest tests.test_reference_vectors tests.test_inventory
 | io | 1 | Text and record parsing, NPY and NPZ round trips, archive ownership and large arrays |
 | platform | 9 | CPU detection, dispatch, reloads, build configuration and optional compiled interfaces |
 | commands | 2 | Wheel console scripts, module execution and pkg-config metadata |
+| ufunc | 1 | Generalized signatures, core axes, casting, reductions, indexed updates and strided loop access |
 | overlap | 1 | Exact byte overlap, shared output buffers and overlapping views in reductions and universal functions |
 | regression | 2 | Scalar buffer exports, array and scalar serialization, shape and stride rules, object ownership, conversion and numerical edge cases |
 | vectors | 2 | Integer, floating-point and mask lanes, conversions, strided transfers and reductions |
@@ -99,7 +100,7 @@ all platforms.
 The iterators group runs the original tests for 65,537 operands and
 signed-stride reductions. The io group writes and reads a ZIP64 array
 of 2,147,583,648 bytes. Allow at least that much temporary disk space.
-These groups and the regression group default to a 2 GiB test budget when `NPY_AVAILABLE_MEM` is unset.
+These groups, regression and ufunc default to a 2 GiB test budget when `NPY_AVAILABLE_MEM` is unset.
 NumPy’s own guard skips the separate tests that request 19.3 GB to
 construct over two billion references and 7 GB for a larger ZIP archive.
 
@@ -121,7 +122,7 @@ with 128-bit and 256-bit vectors. Each lane is computed in Python. These
 targets exercise vector semantics independently of CPU dispatch. Their
 results do not measure SIMD hardware performance.
 
-Twenty-seven enabled files originally import native modules. The replacements
+Twenty-eight enabled files originally import native modules. The replacements
 exercise Python arithmetic, descriptor resolution, sequence indexing, argument
 conversion, object identity, iterator size checks and rational scalars. Passing these helpers does
 not establish NumPy C ABI compatibility. Python's ctypes supplies pointer
@@ -140,14 +141,19 @@ CI splits overlap by test function. The eight parts are unary, binary,
 slices, complex, reduce, reduceat, accumulate and other. Each collected
 case runs in one part. Running the group without a part runs the whole file.
 
+The ufunc group uses the same test budget for the separate 6 GiB reduction
+test. The experimental strided loop capsule holds a Python callback and
+its resolved numeric dtypes. As with the upstream low-level protocol, the
+caller supplies valid, live data pointers. The loop uses Python arithmetic.
+
 A zero-stride broadcast exports a read-only snapshot via Python’s buffer
 protocol. Later writes to the source are visible through the array view,
 but the exported snapshot cannot reflect those updates.
 
 ## Scope of the mirror
 
-- `pending` marks the other 7 mirrored test modules. These files have not
-  passed as a group. The `native_imports` column flags 4 of these files with
+- `pending` marks the other 6 mirrored test modules. These files have not
+  passed as a group. The `native_imports` column flags 3 of these files with
   explicit imports of native NumPy modules such as `_multiarray_tests`.
   This includes function-local imports. Dynamic imports and indirect
   dependencies can impose additional requirements.

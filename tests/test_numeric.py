@@ -380,6 +380,69 @@ class Ufuncs(unittest.TestCase):
             self.assertEqual(np.nextafter(np.float32(0), np.float32(1)), 2**-149)
             self.assertEqual(np.ldexp(0.75, 3), 6.0)
 
+    def test_today_uses_local_date_and_now_uses_utc(self):
+        import datetime
+        from unittest.mock import patch
+
+        class LocalDate(datetime.date):
+            @classmethod
+            def today(cls):
+                return cls(2001, 1, 1)
+
+        class Time(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2000, 12, 31, 17, 0, tzinfo=tz)
+
+        with (
+            patch("pcc_numpy._time.pytime.date", LocalDate),
+            patch("pcc_numpy._time.pytime.datetime", Time),
+        ):
+            self.assertEqual(str(np.datetime64("today")), "2001-01-01")
+            self.assertEqual(str(np.datetime64("now")), "2000-12-31T17:00:00")
+
+    def test_generalized_ufunc_axes_and_signature(self):
+        import inspect
+        import pickle
+        from pcc_numpy._gufunc import parse_signature
+
+        self.assertEqual(
+            parse_signature(2, 1, "(n?,3),(3,m?)->(n?,m?)"),
+            (True, (2, 2, 2), (0, 1, 1, 2, 0, 2), (6, 0, 6), (-1, 3, -1)),
+        )
+        self.assertRaises(ValueError, parse_signature, 2, 1, "(n?),(n)->()")
+        self.assertIs(pickle.loads(pickle.dumps(np.sin)), np.sin)
+        self.assertEqual(
+            inspect.signature(np.matmul).parameters["keepdims"].default, False
+        )
+        a = np.arange(6).reshape((2, 3))
+        self.assertEqual(
+            np.vecdot(a, a.T, axes=[0, -1, 0], keepdims=True).tolist(), [[9, 17, 29]]
+        )
+        self.assertEqual(
+            np.matmul(a, a, axes=[(0, 1), (1, 0), (1, 0)]).tolist(), [[5, 14], [14, 50]]
+        )
+        self.assertRaises(TypeError, np.add, a, a, axis=0)
+        self.assertRaises(TypeError, np.add, a, a, sig="id->d")
+        self.assertEqual(
+            np.add.resolve_dtypes((np.dtype("i4"), np.dtype("f4"), None)),
+            (np.dtype("d"),) * 3,
+        )
+
+    def test_ufunc_object_and_reduction_edges(self):
+        self.assertEqual(np.sum(np.array(["ab", "cd"], object)), "abcd")
+        self.assertEqual(np.logical_and.reduce(np.array([1, "xyz"], object)), "xyz")
+        self.assertEqual(np.delete(np.arange(4), (1, 3)).tolist(), [0, 2])
+        self.assertEqual(float(np.arange(128, dtype="e")[::-1].sum()), 8128.0)
+        with np.errstate(invalid="raise"):
+            self.assertRaises(FloatingPointError, np.add.reduce, [np.inf, -np.inf])
+        data = np.array([[1, 2], [3, None]], object)
+        out = np.array([0, 0], object)
+        self.assertRaises(
+            TypeError, np.vecdot, np.array([[1, 2], [3, 4]], object), data, out
+        )
+        self.assertEqual(out.tolist(), [5, 0])
+
     def test_matrix_and_vectors(self):
         m = np.arange(12).reshape(2, 2, 3)
         v = np.array([1, 2, 3])

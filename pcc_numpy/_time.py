@@ -219,13 +219,11 @@ def parse_date(text):
         text = text.decode("ascii")
     if text.lower() in ("nat", ""):
         return NAT, "generic"
-    if text.lower() in ("today", "now"):
+    if text.lower() == "today":
+        text = pytime.date.today().isoformat()
+    elif text.lower() == "now":
         now = pytime.datetime.now(pytime.timezone.utc)
-        text = (
-            now.date().isoformat()
-            if text.lower() == "today"
-            else now.replace(tzinfo=None, microsecond=0).isoformat()
-        )
+        text = now.replace(tzinfo=None, microsecond=0).isoformat()
     match = _ISO.fullmatch(text.strip())
     if not match:
         raise ValueError(f"Error parsing datetime string {text!r}")

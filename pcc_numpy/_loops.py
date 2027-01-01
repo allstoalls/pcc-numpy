@@ -64,6 +64,8 @@ def loop_types(name, inputs, common, requested=None):
         raise TypeError("incompatible comparison operands")
     if name in ("isfinite", "isinf", "isnan") and common.kind == "O":
         raise TypeError(f"ufunc '{name}' not supported for the input types")
+    if name in LOGICAL and dt.kind in "bO":
+        return dt, (dt,)
     if name in COMPARISONS + LOGICAL + PREDICATES:
         if requested is not None and dt.kind == "O" and name in COMPARISONS:
             return dt, (dt,)
@@ -112,6 +114,12 @@ def loop_types(name, inputs, common, requested=None):
         ):
             return dt, (dt,)
         raise TypeError(f"ufunc '{name}' cannot use operands with types {inputs}")
+    if (
+        dt.kind in "SUT"
+        and name in EXTREMA
+        and any(t.kind not in "SUT" for t in inputs)
+    ):
+        raise TypeError(f"{name} has no loop for mixed strings and numbers")
     if dt.kind in "SUVT" and not (dt.kind in "SUT" and name in ("add",) + EXTREMA):
         raise TypeError(f"{name} has no loop for {dt}")
     if name in BITS + ("gcd", "lcm") and dt.kind not in "biuO":
@@ -253,7 +261,7 @@ def compute(name, x, y, dt, flags):
         method = getattr(x, name, None)
         if not callable(method):
             raise TypeError(
-                f"object of type {type(x).__name__} has no callable {name} method"
+                f"loop of ufunc does not support argument 0 of type {type(x).__name__} which has no callable {name} method"
             )
         return method()
     if dt.kind == "T":
@@ -391,10 +399,12 @@ def compute(name, x, y, dt, flags):
     if name == "logical_not":
         return not x
     if name == "logical_and":
-        return bool(x and y)
+        return (x and y) if dt.kind == "O" else bool(x and y)
     if name == "logical_or":
-        return bool(x or y)
+        return (x or y) if dt.kind == "O" else bool(x or y)
     if name == "logical_xor":
+        if dt.kind == "O":
+            return x.logical_xor(y)
         return bool(x) != bool(y)
     if name == "isnan":
         return x != x
@@ -436,7 +446,7 @@ def compute(name, x, y, dt, flags):
             return x / el.hypot(x.real, x.imag) if x else 0j
         if x != x:
             return x
-        return (x > 0) - (x < 0)
+        return int(x > 0) - int(x < 0)
     if name in ("ceil", "floor", "rint", "trunc"):
         if isinstance(x, complex):
             return complex(_round(x.real, name), _round(x.imag, name))

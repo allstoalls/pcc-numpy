@@ -45,6 +45,22 @@ def reduction(xp, name, code, axis):
 
 
 class NumericComparison(unittest.TestCase):
+    def test_generalized_axes_and_object_loops(self):
+        def observe(xp):
+            x = xp.array([[1 + 2j, 3], [4j, -1], [5, 6 - 3j]])
+            y = xp.arange(6).reshape(2, 3)
+            z = xp.array([0, "a", None, 2], dtype=object)
+            return (
+                xp.vecdot(x, y, axes=[0, -1, 1], keepdims=True).tolist(),
+                xp.matmul(x, y, axes=[(0, 1), (0, 1), (1, 0)]).tolist(),
+                xp.logical_or(z, 9).tolist(),
+                xp.logical_and(z, 9).tolist(),
+                xp.add([1.2, 2.9], 0.9, sig="ii->i", casting="unsafe").tolist(),
+                xp.sum(xp.arange(128, dtype="e")[::-1]).item(),
+            )
+
+        self.assertEqual(observe(np), observe(ref))
+
     def test_scalar_component_byte_swap(self):
         def observe(xp):
             z = xp.clongdouble(2.2 - 1.1j)

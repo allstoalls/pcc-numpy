@@ -1,6 +1,14 @@
 """Universal functions and historical aliases in the core namespace."""
 
 from .. import _ops
+
+
+def find(a, sub, start=0, end=None):
+    from ..strings import find
+
+    return find(a, sub, start, end)
+
+
 from .._ufunc import ufunc
 
 for _name, _op in vars(_ops).items():

@@ -4,6 +4,7 @@ from ._core._exceptions import _UFuncNoLoopError, _UFuncOutputCastingError
 from ._dtype import can_cast, result_type
 from ._dtype import dtype as descriptor
 from ._errors import report
+from ._globals import _signature_descriptor
 from ._layout import broadcast_shape, broadcast_strides, elementwise_strides, offsets
 from ._loops import COMPARISONS, LOGICAL, MATRIX, compute, loop_types
 from ._time import rescale
@@ -55,7 +56,7 @@ def finish(result, out=None, mask=None):
     return out
 
 
-def _matrix(name, a, b, dt):
+def _matrix(name, a, b, dt, out=None):
     from ._array import ndarray
 
     if not a.ndim or not b.ndim:
@@ -104,7 +105,19 @@ def _matrix(name, a, b, dt):
                 target[k] = (0.0 + left[u] * x) + left[u + dx] * y
                 u += da
         return result
-    k = 0
+    # With independent object buffers each completed dot product is
+    # visible even if a subsequent Python multiplication raises.
+    direct = (
+        dt.kind == "O"
+        and type(out) is ndarray
+        and out.dtype == dt
+        and not out._storage.readonly
+        and out.shape == result.shape
+        and all(out._storage.raw is not src._storage.raw for src in (a, b))
+    )
+    if direct:
+        result = out
+    positions = offsets(result.shape, result._strides, result._offset)
     for p, q in zip(
         offsets(batch, sa, a._offset), offsets(batch, sb, b._offset), strict=True
     ):
@@ -115,18 +128,19 @@ def _matrix(name, a, b, dt):
                 total = 0
                 for _ in range(depth):
                     x = dt.convert(a._storage[u], casting=True)
-                    if name in ("vecdot", "vecmat") and dt.kind == "c":
+                    if name in ("vecdot", "vecmat") and dt.kind in "cO":
                         x = x.conjugate()
                     product = x * dt.convert(b._storage[v], casting=True)
                     if dt.kind == "c" and dt.itemsize == 8:
                         product = dt.convert(product, casting=True)
                         total = dt.convert(total + product, casting=True)
+                    elif dt.kind == "O":
+                        total = product if _ == 0 else total + product
                     else:
                         total += product
                     u += a._strides[-1]
                     v += step
-                result._storage[k] = dt.convert(total, casting=True)
-                k += 1
+                result._storage[next(positions)] = dt.convert(total, casting=True)
     return result
 
 
@@ -143,6 +157,57 @@ def _operands(args):
         for x, a in zip(args, arrays, strict=True)
     ]
     return arrays, result_type(*sources)
+
+
+def _loop_dtype(spec):
+    if isinstance(spec, type) and issubclass(spec, descriptor):
+        spec = spec()
+    dt = descriptor(spec)
+    if not dt.isnative or (dt.kind in "mM" and dt.unit != "generic"):
+        raise TypeError(
+            "The `dtype` and `signature` arguments to ufuncs only select the general dtype, not its byte order or time unit"
+        )
+    return dt
+
+
+def _signature_dtype(f, signature):
+    if isinstance(signature, bytes):
+        signature = signature.decode("utf-8")
+    if isinstance(signature, str):
+        if len(signature) == 1:
+            raise TypeError("use dtype for a single type")
+        inputs, sep, outputs = signature.partition("->")
+        if not sep or len(inputs) != f.nin or len(outputs) != f.nout:
+            raise ValueError("invalid ufunc type signature")
+        signature = tuple(inputs + outputs)
+        try:
+            for code in signature:
+                descriptor(code)
+        except TypeError as exc:
+            raise ValueError("invalid ufunc type signature") from exc
+    if not isinstance(signature, tuple):
+        raise TypeError("the signature object to ufunc must be a string or tuple")
+    if len(signature) == 1:
+        raise TypeError("use dtype for a single type")
+    if len(signature) != f.nargs:
+        raise ValueError(f"expected {f.nargs} types for ufunc {f.__name__}")
+    known = [_loop_dtype(x) if x is not None else None for x in signature]
+    selected = [x for x in known if x is not None]
+    if not selected:
+        return None, None
+    name = f.__name__
+    if name in LOGICAL:
+        if len({x.kind for x in selected}) != 1 or selected[0].kind not in "bO":
+            raise TypeError("no matching logical loop")
+    elif name not in COMPARISONS and name not in ("ldexp", "frexp", "modf"):
+        if any(x != selected[0] for x in selected[1:]) and not any(
+            x.kind in "STU" for x in selected
+        ):
+            raise TypeError(f"no matching loop for {name}")
+        if any(getattr(x.type, "_object_scalar", False) for x in selected):
+            raise TypeError(f"no matching custom loop for {name}")
+    dtype = known[-1] if name in COMPARISONS else selected[0]
+    return signature, dtype
 
 
 def _inputs(name, args, arrays, dt, casting):
@@ -167,7 +232,11 @@ def _inputs(name, args, arrays, dt, casting):
                 if name not in COMPARISONS:
                     dt.convert(value)
                 continue
-            if casting == "same_kind" and not can_cast(a.dtype, dt, casting):
+            if (
+                casting in ("safe", "same_kind", "equiv", "no")
+                and dt.kind != "O"
+                and not can_cast(a.dtype, dt, casting)
+            ):
                 raise TypeError("invalid input cast")
         elif dt.kind not in "mM" and not can_cast(a.dtype, dt, casting):
             raise TypeError(f"cannot cast input from {a.dtype} to {dt}")
@@ -191,6 +260,11 @@ def _cast(x, source, dt, name, index):
         and dt.kind in "iu"
     ):
         return x
+    if source.kind == "f" and dt.kind in "iu" and not -float("inf") < x < float("inf"):
+        report({"invalid"}, name)
+        return (
+            -(1 << (8 * dt.itemsize - 1)) if dt.kind == "i" and dt.itemsize >= 4 else 0
+        )
     try:
         return dt.convert(x, casting=True)
     except OverflowError:
@@ -451,6 +525,7 @@ class ufunc:
         """
         return self._identity
 
+    __signature__ = _signature_descriptor
     __slots__ = ("_identity", "nargs", "nin", "nout", "signature", "__dict__")
 
     def __init__(
@@ -464,6 +539,15 @@ class ufunc:
         self.signature = _SIGNATURES.get(name)
         self._function = function
         self._reorderable = reorderable or identity is not None
+
+    def __reduce__(self):
+        from . import _ops
+
+        if getattr(_ops, self.__name__, None) is self:
+            from ._io import _ufunc_reconstruct
+
+            return _ufunc_reconstruct, ("numpy._core.umath", self.__name__)
+        return self.__qualname__
 
     def __repr__(self):
         return f"<ufunc '{self.__name__}'>"
@@ -503,17 +587,38 @@ class ufunc:
     def ntypes(self):
         return len(self.types)
 
+    def _resolve_dtypes_and_context(self, dtypes, **kwargs):
+        from ._ufunc_context import resolve
+
+        return resolve(self, dtypes, **kwargs)
+
+    def _get_strided_loop(self, call_info, /, *, fixed_strides=None):
+        from ._ufunc_context import bind
+
+        return bind(self, call_info, fixed_strides)
+
     def resolve_dtypes(
         self, dtypes, *, signature=None, casting="same_kind", reduction=False
     ):
-        if len(dtypes) != self.nargs:
+        if not isinstance(dtypes, tuple) or len(dtypes) != self.nargs:
             raise TypeError("wrong number of dtypes")
+        for i, dt in enumerate(dtypes):
+            if dt is None and (i >= self.nin or (i == 0 and reduction)):
+                continue
+            if i < self.nin and (dt is float or dt is int or dt is complex):
+                continue
+            if not isinstance(dt, descriptor) or dt.subdtype is not None:
+                raise TypeError(
+                    "expected dtype descriptors or weak Python scalar types"
+                )
         inputs = dtypes[: self.nin]
         if reduction:
             if self.nin != 2 or self.nout != 1:
                 raise ValueError("expected a binary reduction")
             from ._reductions import accumulator_dtype
 
+            if dtypes[-1] is not None:
+                raise TypeError("output dtype must be None for a reduction")
             dt = accumulator_dtype(self, descriptor(inputs[1]), inputs[0])
             return dt, dt, dt
         strong = [
@@ -531,6 +636,9 @@ class ufunc:
         calc, results = loop_types(
             self.__name__, [descriptor(x) for x in inputs], common, requested
         )
+        for source in inputs:
+            if isinstance(source, descriptor) and not can_cast(source, calc, casting):
+                raise TypeError("invalid input cast")
         for t, out in zip(results, dtypes[self.nin :], strict=True):
             if out is not None and not can_cast(t, out, casting):
                 raise TypeError("invalid output cast")
@@ -546,6 +654,10 @@ class ufunc:
         order="K",
         subok=True,
         signature=None,
+        sig=None,
+        axis=_MISSING,
+        axes=_MISSING,
+        keepdims=_MISSING,
     ):
         from ._array import asarray, ndarray
 
@@ -567,6 +679,10 @@ class ufunc:
                 raise TypeError("out was specified twice")
             out = args[self.nin :] + (None,) * (self.nargs - len(args))
             args = args[: self.nin]
+        if sig is not None:
+            if signature is not None:
+                raise TypeError("cannot specify both sig and signature")
+            signature = sig
         options = {}
         for key, value, default in (
             ("out", out, None),
@@ -576,12 +692,24 @@ class ufunc:
             ("order", order, "K"),
             ("subok", subok, True),
             ("signature", signature, None),
+            ("axis", axis, _MISSING),
+            ("axes", axes, _MISSING),
+            ("keepdims", keepdims, _MISSING),
         ):
             if value is not default:
                 options[key] = value
         overridden = _override(self, "__call__", args, options)
         if overridden is not _MISSING:
             return overridden
+        if (
+            name != "vecdot"
+            and (axis is not _MISSING or keepdims is not _MISSING)
+            or axes is not _MISSING
+            and name not in MATRIX
+        ):
+            raise TypeError(f"{name} does not support the requested core axes")
+        if keepdims is not _MISSING and not isinstance(keepdims, bool):
+            raise TypeError("keepdims must be a boolean")
         keep_array = out is Ellipsis
         outputs = output_tuple(None if keep_array else out, self.nout)
         if order not in ("K", "C", "A"):
@@ -589,7 +717,17 @@ class ufunc:
         if signature is not None:
             if dtype is not None:
                 raise TypeError("cannot specify dtype and signature together")
-            dtype = signature[-1]
+            signature, dtype = _signature_dtype(self, signature)
+        elif dtype is not None:
+            dtype = _loop_dtype(dtype)
+        if where is not True and out is None:
+            import warnings
+
+            warnings.warn(
+                "'where' used without 'out', expect uninitialized memory in output",
+                UserWarning,
+                stacklevel=2,
+            )
         if (
             self.nin == 2
             and name in ("multiply", "add", *COMPARISONS)
@@ -634,6 +772,10 @@ class ufunc:
                 a, b = arrays
                 if a.dtype.kind in "iu":
                     a, b = b, a
+                if a.dtype.kind in "SU" and outputs[0] is None:
+                    raise TypeError(
+                        "The 'out' kwarg is necessary when using the string multiply ufunc directly. Use numpy.strings.multiply to multiply strings without specifying 'out'."
+                    )
                 return _repeat(a, b, outputs[0], where, casting)
             if name in COMPARISONS and kinds == {"S", "U"}:
                 if not signature:
@@ -646,7 +788,8 @@ class ufunc:
                     )
                 raise _UFuncNoLoopError(self, [a.dtype for a in arrays] + [None])
             if name == "add" and (
-                not kinds <= {"S", "U", "T", "O"}
+                kinds == {"U", "S"}
+                or not kinds <= {"S", "U", "T", "O"}
                 or signature
                 and descriptor(signature[-1]).kind == "T"
                 and "T" not in kinds
@@ -663,8 +806,29 @@ class ufunc:
                 if any(a.dtype.kind == "O" for a in arrays)
                 else result_type(*times)
             )
+        elif name in LOGICAL:
+            arrays = tuple(asarray(v) for v in args)
+            common = descriptor(
+                object if any(a.dtype.kind == "O" for a in arrays) else bool
+            )
+        elif dtype is not None and name not in COMPARISONS:
+            arrays = tuple(asarray(v) for v in args)
+            common = descriptor(dtype)
+            for i, a in enumerate(arrays):
+                if a.dtype.fields is not None and not can_cast(
+                    a.dtype, common, casting
+                ):
+                    from ._core._exceptions import _UFuncInputCastingError
+
+                    raise _UFuncInputCastingError(self, casting, a.dtype, common, i)
         else:
             arrays, common = _operands(args)
+        if (
+            dtype is not None
+            and common.kind in "Mm"
+            and descriptor(dtype).kind == common.kind
+        ):
+            dtype = common.newbyteorder("=")
         if self._function is not None:
             dt = descriptor(object)
             types = (dt,) * self.nout
@@ -718,7 +882,38 @@ class ufunc:
         if name in MATRIX:
             if where is not True:
                 raise TypeError("generalized ufunc does not accept where")
-            return wrap(_matrix(name, arrays[0], arrays[1], dt), outputs[0], 0)
+            from ._gufunc import prepare
+
+            widths = {
+                "vecdot": (1, 1),
+                "matvec": (2, 1),
+                "vecmat": (1, 2),
+                "matmul": tuple(min(2, a.ndim) for a in arrays),
+            }[name]
+            output_rank = sum(widths) - 2
+            operands, restore = prepare(
+                arrays,
+                widths,
+                output_rank,
+                axis=None if axis is _MISSING else axis,
+                axes=None if axes is _MISSING else axes,
+                keepdims=keepdims is True,
+            )
+            dest = outputs[0]
+            direct = dest if axes is _MISSING and keepdims is not True else None
+            result = restore(_matrix(name, *operands, dt, direct))
+            if result is dest:
+                return dest
+            if dest is not None and dest.shape != result.shape:
+                if (
+                    output_rank
+                    and dest.shape[-output_rank:] != result.shape[-output_rank:]
+                ):
+                    raise ValueError("output core dimensions do not match")
+                from ._selection import broadcast_to
+
+                result = broadcast_to(result, dest.shape)
+            return wrap(result, dest, 0)
         shape = ()
         for a in arrays + outputs:
             if a is not None:
@@ -732,7 +927,7 @@ class ufunc:
             mask = [bool(w._storage[j]) for j in offsets(shape, ws, w._offset)]
         for o in outputs:
             if o is not None and o.shape != shape:
-                raise ValueError("output shape cannot be broadcast")
+                raise ValueError("non-broadcastable output operand")
         # Compute before scattering. Every output or mask may alias any input.
         temps = [ndarray(shape, t) for t in types]
         layouts = [broadcast_strides(a.shape, a._strides, shape) for a in arrays]
@@ -927,10 +1122,14 @@ class ufunc:
         overridden = _override(self, "at", args, {})
         if overridden is not _MISSING:
             return overridden
-        if self.signature or self.nout != 1 or self.nin not in (1, 2):
+        if self.signature:
+            raise TypeError("at is not supported for generalized ufuncs")
+        if self.nout != 1 or self.nin not in (1, 2):
             raise ValueError("unsupported ufunc for at")
-        if not isinstance(a, ndarray) or (self.nin == 1) != (b is _MISSING):
-            raise TypeError("invalid arguments to at")
+        if not isinstance(a, ndarray):
+            raise TypeError("first operand of at must be an array")
+        if (self.nin == 1) != (b is _MISSING):
+            raise ValueError("invalid number of operands for at")
         if a._storage.readonly:
             raise ValueError("assignment destination is read-only")
         from ._advanced import indexed_positions

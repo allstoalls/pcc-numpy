@@ -24,6 +24,7 @@ GROUPS = {
     "threads": ["_core/multithreading"],
     "vectors": ["_core/simd", "_core/simd_module"],
     "overlap": ["_core/mem_overlap"],
+    "ufunc": ["_core/ufunc"],
     "regression": ["_core/regression", "_core/scalarbuffer"],
     "commands": ["package/configtool", "package/scripts"],
     "platform": """
@@ -555,7 +556,7 @@ def main():
         os.environ["PYTHONPATH"] = str(ROOT)
     if importlib.util.find_spec("numpy") is not None:
         parser.error("Use an isolated Python environment without NumPy")
-    if args.group in {"iterators", "io", "regression"}:
+    if args.group in {"iterators", "io", "regression", "ufunc"}:
         # Respect upstream resource guards for the largest allocations.
         os.environ.setdefault("NPY_AVAILABLE_MEM", "2GiB")
     os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"

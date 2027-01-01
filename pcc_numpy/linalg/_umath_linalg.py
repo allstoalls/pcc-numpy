@@ -17,3 +17,10 @@ def det(a, *, keepdims=False):
 def slogdet(a, *, keepdims=False):
     result = _slogdet(a)
     return tuple(map(_retain, result)) if keepdims else result
+
+
+def _reject_indexed_update(*args):
+    raise TypeError("at is not supported for generalized ufuncs")
+
+
+det.at = slogdet.at = _reject_indexed_update

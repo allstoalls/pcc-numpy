@@ -14,3 +14,19 @@ class rational(Fraction, generic):
 
     def item(self):
         return Fraction(self.numerator, self.denominator)
+
+
+def test_add(a, b, out=None):
+    from .. import asarray, add
+
+    value = asarray(add(asarray(a), asarray(b)), dtype=rational)
+    if out is None:
+        return value[()] if not value.ndim else value
+    out[...] = value
+    return out
+
+
+def test_add_rationals(a, b, out=None):
+    from .. import asarray
+
+    return test_add(asarray(a, dtype=rational), asarray(b, dtype=rational), out)

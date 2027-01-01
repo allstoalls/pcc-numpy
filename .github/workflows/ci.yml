@@ -42,11 +42,11 @@ jobs:
 
   upstream:
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ (matrix.group == 'linalg' || matrix.group == 'iterators' || matrix.group == 'overlap') && 25 || 10 }}
+    timeout-minutes: ${{ (matrix.group == 'linalg' || matrix.group == 'iterators' || matrix.group == 'overlap' || matrix.group == 'ufunc') && 25 || 10 }}
     strategy:
       fail-fast: false
       matrix:
-        group: [transforms, arrays, numeric, scalars, storage, strings, precision, sampling, casting, display, scalarmath, statistics, assertions, operations, descriptors, randomstate, masked, iterators, io, threads, commands, platform, regression, vectors]
+        group: [transforms, arrays, numeric, scalars, storage, strings, precision, sampling, casting, display, scalarmath, statistics, assertions, operations, descriptors, randomstate, masked, iterators, io, threads, commands, platform, regression, vectors, ufunc]
         include:
           - {group: linalg, part: condition}
           - {group: linalg, part: eigen}

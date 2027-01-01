@@ -270,6 +270,17 @@ def _reconstruct(subtype, shape, dtype):
     return _PickledArray()
 
 
+def _ufunc_reconstruct(module, name):
+    from . import _ops
+    from ._ufunc import ufunc
+
+    if module in ("numpy", "numpy.core.umath", "numpy._core.umath", "numpy.core._multiarray_umath", "numpy._core._multiarray_umath"):
+        operation = getattr(_ops, name, None)
+        if isinstance(operation, ufunc):
+            return operation
+    raise pickle.UnpicklingError(f"unsupported ufunc {module}.{name}")
+
+
 def _legacy_scalar(dt, data):
     from ._core.multiarray import scalar
 
@@ -290,6 +301,8 @@ def _load_pickle(file, **kwargs):
 
     class ArrayUnpickler(pickle.Unpickler):
         def find_class(self, module, name):
+            if module in ("numpy.core", "numpy._core") and name == "_ufunc_reconstruct":
+                return _ufunc_reconstruct
             if module == "numpy.random._pickle" and name == "__bit_generator_ctor":
                 from .random import _restore_bit_generator
 

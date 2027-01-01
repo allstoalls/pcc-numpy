@@ -462,6 +462,8 @@ def delete(arr, obj, axis=None):
         idx = asarray(obj)
         if idx.dtype.kind == "b" and idx.shape != (n,):
             raise ValueError("boolean removal mask must match the axis")
+        # A tuple here is a vector of positions, not a multi-axis key.
+        obj = idx if idx.size or isinstance(obj, ndarray) else []
     keep[obj] = False
     result = take(a, keep.nonzero()[0], axis)
     if isfortran(a):

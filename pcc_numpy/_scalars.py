@@ -11,7 +11,9 @@ class generic:
     def __buffer__(self, flags, /):
         if flags & 1:
             raise BufferError("scalar buffer is readonly")
-        if getattr(type(self), "_object_scalar", False):
+        if getattr(type(self), "_object_scalar", False) or (
+            isinstance(self, str) and not isinstance(self, str_)
+        ):
             raise TypeError("user-defined scalar has no buffer format")
         if self.dtype.kind in "mM":
             return memoryview(self.tobytes())
@@ -267,6 +269,15 @@ class _Value:
 
         obj = object.__new__(cls)
         obj._value = dtype(cls).convert(value)
+        if (
+            cls in (float16, float32)
+            and abs(obj._value) == float("inf")
+            and type(value) in (float, int)
+            and abs(value) != float("inf")
+        ):
+            from ._errors import report
+
+            report({"over"}, "cast")
         return obj
 
     def __reduce__(self):
@@ -352,6 +363,14 @@ class _Value:
 
         if isinstance(other, (tuple, list, str, bytes)) and not isinstance(
             other, generic
+        ):
+            return NotImplemented
+        if (
+            not isinstance(other, generic)
+            and getattr(other, "__array_priority__", -1000000)
+            > getattr(self, "__array_priority__", -1000000)
+            and hasattr(other, "__rmul__")
+            and not hasattr(other, "__array_ufunc__")
         ):
             return NotImplemented
         return multiply(self, other)

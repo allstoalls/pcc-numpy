@@ -1,5 +1,13 @@
 """Python dispatch and generalized-ufunc test helpers."""
 
+from .._gufunc import parse_signature as _parse
+from .._ufunc import ufunc as _ufunc
+from .._ops import matmul as matmul
+import operator as _operator
+
+
+test_signature = _parse
+
 
 def test_dispatch():
     from ._multiarray_umath import __cpu_dispatch__, __cpu_features__
@@ -48,3 +56,104 @@ def euclidean_pdist(a, out=None):
                 pos += 1
     out[...] = result
     return out
+
+
+_pickleable_module_global_ufunc = _ufunc(
+    "_pickleable_module_global_ufunc", 2, function=_operator.add
+)
+_pickleable_module_global_ufunc.__module__ = __name__
+
+
+def _result(value, out):
+    if out is None:
+        return value
+    if out.shape != value.shape:
+        raise ValueError("incorrect shape for output")
+    out[...] = value
+    return out
+
+
+def matrix_multiply(a, b, out=None, *, axes=None):
+    from .. import asarray
+    from .._gufunc import prepare
+
+    operands, restore = prepare((asarray(a), asarray(b)), (2, 2), 2, axes=axes)
+    return _result(restore(matmul(*operands)), out)
+
+
+def cross1d(a, b, out=None):
+    from .. import asarray, cross
+
+    a, b = asarray(a), asarray(b)
+    if a.shape[-1:] != (3,) or b.shape[-1:] != (3,):
+        raise ValueError("the vector dimension must have size 3")
+    return _result(cross(a, b), out)
+
+
+def innerwt(a, b, w, out=None, *, axis=-1, keepdims=False):
+    from .. import asarray
+    from .._gufunc import prepare
+
+    (a, b, w), restore = prepare(
+        tuple(map(asarray, (a, b, w))), (1, 1, 1), 0, axis=axis, keepdims=keepdims
+    )
+    if a.shape[-1] != b.shape[-1] or a.shape[-1] != w.shape[-1]:
+        raise ValueError("core dimensions must agree")
+    return _result(restore((a * b * w).sum(axis=-1)), out)
+
+
+def cumsum(a, out=None, *, axis=-1):
+    from .. import asarray, cumsum
+
+    return _result(cumsum(asarray(a), axis=axis), out)
+
+
+def conv1d_full(x, y, out=None):
+    from .. import (
+        asarray,
+        broadcast_shapes,
+        broadcast_to,
+        convolve,
+        empty,
+        ndindex,
+        result_type,
+    )
+
+    x, y = asarray(x), asarray(y)
+    if not x.ndim or not y.ndim:
+        raise ValueError("both inputs must have a core dimension")
+    m, n = x.shape[-1], y.shape[-1]
+    if not m and not n:
+        raise ValueError("both inputs have core dimension 0")
+    batch = broadcast_shapes(x.shape[:-1], y.shape[:-1])
+    shape = batch + (m + n - 1,)
+    if out is not None and out.shape != shape:
+        raise ValueError("output core dimension does not equal m + n - 1")
+    a, b = broadcast_to(x, batch + (m,)), broadcast_to(y, batch + (n,))
+    result = empty(shape, dtype=result_type(x, y))
+    for key in ndindex(batch):
+        result[key] = convolve(a[key], b[key]) if m and n else 0
+    return _result(result, out)
+
+
+def inner1d_no_doc(x, y, out=None):
+    """(i),(i)->()"""
+    from .. import asarray
+
+    return _result((asarray(x) * asarray(y)).sum(axis=-1), out)
+
+
+class _IndexedNegative(_ufunc):
+    def at(self, a, indices):
+        """NumPy's indexed loop marks update four so dispatch is observable.
+
+        See numpy/_core/src/umath/_umath_tests.c.src in NumPy 2.4.4.
+        """
+        from .._advanced import indexed_positions
+
+        _, targets = indexed_positions(a, indices)
+        for i, pos in enumerate(targets):
+            a._storage[pos] = -200 if i == 3 else -a._storage[pos]
+
+
+indexed_negative = _IndexedNegative("negative", 1)

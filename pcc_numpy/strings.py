@@ -208,7 +208,7 @@ def multiply(a, i):
     b = asarray(i)
     if b.dtype.kind not in "iu":
         raise TypeError("unsupported type for string multiplication")
-    return _ops.multiply(a, b)
+    return _repeat(asarray(a), b, None, True, "same_kind")
 
 
 add = _binary(lambda a, b: a + b, None)
