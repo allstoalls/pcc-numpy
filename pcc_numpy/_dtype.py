@@ -939,7 +939,9 @@ def result_type(*args):
         elif strong.kind == "b" or strong.kind == "O" or t.kind == "O":
             strong = promote_types(strong, t)
         elif t.kind == "c" and strong.kind != "c":
-            strong = dtype("F" if strong.kind == "f" and strong.itemsize <= 4 else "D")
+            # Python complex is weak. Preserve an extended real operand's
+            # component precision when choosing the complex loop.
+            strong = dtype({"e": "F", "f": "F", "g": "G"}.get(strong.char, "D"))
         elif t.kind == "f" and strong.kind in "iu":
             strong = t
     if strong.kind in "biufc" and strong.metadata is None:

@@ -142,6 +142,10 @@ class DTypes(unittest.TestCase):
 
 class Ufuncs(unittest.TestCase):
     def test_scalar_operators(self):
+        extended = np.longdouble(2)
+        self.assertIs(np.result_type(extended, 1j).type, np.clongdouble)
+        for result in (extended + 1j, extended / 1j, extended**1j):
+            self.assertEqual(result.dtype.itemsize, 2 * extended.dtype.itemsize)
         self.assertIs(np.float16(0.1) == 0.1, np.True_)
         self.assertIs(np.complex64(2j) > 1j, np.True_)
         self.assertEqual(np.int32(2) * [1, 3], [1, 3, 1, 3])
