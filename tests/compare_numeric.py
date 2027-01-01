@@ -321,6 +321,31 @@ class NumericComparison(unittest.TestCase):
 
         self.compare(case)
 
+    def test_double_vectors_and_scalar_broadcast(self):
+        def observe(xp):
+            x = xp.array([8.0, -0.0, 2.0**-1022, 1.0, -2.0, 1e308])[1:]
+            y = xp.array([0.0, 0.5, -3.0, 0.125, 4.0])
+            with xp.errstate(all="ignore"):
+                output = [
+                    f(a, b).tobytes()
+                    for f in (xp.add, xp.subtract, xp.multiply)
+                    for a, b in ((x, y), (2, x), (x, -0.5))
+                ]
+            for a, b in [
+                (1e308, 8.0),
+                (np.inf, 0.0),
+                (2.0**-1022, 1.0 / 3),
+                (2.0**-1022, 0.5),
+            ]:
+                with xp.errstate(all="raise"):
+                    try:
+                        output.append((xp.array([a]) * b).tobytes())
+                    except FloatingPointError as error:
+                        output.append(str(error))
+            return output
+
+        self.assertEqual(observe(np), observe(ref))
+
     def test_float_edges(self):
         for f in (
             "sqrt",

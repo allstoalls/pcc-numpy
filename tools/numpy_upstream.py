@@ -21,6 +21,7 @@ GROUPS = {
     "masked": ["ma/core"],
     "iterators": ["_core/nditer"],
     "io": ["lib/io"],
+    "threads": ["_core/multithreading"],
     "scalarmath": ["_core/scalarmath"],
     "statistics": ["lib/function_base"],
     "operations": ["_core/numeric", "matrixlib/matrix_linalg"],

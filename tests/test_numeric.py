@@ -334,6 +334,24 @@ class Ufuncs(unittest.TestCase):
 
         self.assertEqual(Foreign() + 2, ("add", "__call__"))
 
+    def test_contiguous_double_arithmetic(self):
+        values = np.array([99.0, 1.0, -0.0, 2.0, -3.0, 7.0])[1:5]
+        self.assertEqual((2 - values).tolist(), [1.0, 2.0, 0.0, 5.0])
+        self.assertEqual((values + values).tolist(), [2.0, -0.0, 4.0, -6.0])
+        self.assertTrue(np.signbit((values * 2)[1]))
+        np.add(values, 2, out=values)
+        self.assertEqual(values.tolist(), [3.0, 2.0, 4.0, -1.0])
+        with np.errstate(all="raise"):
+            self.assertEqual((np.array([2.0**-1022]) * 0.5).item(), 2.0**-1023)
+            for a, b, reason in [
+                (2.0**-1022, 1.0 / 3, "underflow"),
+                (1e-300, 1e-300, "underflow"),
+                (1e308, 2.0, "overflow"),
+                (0.0, np.inf, "invalid"),
+            ]:
+                with self.assertRaisesRegex(FloatingPointError, reason):
+                    np.multiply(np.array([a]), b)
+
     def test_float_error_policy(self):
         previous = np.geterr()
         with self.assertRaises(FloatingPointError):

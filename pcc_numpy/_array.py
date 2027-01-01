@@ -1390,20 +1390,31 @@ def _flatten(value, flat, record, depth=0):
         raise ValueError(
             "requested array would exceed the maximum number of dimensions"
         )
-    length = len(value)
+    # Keep a stable set of operands across shape discovery and conversion.
+    # List entries may be replaced or removed while another thread reads.
+    parts = value.copy() if type(value) is list else value
+    length = len(parts)
     inner = None
     cached = []
-    for i, part in enumerate(value):
+    for i, part in enumerate(parts):
         if isinstance(part, ndarray):
             cached.append((i, part))
         shape = _flatten(part, flat, record, depth + 1)
         if type(value) is list and len(value) != length:
-            raise RuntimeError("sequence changed length during array construction")
+            raise RuntimeError(
+                "Inconsistent object during array creation? Sequence changed length."
+            )
         if inner is not None and inner != shape:
             raise ValueError("ragged arrays are unsupported")
         inner = shape
-    if any(value[i] is not item for i, item in cached):
-        raise RuntimeError("array changed during sequence conversion")
+    # Mixed sequences can invoke arbitrary Python callbacks. In that case
+    # reject any invalidation of an array already inspected by a callback.
+    if cached and len(cached) != length:
+        current = value.copy() if type(value) is list else value
+        if len(current) != length or any(current[i] is not item for i, item in cached):
+            raise RuntimeError(
+                "Inconsistent object during array creation? Array changed during conversion."
+            )
     return (length,) + (inner or ())
 
 

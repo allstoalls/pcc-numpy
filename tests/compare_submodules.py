@@ -10,6 +10,34 @@ from tools.numpy_inventory import public_rows
 
 
 class ModuleComparison(unittest.TestCase):
+    def test_record_buffer_views(self):
+        def observe(xp):
+            dt = xp.dtype([("name", "U16"), ("grades", "f8", (2,))])
+            a = xp.array([("one", (1.0, 2.0)), ("two", (3.0, 4.0))], dtype=dt)
+            record = a[1]
+            view = record.__buffer__(0)
+            original = view.tobytes()
+            a["grades"][1, 1] = 8.0
+            return (
+                view.shape,
+                view.strides,
+                view.itemsize,
+                view.readonly,
+                original,
+                view.tobytes(),
+            )
+
+        if hasattr(ref.void, "__buffer__"):
+            self.assertEqual(observe(np), observe(ref))
+        else:
+            self.assertEqual(
+                observe(np)[-1],
+                ref.array(
+                    [("two", (3.0, 8.0))],
+                    dtype=[("name", "U16"), ("grades", "f8", (2,))],
+                ).tobytes(),
+            )
+
     def test_iterator_layout_seek_and_casts(self):
         def observe(xp):
             a = xp.arange(12, dtype="i4").reshape(3, 4)[:, ::-1]

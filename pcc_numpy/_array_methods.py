@@ -67,6 +67,20 @@ class ArrayMethods:
         if getattr(self, "_warn_on_write", False) and not flags & 1:
             # Python memoryview cannot construct a zero-stride export.
             return self.copy().data.toreadonly()
+        if self.dtype.fields is not None and self.flags.c_contiguous:
+            from .ctypeslib import _record_buffer
+
+            data = self._storage
+            if flags & 1 and data.readonly:
+                raise BufferError("array is read-only")
+            if not isinstance(data.raw, list):
+                return _record_buffer(
+                    self.dtype,
+                    data.raw,
+                    data.offset + self._offset * data.pitch,
+                    self.shape,
+                    data.readonly,
+                )
         view = self.data
         if flags & 1 and view.readonly:
             raise BufferError("array is read-only")

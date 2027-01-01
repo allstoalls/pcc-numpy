@@ -937,6 +937,21 @@ class void(bytes, flexible):
             raise TypeError("scalar does not reference writable record storage")
         self._view[key if isinstance(key, str) else self.dtype.names[key]] = value
 
+    def __buffer__(self, flags, /):
+        if flags & 1:
+            raise BufferError("scalar buffer is readonly")
+        if self.dtype.hasobject:
+            raise BufferError("object fields cannot be exposed as a raw buffer")
+        from .ctypeslib import _record_buffer
+
+        view = getattr(self, "_view", None)
+        if view is not None and not isinstance(view._storage.raw, list):
+            data = view._storage
+            return _record_buffer(
+                self.dtype, data.raw, data.offset + view._offset * data.pitch, (), True
+            )
+        return _record_buffer(self.dtype, bytes(self), 0, (), True)
+
     def __bytes__(self):
         if hasattr(self, "_view") and not self.dtype.hasobject:
             return self._view.tobytes()

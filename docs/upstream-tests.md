@@ -8,7 +8,7 @@ files. Parametrization changes the number of cases that pytest runs.
 ## What runs
 
 Each group runs whole files. The [group list](../tools/numpy_upstream.py)
-and the `group` column in the inventory identify the 119 files enabled in CI.
+and the `group` column in the inventory identify the 120 files enabled in CI.
 Run one group at a time in a fresh interpreter. The runner requires an
 environment without NumPy and disables automatic pytest plugin loading.
 For `display`, `scalarmath`, `statistics`, `operations` and `descriptors`, Hypothesis imports
@@ -23,7 +23,7 @@ tests read historical NumPy object arrays from the verified archive. Object
 loading requires explicit pickle permission. Only enable it for trusted data.
 
 ```sh
-for group in transforms arrays numeric scalars storage strings precision sampling casting display scalarmath statistics assertions operations descriptors linalg randomstate masked iterators io
+for group in transforms arrays numeric scalars storage strings precision sampling casting display scalarmath statistics assertions operations descriptors linalg randomstate masked iterators io threads
 do
     uv run --no-project --isolated --python 3.14 --with pytest==9.2.0 --with hypothesis==6.179.0 python tools/numpy_upstream.py "$group" || exit 1
 done
@@ -40,6 +40,7 @@ python -S -m unittest tests.test_reference_vectors tests.test_inventory
 | scalars | 15 | NEP 50 promotions, constructors, array protocols, typing, records, masks, shared memory and einsum |
 | precision | 7 | Unary half-precision loops, complex special values, indexing, identity tables, numeric types, strides and warnings |
 | io | 1 | Text and record parsing, NPY and NPZ round trips, archive ownership and large arrays |
+| threads | 1 | Concurrent array creation, record views, strided indexing, temporary arrays, reductions, random draws and formatting |
 | iterators | 1 | Stride order, axis remapping, cast buffers, overlap, masked writeback, nested loops and reductions |
 | masked | 1 | Masked scalars, shared data and masks, structured fields, filling, sorting, dtype changes and reductions |
 | randomstate | 2 | Legacy MT19937 sampling, state interchange, choice, shuffle, broadcasting and eight million-draw distribution checks |
@@ -99,21 +100,27 @@ The project keeps one protective difference for file loading. With
 file for writing. NumPy 2.4.4 can truncate the file and then raise `TypeError`.
 Use `lib.format.open_memmap` with an explicit shape to create a mapped file.
 
-Nineteen enabled files originally import native modules. The replacements
+Twenty enabled files originally import native modules. The replacements
 exercise Python arithmetic, descriptor resolution, sequence indexing, argument
 conversion, object identity, iterator size checks and rational scalars. Passing these helpers does
 not establish NumPy C ABI compatibility. Python's ctypes supplies pointer
 and capsule interfaces to Python-owned memory. For plain object arrays the
 owner keeps strong references and recognizes cleared slots. Writing arbitrary
 external addresses into these slots is unsupported.
+On Python 3.12 and newer, fixed-size record views can retain Python-owned
+storage in a read-only scalar buffer. The standard library supplies the
+record layout. The PEP 3118 format string can differ from NumPy’s. For
+example, the buffer describes UCS-4 data as 32-bit code points. The tests
+compare shape, size, strides, permissions and the bytes before and after
+a write through the array.
 A zero-stride broadcast exports a read-only snapshot via Python’s buffer
 protocol. Later writes to the source are visible through the array view,
 but the exported snapshot cannot reflect those updates.
 
 ## Scope of the mirror
 
-- `pending` marks the other 25 mirrored test modules. These files have not
-  passed as a group. The `native_imports` column flags 12 of these files with
+- `pending` marks the other 24 mirrored test modules. These files have not
+  passed as a group. The `native_imports` column flags 11 of these files with
   explicit imports of native NumPy modules such as `_multiarray_tests`.
   This includes function-local imports. Dynamic imports and indirect
   dependencies can impose additional requirements.

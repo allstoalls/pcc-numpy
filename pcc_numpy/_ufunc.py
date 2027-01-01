@@ -227,6 +227,58 @@ def _store(value, dt, flags):
     return v
 
 
+def _contiguous_doubles(name, arrays, target, flags):
+    """Evaluate native binary64 operands directly in a Python loop."""
+    import operator
+    from itertools import repeat
+
+    if (
+        not target.ndim
+        or target.dtype.char != "d"
+        or target._storage.typed is None
+        or not target.flags.c_contiguous
+    ):
+        return False
+    streams = []
+    for a in arrays:
+        if not a.ndim and a.dtype.kind in "biuf" and a.dtype.itemsize <= 8:
+            streams.append(repeat(float(a._storage[a._offset]), target.size))
+        elif (
+            a.dtype.char == "d"
+            and a._storage.typed is not None
+            and a.shape == target.shape
+            and a.flags.c_contiguous
+        ):
+            streams.append(a._storage.typed[a._offset : a._offset + a.size])
+        else:
+            return False
+    op = {"add": operator.add, "subtract": operator.sub, "multiply": operator.mul}[name]
+    output = target._storage.typed
+    product = name == "multiply"
+    infinity = float("inf")
+    tiny = 2.0**-1022
+    for i, (x, y) in enumerate(zip(*streams, strict=True)):
+        z = op(x, y)
+        output[i] = z
+        if z != z:
+            if x == x and y == y:
+                flags.add("invalid")
+        elif abs(z) == infinity:
+            if abs(x) != infinity and abs(y) != infinity:
+                flags.add("over")
+        elif product and abs(z) < tiny and x and y:
+            # Underflow requires inexact rounding. Exact subnormals are valid.
+            if not z:
+                flags.add("under")
+            else:
+                xn, xd = x.as_integer_ratio()
+                yn, yd = y.as_integer_ratio()
+                zn, zd = z.as_integer_ratio()
+                if xn * yn * zd != zn * xd * yd:
+                    flags.add("under")
+    return True
+
+
 def _override(f, method, operands, kwargs):
     """Consult foreign array implementations before coercing the operands."""
     from ._array import ndarray
@@ -617,6 +669,15 @@ class ufunc:
                     converted = float("-inf") if arg < 0 else float("inf")
                 if abs(converted) == float("inf") and abs(arg) != float("inf"):
                     flags.add("over")
+        if (
+            self._function is None
+            and mask is None
+            and dt.char == "d"
+            and name in ("add", "subtract", "multiply")
+            and _contiguous_doubles(name, arrays, results[0], flags)
+        ):
+            report(flags, name)
+            return wrap(results[0], outputs[0], 0)
         for k, dest in enumerate(offsets(shape, temps[0]._strides, 0)):
             positions = [next(st) for st in streams]
             if mask is not None and not mask[k]:

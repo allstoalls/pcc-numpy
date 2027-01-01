@@ -100,7 +100,7 @@ _core/numeric.py:1494	moveaxis	same-body	pcc_numpy/_manipulation.py:133
 _core/numeric.py:1568	cross	adapted	pcc_numpy/_functions.py:181
 _core/numeric.py:1791	indices	adapted	pcc_numpy/_grid.py:15
 _core/numeric.py:1894	fromfunction	adapted	pcc_numpy/_grid.py:33
-_core/numeric.py:1976	isscalar	adapted	pcc_numpy/_array.py:1865
+_core/numeric.py:1976	isscalar	adapted	pcc_numpy/_array.py:1876
 _core/numeric.py:2063	binary_repr	same-body	pcc_numpy/_numbers.py:11
 _core/numeric.py:2170	base_repr	same-body	pcc_numpy/_numbers.py:52
 _core/numeric.py:2244	identity	adapted	pcc_numpy/_grid.py:50

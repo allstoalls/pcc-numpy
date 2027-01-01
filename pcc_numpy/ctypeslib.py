@@ -23,7 +23,10 @@ _types = {
 
 
 def as_ctypes_type(dtype):
-    dt = descriptor(dtype)
+    return _layout_type(descriptor(dtype), record_buffer=False)
+
+
+def _layout_type(dt, record_buffer):
     if dt.fields:
         fields = []
         offset = 0
@@ -33,20 +36,55 @@ def as_ctypes_type(dtype):
                 raise ValueError("overlapping fields")
             if start > offset:
                 fields.append((f"_pad{i}", ctypes.c_char * (start - offset)))
-            fields.append((name, as_ctypes_type(t)))
+            fields.append((name, _layout_type(t, record_buffer)))
             offset = start + t.itemsize
         if offset < dt.itemsize:
             fields.append(("_tail", ctypes.c_char * (dt.itemsize - offset)))
-        return type("struct", (ctypes.Structure,), {"_pack_": 1, "_fields_": fields})
+        return type(
+            "struct",
+            (ctypes.Structure,),
+            {"_layout_": "ms", "_pack_": 1, "_fields_": fields},
+        )
     if dt.subdtype:
-        t = as_ctypes_type(dt.base)
+        t = _layout_type(dt.base, record_buffer)
         for d in dt.shape[::-1]:
             t = t * d
         return t
+    if record_buffer:
+        if dt.kind in "mM" or dt.hasobject:
+            raise BufferError("record field cannot be represented by a buffer")
+        if dt.kind == "U":
+            return _layout_type(descriptor(dt.byteorder + "u4"), True) * (
+                dt.itemsize // 4
+            )
+        if dt.kind in "SV":
+            return ctypes.c_char * dt.itemsize
     t = _types.get(dt.kind + str(dt.itemsize))
     if t is None:
         raise NotImplementedError("no matching ctypes scalar")
     return t.__ctype_be__ if dt.order == "big" else t.__ctype_le__
+
+
+def _record_buffer(dt, raw, offset, shape, readonly):
+    """Use a stdlib structure to carry record boundaries and own the export."""
+    try:
+        layout = _layout_type(dt, record_buffer=True)
+    except (NotImplementedError, ValueError) as exc:
+        raise BufferError("unsupported record layout") from exc
+    if issubclass(layout, ctypes.Array):
+        # The bytes of an opaque void scalar form one element.
+        layout = type("record", (ctypes.Structure,), {"_fields_": [("data", layout)]})
+    if ctypes.sizeof(layout) != dt.itemsize:
+        raise BufferError("record layout does not match its storage")
+    for length in reversed(shape):
+        layout = layout * length
+    if memoryview(raw).readonly:
+        obj = layout.from_buffer_copy(raw, offset)
+        readonly = True
+    else:
+        obj = layout.from_buffer(raw, offset)
+    export = memoryview(obj)
+    return export.toreadonly() if readonly else export
 
 
 def as_ctypes(obj):

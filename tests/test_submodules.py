@@ -46,6 +46,30 @@ class Modules(unittest.TestCase):
         with self.assertRaises(AssertionError):
             np.testing.assert_equal(np.datetime64("NaT"), np.timedelta64("NaT"))
 
+    def test_buffer_record_lifetime_and_callback_mutation(self):
+        dt = np.dtype([("name", "U16"), ("grades", "f8", (2,))])
+        a = np.array([("one", (1.0, 2.0)), ("two", (3.0, 4.0))], dtype=dt)
+        record = a[1]
+        view = record.__buffer__(0)
+        self.assertTrue(view.readonly)
+        self.assertEqual((view.shape, view.itemsize), ((), dt.itemsize))
+        self.assertRaises(BufferError, record.__buffer__, 1)
+        a["grades"][1, 0] = 5.0
+        expected = a[1].tobytes()
+        del record, a
+        self.assertEqual(view.tobytes(), expected)
+
+        class Growing(list):
+            def __len__(self):
+                rows.append([3, 4])
+                return super().__len__()
+
+        rows = [Growing([1, 2])]
+        with self.assertRaisesRegex(
+            RuntimeError, "Inconsistent object during array creation"
+        ):
+            np.array(rows)
+
     def test_record_storage_and_pickle(self):
         rows = np.zeros(3, dtype=[("tag", "u1"), ("xy", ">f4", 2)])
         rows[::-1]["xy"][:] = [[1, 2], [3, 4], [5, 6]]
