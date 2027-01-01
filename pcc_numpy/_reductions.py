@@ -574,8 +574,20 @@ def count_nonzero(a, axis=None, *, keepdims=False):
         from ._selection import _values
 
         mask = ndarray(a.shape, bool)
+
+        def truth(value, t):
+            if t.subdtype:
+                return builtins.any(truth(x, t.base) for x in value)
+            if t.names is not None:
+                return builtins.any(
+                    truth(x, field) for x, (field, _) in zip(value, t._field_layout())
+                )
+            if t.kind == "V":
+                return builtins.any(value)
+            return bool(value)
+
         for i, value in enumerate(_values(a)):
-            mask._storage[i] = builtins.any(value)
+            mask._storage[i] = truth(value, a.dtype)
     else:
         mask = asarray(a, bool)
     return sum(mask, axis, dtype=int, keepdims=keepdims)

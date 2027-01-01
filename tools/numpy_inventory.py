@@ -94,6 +94,7 @@ RELOCATIONS["ma/testutils.py"] = {
 }
 # Map individual definitions even when several upstream modules feed one local file.
 SELECTION = [
+    ("_core/numeric", "_core/numeric", "_frombuffer"),
     ("_typing/_array_like", "_typing/__init__", "_SupportsArray _SupportsArrayFunc"),
     ("lib/_nanfunctions_impl", "_reductions", "_nan_mask _replace_nan"),
     (

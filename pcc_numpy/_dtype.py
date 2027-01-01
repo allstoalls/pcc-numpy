@@ -519,7 +519,9 @@ class dtype(metaclass=_DTypeMeta):
                         and union[0].kind == "O"
                         and union.fields[union.names[0]][1] == 0
                     ):
-                        self.__init__(union)
+                        self.__init__(base)
+                        self.names = union.names
+                        self.fields = union.fields
                         return
                     raise ValueError("cannot reinterpret references as another dtype")
                 self.__init__(base)
@@ -677,6 +679,15 @@ class dtype(metaclass=_DTypeMeta):
                 ):
                     raise ValueError("field arrays must have equal lengths")
             else:
+                if any(
+                    not isinstance(entry, tuple)
+                    or len(entry) not in (2, 3)
+                    or not hasattr(entry[1], "__index__")
+                    for entry in spec.values()
+                ):
+                    raise ValueError(
+                        "each field needs a dtype, integer offset and optional title"
+                    )
                 rows = [
                     (name, entry)
                     for name, entry in spec.items()

@@ -261,6 +261,21 @@ class flatiter:
         from ._selection import put
 
         key = self._normalize(key, True)
+        if self._view.dtype.kind == "O" and isinstance(key, int):
+            import operator
+
+            k = operator.index(key)
+            if not -self._view.size <= k < self._view.size:
+                raise IndexError("flat index out of bounds")
+            k %= self._view.size
+            pos = self._view._offset
+            for length, step in zip(
+                reversed(self._view.shape), reversed(self._view._strides)
+            ):
+                k, r = divmod(k, length)
+                pos += r * step
+            self._view._storage[pos] = value
+            return
         if isinstance(key, slice):
             key = range(self._view.size)[key]
         elif isinstance(key, ndarray) and key.dtype.kind == "b":
@@ -283,6 +298,8 @@ class flatiter:
 
 class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     """A typed buffer with a shape, an origin and a stride per axis."""
+
+    __array_priority__ = 0.0
 
     def __class_getitem__(cls, key):
         from types import GenericAlias
@@ -391,11 +408,34 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
                 )
         return NotImplemented
 
+    def _defer_compare(self, other):
+        return (
+            not isinstance(other, (ndarray, generic))
+            and not hasattr(other, "__array_ufunc__")
+            and getattr(other, "__array_priority__", -1) > self.__array_priority__
+        )
+
+    def __lt__(self, other):
+        return NotImplemented if self._defer_compare(other) else super().__lt__(other)
+
+    def __le__(self, other):
+        return NotImplemented if self._defer_compare(other) else super().__le__(other)
+
+    def __gt__(self, other):
+        return NotImplemented if self._defer_compare(other) else super().__gt__(other)
+
+    def __ge__(self, other):
+        return NotImplemented if self._defer_compare(other) else super().__ge__(other)
+
     def __eq__(self, other):
+        if self._defer_compare(other):
+            return NotImplemented
         answer = self._equality_fallback(other, False)
         return super().__eq__(other) if answer is NotImplemented else answer
 
     def __ne__(self, other):
+        if self._defer_compare(other):
+            return NotImplemented
         answer = self._equality_fallback(other, True)
         return super().__ne__(other) if answer is NotImplemented else answer
 
@@ -497,7 +537,14 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
 
     @shape.setter
     def shape(self, shape):
-        view = self.reshape(shape, copy=False)
+        try:
+            view = self.reshape(shape, copy=False)
+        except ValueError as exc:
+            if "avoid creating a copy" in str(exc):
+                raise AttributeError(
+                    "Incompatible shape for in-place modification. Use reshape() to make a copy."
+                ) from exc
+            raise
         self._shape, self._strides = view.shape, view._strides
 
     @property
@@ -538,6 +585,8 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         return self.itemsize * self.size
 
     def _scalar(self, i):
+        if self.dtype.kind == "O" and self.dtype.fields is not None:
+            return self._storage[i][0]
         if self.dtype.fields is not None:
             from ._scalars import void
             from ._classes import record
@@ -658,6 +707,8 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
 
     def _item_value(self, offset):
         value = self._storage[offset]
+        if self.dtype.kind == "O" and self.dtype.fields:
+            return value[0]
         if self.dtype.fields and any(
             self.dtype[name].subdtype for name in self.dtype.names
         ):
@@ -802,7 +853,13 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         return bytes(self.copy()._storage.raw)
 
     def fill(self, /, value):
-        self[...] = value
+        if self.dtype.kind == "O" and self.dtype.type is _dtype(object).type:
+            if self._storage.readonly:
+                raise ValueError("assignment destination is read-only")
+            for pos in offsets(self.shape, self._strides, self._offset):
+                self._storage[pos] = value
+        else:
+            self[...] = value
 
     @property
     def T(self):
@@ -826,6 +883,16 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     def real(self, values):
         self.real[...] = values
 
+    def _wrap_method_result(self, value, out=None):
+        if (
+            out is None
+            and type(self) is not ndarray
+            and type(value) is ndarray
+            and type(self).__getitem__ is ndarray.__getitem__
+        ):
+            return self.__array_wrap__(value)
+        return value
+
     @property
     def imag(self):
         if self.dtype.kind == "c":
@@ -833,7 +900,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         # Real inputs have a read-only imaginary part.
         result = ndarray(self.shape, self.dtype)
         result._storage = result._storage.toreadonly()
-        return result
+        return self._wrap_method_result(result)
 
     @imag.setter
     def imag(self, values):
@@ -870,6 +937,8 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         return self._number(float)
 
     def __complex__(self):
+        if self.dtype.kind in "mM":
+            raise TypeError(f"Unable to convert dtype {self.dtype} to complex")
         return self._number(complex)
 
     def __bool__(self):
@@ -894,6 +963,8 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         ):
             return self._fields_view(key)
         if isinstance(key, str) and self.dtype.fields is not None:
+            if key not in self.dtype.fields:
+                raise ValueError(f"no field of name {key}")
             dt, offset = self.dtype.fields[key][:2]
             return self._field(dt, offset)
         if is_advanced(key):
@@ -1114,7 +1185,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     def repeat(self, /, repeats, axis=None):
         from ._construction import repeat
 
-        return repeat(self, repeats, axis)
+        return self._wrap_method_result(repeat(self, repeats, axis))
 
     def clip(self, /, min=None, max=None, out=None, **kwargs):
         from ._math_extra import clip
@@ -1124,7 +1195,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     def round(self, /, decimals=0, out=None):
         from ._math_extra import round
 
-        return round(self, decimals, out=out)
+        return self._wrap_method_result(round(self, decimals, out=out), out)
 
     def __round__(self, ndigits=0):
         return self.round(ndigits)
@@ -1209,7 +1280,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     def argsort(self, /, axis=-1, kind=None, order=None, *, stable=None):
         from ._sorting import argsort
 
-        return argsort(self, axis, kind, order, stable=stable)
+        return self._wrap_method_result(argsort(self, axis, kind, order, stable=stable))
 
     def partition(self, kth, axis=-1, kind="introselect", order=None):
         from ._sorting import _partition
@@ -1234,7 +1305,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     def take(self, /, indices, axis=None, out=None, mode="raise"):
         from ._selection import take
 
-        return take(self, indices, axis, out, mode)
+        return self._wrap_method_result(take(self, indices, axis, out, mode), out)
 
     def put(self, /, indices, values, mode="raise"):
         from ._selection import put
@@ -1244,12 +1315,14 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     def choose(self, /, choices, *more, out=None, mode="raise"):
         from ._selection import choose
 
-        return choose(self, (choices, *more) if more else choices, out, mode)
+        return self._wrap_method_result(
+            choose(self, (choices, *more) if more else choices, out, mode), out
+        )
 
     def compress(self, /, condition, axis=None, out=None):
         from ._selection import compress
 
-        return compress(condition, self, axis, out)
+        return self._wrap_method_result(compress(condition, self, axis, out), out)
 
     def dot(self, b, out=None):
         from ._products import dot
@@ -1259,7 +1332,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     def diagonal(self, /, offset=0, axis1=0, axis2=1):
         from ._products import diagonal
 
-        return diagonal(self, offset, axis1, axis2)
+        return self._wrap_method_result(diagonal(self, offset, axis1, axis2))
 
     def trace(self, /, offset=0, axis1=0, axis2=1, dtype=None, out=None):
         from ._products import trace
@@ -1598,6 +1671,8 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
                 offset=interface.get("offset", 0),
                 strides=interface.get("strides"),
             )
+        else:
+            raise ValueError("invalid or unsupported array interface")
     if not isinstance(obj, (ndarray, generic, type)) and hasattr(obj, "__array__"):
         if copy is None:
             obj = obj.__array__() if dt is None else obj.__array__(dt)
@@ -1862,10 +1937,18 @@ def arange(start, stop=None, step=1, dtype=None):
     if dtype is None:
         dtype = float if any(isinstance(x, float) for x in (start, stop, step)) else int
     if all(isinstance(x, int) for x in (start, stop, step)):
-        count = len(range(start, stop, step))
+        try:
+            count = len(range(start, stop, step))
+        except OverflowError:
+            raise ValueError("Maximum allowed size exceeded") from None
     else:
         distance = (stop - start) / step
-        count = max(0, int(distance) + (int(distance) < distance))
+        if distance == 0:
+            count = int((stop > start and step > 0) or (stop < start and step < 0))
+        elif abs(distance) > sys.maxsize:
+            raise ValueError("Maximum allowed size exceeded")
+        else:
+            count = max(0, int(distance) + (int(distance) < distance))
     result = ndarray(count, dtype)
     if result.dtype.kind == "b" and count > 2:
         raise TypeError("arange with boolean dtype is limited to length two")

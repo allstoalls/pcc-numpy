@@ -3,6 +3,12 @@
 CLIP, WRAP, RAISE = range(3)
 
 
+def dot(a, b, out=None):
+    from .._products import dot as product
+
+    return product(a, b, out=out)
+
+
 def _get_ndarray_c_version():
     """No binary ndarray ABI is exported by the Python backend."""
     return 0
@@ -22,6 +28,19 @@ def get_handler_name(a=None):
 
 def get_handler_version(a=None):
     return 1 if get_handler_name(a) is not None else None
+
+
+def _reconstruct(shape, dt, order, payload):
+    """Restore an owned array from packed values for older pickle protocols."""
+    from .._array import ndarray
+
+    if dt.hasobject or dt.kind == "T":
+        raise ValueError("a raw pickle cannot contain Python references")
+    result = ndarray(shape, dt, order=order)
+    if len(payload) != result.nbytes:
+        raise ValueError("invalid array byte count")
+    result._storage.raw[:] = payload
+    return result
 
 
 def scalar(dtype, obj):

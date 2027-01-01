@@ -654,6 +654,12 @@ class ufunc:
         # Compute before scattering. Every output or mask may alias any input.
         temps = [ndarray(shape, t) for t in types]
         layouts = [broadcast_strides(a.shape, a._strides, shape) for a in arrays]
+        if self.nout == 0:
+            streams = [offsets(shape, s, a._offset) for a, s in zip(arrays, layouts)]
+            for k, row in enumerate(zip(*streams)):
+                if mask is None or mask[k]:
+                    self._function(*(a._storage[i] for a, i in zip(arrays, row)))
+            return ()
         if order == "K" and len(shape) > 1:
             steps = elementwise_strides(shape, layouts)
             for t in temps:
@@ -850,8 +856,10 @@ class ufunc:
 
 
 def frompyfunc(func, nin, nout, *, identity=None):
-    if not callable(func) or nin < 1 or nout < 1:
-        raise ValueError("a callable and positive input/output counts are required")
+    if not callable(func) or nin < 1 or nout < 0 or nin + nout > 64:
+        raise ValueError(
+            "expected a callable, at least one input, and at most 64 operands"
+        )
     return ufunc(
         getattr(func, "__name__", "?") + " (vectorized)", nin, identity, nout, func
     )

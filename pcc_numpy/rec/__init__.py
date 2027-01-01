@@ -195,8 +195,24 @@ def array(
         byteorder=byteorder,
     )
     if isinstance(obj, np.ndarray):
-        dt = _spec(dtype or obj.dtype, formats, names, titles, aligned, byteorder)
-        a = np.array(obj, dt, copy=copy)
+        dt = _spec(
+            obj.dtype if dtype is None and formats is None else dtype,
+            formats,
+            names,
+            titles,
+            aligned,
+            byteorder,
+        )
+        if (
+            formats is not None
+            and dt.itemsize != obj.itemsize
+            and not obj.dtype.hasobject
+        ):
+            a = obj.view(dt)
+            if copy:
+                a = a.copy()
+        else:
+            a = np.array(obj, dt, copy=copy)
         return (a.reshape(shape) if shape is not None else a).view(recarray)
     if obj is None:
         return recarray(

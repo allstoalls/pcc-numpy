@@ -418,16 +418,24 @@ def compute(name, x, y, dt, flags):
         return x << y if name == "left_shift" else x >> y
     if name in ("gcd", "lcm"):
         a, b = abs(x), abs(y)
+        if a != a or b != b or a == el.inf or b == el.inf:
+            raise ValueError("gcd and lcm require finite arguments")
         while b:
             a, b = b, a % b
         return a if name == "gcd" or not a else abs(x * y) // a
     if name == "signbit":
         return el.signbit(x)
     if name == "sign":
+        if isinstance(x, complex):
+            if x != x:
+                return complex(el.nan, el.nan)
+            if abs(x.real) == el.inf:
+                return complex(el.copysign(1, x.real), 0)
+            if abs(x.imag) == el.inf:
+                return complex(0, el.copysign(1, x.imag))
+            return x / el.hypot(x.real, x.imag) if x else 0j
         if x != x:
             return x
-        if isinstance(x, complex):
-            return x / el.hypot(x.real, x.imag) if x else 0j
         return (x > 0) - (x < 0)
     if name in ("ceil", "floor", "rint", "trunc"):
         if isinstance(x, complex):

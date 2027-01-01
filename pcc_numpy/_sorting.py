@@ -275,6 +275,7 @@ def lexsort(keys, axis=-1):
         raise ValueError("all keys must have the same shape")
     result = ndarray(shape, int)
     if not shape:
+        normalize_axis_index(axis, 1)
         return result[()]
     axis = normalize_axis_index(axis, len(shape))
     arrays.reverse()
@@ -306,6 +307,12 @@ def searchsorted(a, v, side="left", sorter=None):
             raise ValueError("sorter must be a vector of the same size as a")
         if sorter.dtype.kind not in "iu":
             raise TypeError("sorter must contain integers")
+    if (
+        a.dtype.fields
+        and not isinstance(v, (tuple, list, ndarray))
+        and not getattr(getattr(v, "dtype", None), "fields", None)
+    ):
+        raise TypeError("cannot compare a record with a scalar")
     values = asarray(v, a.dtype if a.dtype.fields else None)
     dt = result_type(a, values)
     a, values = a.astype(dt, copy=False), values.astype(dt, copy=False)

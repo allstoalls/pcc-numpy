@@ -9,7 +9,7 @@ def check_size(shape, itemsize):
     size = 1
     for n in shape:
         if n > sys.maxsize:
-            raise ValueError("maximum allowed dimension exceeded")
+            raise ValueError("Maximum allowed dimension exceeded")
         size *= max(1, n)
         if size > limit:
             raise ValueError("array is too big for the requested shape and dtype")

@@ -22,6 +22,7 @@ GROUPS = {
     "iterators": ["_core/nditer"],
     "io": ["lib/io"],
     "threads": ["_core/multithreading"],
+    "regression": ["_core/regression"],
     "commands": ["package/configtool", "package/scripts"],
     "platform": """
         _core/cpu_dispatcher _core/cpu_features package/numpy_config
@@ -524,7 +525,7 @@ def main():
         os.environ["PYTHONPATH"] = str(ROOT)
     if importlib.util.find_spec("numpy") is not None:
         parser.error("Use an isolated Python environment without NumPy")
-    if args.group in {"iterators", "io"}:
+    if args.group in {"iterators", "io", "regression"}:
         # Respect upstream resource guards for the largest allocations.
         os.environ.setdefault("NPY_AVAILABLE_MEM", "2GiB")
     os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"

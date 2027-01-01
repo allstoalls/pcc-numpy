@@ -258,11 +258,27 @@ class _PickledArray:
         else:
             if dt.hasobject or len(data) != dt.itemsize * size_of(shape):
                 raise ValueError("invalid raw data in array pickle")
+            if isinstance(data, str):
+                data = data.encode("latin1")
             self.value = ndarray(shape, dt, buffer=bytearray(data), order=order)
 
 
 def _reconstruct(subtype, shape, dtype):
     return _PickledArray()
+
+
+def _legacy_scalar(dt, data):
+    from ._core.multiarray import scalar
+
+    if isinstance(data, str):
+        data = data.encode("latin1")
+    return scalar(dt.value, data)
+
+
+def _legacy_buffer(buf, dt, shape, order, axis_order=None):
+    from ._core.numeric import _frombuffer
+
+    return _frombuffer(buf, dt.value, shape, order, axis_order)
 
 
 def _load_pickle(file, **kwargs):
@@ -275,6 +291,26 @@ def _load_pickle(file, **kwargs):
                 from .random import _restore_bit_generator
 
                 return _restore_bit_generator
+            if (
+                module in ("numpy.core.multiarray", "numpy._core.multiarray")
+                and name == "scalar"
+            ):
+                return _legacy_scalar
+            if (
+                module in ("numpy.core.numeric", "numpy._core.numeric")
+                and name == "_frombuffer"
+            ):
+                return _legacy_buffer
+            if module in (
+                "numpy.core._multiarray_umath",
+                "numpy._core._multiarray_umath",
+            ):
+                from . import _ops
+                from ._ufunc import ufunc
+
+                operation = getattr(_ops, name, None)
+                if isinstance(operation, ufunc):
+                    return operation
             if module == "numpy" and name == "ndarray":
                 return ndarray
             if module == "numpy" and name == "dtype":

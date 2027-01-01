@@ -20,7 +20,9 @@ def __getattr__(name):
 
         return import_module(".umath", __name__)
     if name == "numeric":
-        return np._array
+        from importlib import import_module
+
+        return import_module(".numeric", __name__)
     if name in (
         "numerictypes",
         "issctype",

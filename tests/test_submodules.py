@@ -12,6 +12,37 @@ from pcc_numpy.lib import recfunctions as rf
 
 
 class Modules(unittest.TestCase):
+    def test_pickle_storage_and_out_of_band(self):
+        base = np.arange(16, dtype="i4").reshape(4, 4)
+        for protocol in (2, 3, 4, 5):
+            for a in (base.T, base[::2], base[1], base[::-1], np.array(3.5)):
+                b = pickle.loads(pickle.dumps(a, protocol))
+                self.assertEqual(
+                    (b.dtype, b.shape, b.tolist()), (a.dtype, a.shape, a.tolist())
+                )
+        buffers = []
+        stream = pickle.dumps(base[1], protocol=5, buffer_callback=buffers.append)
+        self.assertEqual(len(buffers), 1)
+        view = pickle.loads(stream, buffers=buffers)
+        view[0] = 123
+        self.assertEqual(base[1, 0], 123)
+
+    def test_array_boundary_regressions(self):
+        a = np.empty(3, dtype=object)
+        value = []
+        a.fill(value)
+        self.assertTrue(all(x is value for x in a))
+        a.flat[1] = (1, 2)
+        self.assertEqual(a[1], (1, 2))
+        self.assertEqual(np.arange(0, 1, np.inf).tolist(), [0.0])
+        self.assertEqual(np.arange(0, 1, -np.inf).tolist(), [])
+        self.assertRaises(ValueError, np.gcd, np.array([np.inf], dtype=object), 1)
+        self.assertRaises(ValueError, np.arange, 2**64)
+        seen = []
+        visit = np.frompyfunc(seen.append, 1, 0)
+        self.assertEqual(visit([1, 2, 3]), ())
+        self.assertEqual(seen, [1, 2, 3])
+
     def test_deprecated_layout_and_wrap(self):
         a = np.arange(6, dtype="i4")
         with self.assertWarns(DeprecationWarning):

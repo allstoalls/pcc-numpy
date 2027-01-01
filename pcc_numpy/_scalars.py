@@ -213,7 +213,10 @@ class complexfloating(inexact):
 
 
 class flexible(generic):
-    pass
+    def __init_subclass__(cls, **kwargs):
+        if flexible in cls.__bases__ and cls.__module__ != __name__:
+            raise TypeError("type 'numpy.flexible' is not an acceptable base type")
+        super().__init_subclass__(**kwargs)
 
 
 class character(flexible):
@@ -254,6 +257,11 @@ class _Value:
         obj = object.__new__(cls)
         obj._value = dtype(cls).convert(value)
         return obj
+
+    def __reduce__(self):
+        from ._core.multiarray import scalar
+
+        return scalar, (self.dtype, self.tobytes())
 
     def item(self):
         return self._value
@@ -997,6 +1005,14 @@ class void(bytes, flexible):
 
 class object_(generic):
     def __new__(cls, value=None):
+        if (
+            isinstance(value, (list, tuple))
+            or getattr(value, "ndim", 0)
+            and hasattr(value, "_storage")
+        ):
+            from ._array import array
+
+            return array(value, object, copy=None)
         return value
 
 

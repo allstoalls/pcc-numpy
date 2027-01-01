@@ -10,6 +10,50 @@ from tools.numpy_inventory import public_rows
 
 
 class ModuleComparison(unittest.TestCase):
+    def test_array_reference_pickle_protocols(self):
+        import pickle
+        from pcc_numpy import _pickle
+
+        for protocol in (2, 3, 4, 5):
+            for original in (
+                ref.arange(12).reshape(3, 4).T,
+                ref.array(3.5),
+                ref.uint64(10),
+                ref.arange(5)[::-1],
+            ):
+                restored = _pickle.loads(pickle.dumps(original, protocol))
+                self.assertEqual(restored.dtype.str, original.dtype.str)
+                self.assertEqual(restored.shape, original.shape)
+                self.assertEqual(restored.tobytes(), original.tobytes())
+
+    def test_boundary_values_and_subclass(self):
+        def observe(xp):
+            class Tagged(xp.ndarray):
+                def __array_finalize__(self, src):
+                    self.tag = getattr(src, "tag", None)
+
+            a = xp.arange(9).reshape(3, 3).view(Tagged)
+            a.tag = "source"
+            items = [
+                a.diagonal(),
+                a.argsort(),
+                a.repeat(2),
+                a.take([1]),
+                a.round(),
+                a.imag,
+                a.compress([True]),
+            ]
+            signs = xp.sign(
+                xp.array([complex(xp.inf, 1), complex(2, -xp.inf), -3 + 4j])
+            )
+            return (
+                [x.tag for x in items],
+                signs.tolist(),
+                xp.arange(0, 1e-100, 1e308).tolist(),
+            )
+
+        self.assertEqual(observe(np), observe(ref))
+
     def test_deprecated_access_warnings(self):
         def observed(lib):
             result = []

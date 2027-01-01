@@ -87,15 +87,20 @@ class ArrayMethods:
         return view
 
     def __array_namespace__(self, /, *, api_version=None):
+        if api_version is not None and not isinstance(api_version, str):
+            raise ValueError(
+                "Only None and strings are allowed as the Array API version"
+            )
         if api_version not in (
             None,
             "2021.12",
             "2022.12",
             "2023.12",
             "2024.12",
-            "2025.12",
         ):
-            raise ValueError("unsupported array API version")
+            raise ValueError(
+                f'Version "{api_version}" of the Array API Standard is not supported.'
+            )
         return sys.modules[__package__]
 
     def __copy__(self, /):
@@ -138,12 +143,16 @@ class ArrayMethods:
             self._storage.raw, "pointers"
         ):
             raise AttributeError("object references have no packed buffer")
+        try:
+            fields = self.dtype.descr
+        except ValueError:
+            fields = [("", self.dtype.str)]
         return _ArrayInterface(
             self,
             version=3,
             shape=self.shape,
             strides=None if self.flags.c_contiguous else self.strides,
-            descr=self.dtype.descr,
+            descr=fields,
             typestr=self.dtype.str,
             data=(
                 self.ctypes.data,
@@ -257,8 +266,46 @@ class ArrayMethods:
             self._storage = other._storage
         self._shape, self._strides = other.shape, other._strides
 
+    def __reduce_ex__(self, protocol):
+        from ._array import ndarray
+
+        if (
+            protocol >= 5
+            and type(self) is ndarray
+            and self.dtype.itemsize
+            and not self.dtype.hasobject
+            and self.dtype.kind != "T"
+            and self.flags.forc
+            and self._storage.pitch == self.itemsize
+            and not isinstance(self._storage.raw, list)
+        ):
+            from pickle import PickleBuffer
+            from ._core.numeric import _frombuffer
+
+            start = self._storage.offset + self._offset * self.itemsize
+            data = memoryview(self._storage.raw).cast("B")[start : start + self.nbytes]
+            if self._storage.readonly:
+                data = data.toreadonly()
+            return _frombuffer, (
+                PickleBuffer(data),
+                self.dtype,
+                self.shape,
+                "F" if self.flags.fnc else "C",
+            )
+        return self.__reduce__()
+
     def __reduce__(self):
-        from ._array import array
+        from ._array import array, ndarray
+
+        if (
+            type(self) is ndarray
+            and not self.dtype.hasobject
+            and self.dtype.kind != "T"
+        ):
+            from ._core.multiarray import _reconstruct
+
+            order = "F" if self.flags.fnc else "C"
+            return _reconstruct, (self.shape, self.dtype, order, self.tobytes(order))
 
         if self.dtype.hasobject or self.flags.fnc:
             values = [
