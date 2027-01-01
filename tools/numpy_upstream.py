@@ -19,6 +19,7 @@ DEST = ROOT / "tests" / "upstream"
 GROUPS = {
     "display": ["_core/arrayprint"],
     "scalarmath": ["_core/scalarmath"],
+    "statistics": ["lib/function_base"],
     "transforms": """
         polynomial/chebyshev polynomial/classes polynomial/hermite
         polynomial/hermite_e polynomial/laguerre polynomial/legendre
@@ -359,7 +360,7 @@ def main():
     # hypothesis.extra.numpy imports the package by its canonical name.
     # Limit the alias to isolated groups using those strategies.
     aliases = {}
-    if args.group in ("display", "scalarmath"):
+    if args.group in ("display", "scalarmath", "statistics"):
         import pcc_numpy as candidate
         import pcc_numpy._typing._nested_sequence
         import pcc_numpy.random

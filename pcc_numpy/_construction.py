@@ -112,7 +112,7 @@ def arranged(a, order="K", dtype=None):
 
 
 def copy(a, order="K", subok=False):
-    return arranged(asarray(a), order)
+    return array(a, copy=True, order=order, subok=subok)
 
 
 def isfortran(a):
@@ -424,7 +424,10 @@ def delete(arr, obj, axis=None):
         if idx.dtype.kind == "b" and idx.shape != (n,):
             raise ValueError("boolean removal mask must match the axis")
     keep[obj] = False
-    return take(a, keep.nonzero()[0], axis)
+    result = take(a, keep.nonzero()[0], axis)
+    if isfortran(a):
+        result = asfortranarray(result)
+    return arr.__array_wrap__(result) if isinstance(arr, ndarray) else result
 
 
 def insert(arr, obj, values, axis=None):
@@ -434,9 +437,14 @@ def insert(arr, obj, values, axis=None):
     if keys.ndim > 1:
         raise ValueError("indices must be one-dimensional")
     if keys.dtype.kind == "b":
-        if keys.shape != (n,):
-            raise ValueError("boolean insertion mask must match the axis")
+        # NumPy 2.4.4 validates the original mask before taking its indices.
+        if obj.ndim != 1:
+            raise ValueError(
+                "boolean array argument obj to insert must be one dimensional"
+            )
         keys = keys.nonzero()[0]
+    elif keys.dtype.kind not in "iu" and (keys.size or isinstance(obj, ndarray)):
+        raise IndexError("arrays used as indices must be of integer (or boolean) type")
     positions = []
     for x in keys.flat:
         i = operator.index(x)
@@ -444,7 +452,8 @@ def insert(arr, obj, values, axis=None):
             raise IndexError("insertion index out of bounds")
         positions.append(i + n if i < 0 else i)
     if not positions:
-        return a.copy()
+        result = a.copy()
+        return arr.__array_wrap__(result) if isinstance(arr, ndarray) else result
     data = array(values, dtype=a.dtype, copy=None, ndmin=a.ndim)
     if keys.ndim == 0:
         from ._manipulation import moveaxis
@@ -467,7 +476,9 @@ def insert(arr, obj, values, axis=None):
     prefix = (slice(None),) * axis
     result[prefix + (dest,)] = data
     result[prefix + (mask,)] = a
-    return result
+    if isfortran(a):
+        result = asfortranarray(result)
+    return arr.__array_wrap__(result) if isinstance(arr, ndarray) else result
 
 
 def fromiter(iterable, dtype, count=-1, *, like=None):

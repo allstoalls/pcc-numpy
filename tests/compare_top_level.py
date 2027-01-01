@@ -284,6 +284,40 @@ class TopLevelComparison(unittest.TestCase):
 
                 self.check(pad(np), pad(ref))
 
+    def test_function_base_edges(self):
+        for xp in (np, ref):
+            with self.assertRaises(AttributeError):
+                xp.insert([1, 2, 3], [True, False, True], 9)
+        self.compare(
+            {
+                "kaiser_empty": lambda m: m.kaiser(m.longdouble(0), 0),
+                "complex_interp": lambda m: m.interp(
+                    [0.25, 0.5, 0.75], [0, 1], [1 + 2j, 3 - 1j]
+                ),
+                "extended_bool_insert": lambda m: m.insert(
+                    [1, 2, 3], m.array([True, False, True, True]), 9
+                ),
+                "weighted_average": lambda m: m.average(
+                    m.arange(24).reshape(2, 3, 4),
+                    axis=(2, 0),
+                    weights=m.arange(1, 9).reshape(4, 2),
+                    returned=True,
+                ),
+                "nanquantile": lambda m: m.nanquantile(
+                    [[2, m.nan, 4], [3, 7, 5]], [0.25, 0.75], axis=1, method="weibull"
+                ),
+                "nanpercentile": lambda m: m.nanpercentile(
+                    [2, m.nan, 4],
+                    [0, 50, 100],
+                    weights=[2, 1, 3],
+                    method="inverted_cdf",
+                ),
+                "object_vectorize": lambda m: m.vectorize(
+                    lambda x: [x, x + 1], otypes=[object]
+                )([1, 2]),
+            }
+        )
+
     def test_statistics(self):
         x = [[1, 8, 2, 4], [0, 5, 2, 3]]
         self.compare(

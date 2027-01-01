@@ -6,12 +6,16 @@
 
 import operator
 import re
+import builtins
+import sys
+from ._ufunc import frompyfunc
+
+np = sys.modules[__package__]
 from ._array import asarray, ndarray
 from ._axes import normalize_axis_index
 from ._dtype import can_cast, dtype, result_type
 from ._layout import size_of, broadcast_strides, c_strides
 from ._selection import broadcast_shapes, broadcast_to
-from ._indexing import ndindex
 from ._sorting import _merge
 
 
@@ -495,110 +499,345 @@ def nested_iters(
     return tuple(iterators)
 
 
+# numpy/lib/_function_base_impl.py
+_DIMENSION_NAME = r"\w+"
+_CORE_DIMENSION_LIST = f"(?:{_DIMENSION_NAME}(?:,{_DIMENSION_NAME})*)?"
+_ARGUMENT = rf"\({_CORE_DIMENSION_LIST}\)"
+_ARGUMENT_LIST = f"{_ARGUMENT}(?:,{_ARGUMENT})*"
+_SIGNATURE = f"^{_ARGUMENT_LIST}->{_ARGUMENT_LIST}$"
+
+
+def _parse_gufunc_signature(signature):
+
+    signature = re.sub(r"\s+", "", signature)
+
+    if not re.match(_SIGNATURE, signature):
+        raise ValueError(f"not a valid gufunc signature: {signature}")
+    return tuple(
+        [
+            tuple(re.findall(_DIMENSION_NAME, arg))
+            for arg in re.findall(_ARGUMENT, arg_list)
+        ]
+        for arg_list in signature.split("->")
+    )
+
+
+def _update_dim_sizes(dim_sizes, arg, core_dims):
+
+    if not core_dims:
+        return
+
+    num_core_dims = len(core_dims)
+    if arg.ndim < num_core_dims:
+        raise ValueError(
+            "%d-dimensional argument does not have enough "
+            "dimensions for all core dimensions %r" % (arg.ndim, core_dims)
+        )
+
+    core_shape = arg.shape[-num_core_dims:]
+    for dim, size in zip(core_dims, core_shape):
+        if dim in dim_sizes:
+            if size != dim_sizes[dim]:
+                raise ValueError(
+                    "inconsistent size for core dimension %r: %r vs %r"
+                    % (dim, size, dim_sizes[dim])
+                )
+        else:
+            dim_sizes[dim] = size
+
+
+def _parse_input_dimensions(args, input_core_dims):
+
+    broadcast_args = []
+    dim_sizes = {}
+    for arg, core_dims in zip(args, input_core_dims):
+        _update_dim_sizes(dim_sizes, arg, core_dims)
+        ndim = arg.ndim - len(core_dims)
+        broadcast_args.append(arg.shape[:ndim])
+    broadcast_shape = broadcast_shapes(*broadcast_args)
+    return broadcast_shape, dim_sizes
+
+
+def _calculate_shapes(broadcast_shape, dim_sizes, list_of_core_dims):
+
+    return [
+        broadcast_shape + tuple(dim_sizes[dim] for dim in core_dims)
+        for core_dims in list_of_core_dims
+    ]
+
+
+def _create_arrays(broadcast_shape, dim_sizes, list_of_core_dims, dtypes, results=None):
+
+    shapes = _calculate_shapes(broadcast_shape, dim_sizes, list_of_core_dims)
+    if dtypes is None:
+        dtypes = [None] * len(shapes)
+    if results is None:
+        arrays = tuple(
+            np.empty(shape=shape, dtype=dtype) for shape, dtype in zip(shapes, dtypes)
+        )
+    else:
+        arrays = tuple(
+            np.empty_like(result, shape=shape, dtype=dtype)
+            for result, shape, dtype in zip(results, shapes, dtypes)
+        )
+    return arrays
+
+
+def _get_vectorize_dtype(dtype):
+    if dtype.char in "SU":
+        return dtype.char
+    return dtype
+
+
 class vectorize:
-    """Call a Python function on broadcast scalars or generalized core dimensions."""
+    """Apply a Python function over broadcast or generalized core dimensions."""
 
     def __init__(
         self,
-        pyfunc=None,
+        pyfunc=np._NoValue,
         otypes=None,
         doc=None,
         excluded=None,
         cache=False,
         signature=None,
     ):
+
+        if (pyfunc != np._NoValue) and (not callable(pyfunc)):
+            # Splitting the error message to keep
+            # the length below 79 characters.
+            part1 = "When used as a decorator, "
+            part2 = "only accepts keyword arguments."
+            raise TypeError(part1 + part2)
+
         self.pyfunc = pyfunc
-        self.otypes = otypes
-        self.excluded = set(excluded or ())
         self.cache = cache
         self.signature = signature
-        self.__doc__ = doc or getattr(pyfunc, "__doc__", None)
-        self.__name__ = getattr(pyfunc, "__name__", "vectorize")
+        if pyfunc != np._NoValue and hasattr(pyfunc, "__name__"):
+            self.__name__ = pyfunc.__name__
+
+        self._ufunc = {}  # Caching to improve default performance
+        self._doc = None
+        self.__doc__ = doc
+        if doc is None and hasattr(pyfunc, "__doc__"):
+            self.__doc__ = pyfunc.__doc__
+        else:
+            self._doc = doc
+
+        if isinstance(otypes, str):
+            for char in otypes:
+                if char not in np.typecodes["All"]:
+                    raise ValueError(f"Invalid otype specified: {char}")
+        elif np.iterable(otypes):
+            otypes = [_get_vectorize_dtype(np.dtype(x)) for x in otypes]
+        elif otypes is not None:
+            raise ValueError("Invalid otype specification")
+        self.otypes = otypes
+
+        # Excluded variable support
+        if excluded is None:
+            excluded = set()
+        self.excluded = set(excluded)
+
+        if signature is not None:
+            self._in_and_out_core_dims = _parse_gufunc_signature(signature)
+        else:
+            self._in_and_out_core_dims = None
+
+    def _init_stage_2(self, pyfunc, *args, **kwargs):
+        self.__name__ = pyfunc.__name__
+        self.pyfunc = pyfunc
+        if self._doc is None:
+            self.__doc__ = pyfunc.__doc__
+        else:
+            self.__doc__ = self._doc
+
+    def _call_as_normal(self, *args, **kwargs):
+        """
+        Return arrays with the results of `pyfunc` broadcast (vectorized) over
+        `args` and `kwargs` not in `excluded`.
+        """
+        excluded = self.excluded
+        if not kwargs and not excluded:
+            func = self.pyfunc
+            vargs = args
+        else:
+            # The wrapper accepts only positional arguments: we use `names` and
+            # `inds` to mutate `the_args` and `kwargs` to pass to the original
+            # function.
+            nargs = len(args)
+
+            names = [_n for _n in kwargs if _n not in excluded]
+            inds = [_i for _i in range(nargs) if _i not in excluded]
+            the_args = list(args)
+
+            def func(*vargs):
+                for _n, _i in enumerate(inds):
+                    the_args[_i] = vargs[_n]
+                kwargs.update(zip(names, vargs[len(inds) :]))
+                return self.pyfunc(*the_args, **kwargs)
+
+            vargs = [args[_i] for _i in inds]
+            vargs.extend([kwargs[_n] for _n in names])
+
+        return self._vectorize_call(func=func, args=vargs)
 
     def __call__(self, *args, **kwargs):
-        if self.pyfunc is None:
-            return vectorize(
-                args[0],
-                self.otypes,
-                self.__doc__,
-                self.excluded,
-                self.cache,
-                self.signature,
-            )
-        items = [(i, x) for i, x in enumerate(args) if i not in self.excluded]
-        items.extend((k, x) for k, x in kwargs.items() if k not in self.excluded)
-        if not items:
-            return self.pyfunc(*args, **kwargs)
-        arrays = [asarray(x) for _, x in items]
-        if self.signature is not None:
+        if self.pyfunc is np._NoValue:
+            self._init_stage_2(*args, **kwargs)
+            return self
 
-            def groups(part):
-                return [
-                    tuple(g.split(",")) if g else ()
-                    for g in re.findall(r"\(([^()]*)\)", part.replace(" ", ""))
-                ]
+        return self._call_as_normal(*args, **kwargs)
 
-            left, right = map(groups, self.signature.split("->"))
-            if len(left) != len(arrays) or not right:
-                raise ValueError("invalid vectorize signature")
+    def _get_ufunc_and_otypes(self, func, args):
+        """Return (ufunc, otypes)."""
+        # frompyfunc will fail if args is empty
+        if not args:
+            raise ValueError("args can not be empty")
+
+        if self.otypes is not None:
+            otypes = self.otypes
+
+            # self._ufunc is a dictionary whose keys are the number of
+            # arguments (i.e. len(args)) and whose values are ufuncs created
+            # by frompyfunc. len(args) can be different for different calls if
+            # self.pyfunc has parameters with default values.  We only use the
+            # cache when func is self.pyfunc, which occurs when the call uses
+            # only positional arguments and no arguments are excluded.
+
+            nin = len(args)
+            nout = len(self.otypes)
+            if func is not self.pyfunc or nin not in self._ufunc:
+                ufunc = frompyfunc(func, nin, nout)
+            else:
+                ufunc = None  # We'll get it from self._ufunc
+            if func is self.pyfunc:
+                ufunc = self._ufunc.setdefault(nin, ufunc)
         else:
-            left = [()] * len(arrays)
-            right = None
-        sizes = {}
+            # Get number of outputs and output types by calling the function on
+            # the first entries of args.  We also cache the result to prevent
+            # the subsequent call when the ufunc is evaluated.
+            # Assumes that ufunc first evaluates the 0th elements in the input
+            # arrays (the input values are not checked to ensure this)
+            args = [asarray(a) for a in args]
+            if builtins.any(arg.size == 0 for arg in args):
+                raise ValueError(
+                    "cannot call `vectorize` on size 0 inputs unless `otypes` is set"
+                )
 
-        def check(term, shape):
-            if len(term) != len(shape):
-                raise ValueError("incorrect core rank")
-            for label, n in zip(term, shape):
-                if sizes.setdefault(label, n) != n:
-                    raise ValueError("inconsistent core dimension")
+            inputs = [arg.flat[0] for arg in args]
+            outputs = func(*inputs)
 
-        outer = ()
-        for a, term in zip(arrays, left):
-            split = a.ndim - len(term)
-            check(term, a.shape[split:])
-            outer = broadcast_shapes(outer, a.shape[:split])
-        views = [
-            broadcast_to(a, outer + tuple(sizes[k] for k in term))
-            for a, term in zip(arrays, left)
+            # Performance note: profiling indicates that -- for simple
+            # functions at least -- this wrapping can almost double the
+            # execution time.
+            # Hence we make it optional.
+            if self.cache:
+                _cache = [outputs]
+
+                def _func(*vargs):
+                    if _cache:
+                        return _cache.pop()
+                    else:
+                        return func(*vargs)
+            else:
+                _func = func
+
+            if isinstance(outputs, tuple):
+                nout = len(outputs)
+            else:
+                nout = 1
+                outputs = (outputs,)
+
+            otypes = "".join([asarray(outputs[_k]).dtype.char for _k in range(nout)])
+
+            # Performance note: profiling indicates that creating the ufunc is
+            # not a significant cost compared with wrapping so it seems not
+            # worth trying to cache this.
+            ufunc = frompyfunc(_func, len(args), nout)
+
+        return ufunc, otypes
+
+    def _vectorize_call(self, func, args):
+        """Vectorized call to `func` over positional `args`."""
+        if self.signature is not None:
+            res = self._vectorize_call_with_signature(func, args)
+        elif not args:
+            res = func()
+        else:
+            ufunc, otypes = self._get_ufunc_and_otypes(func=func, args=args)
+            # gh-29196: `dtype=object` should eventually be removed
+            args = [np.asanyarray(a, dtype=object) for a in args]
+            outputs = ufunc(*args, out=...)
+
+            if ufunc.nout == 1:
+                res = np.asanyarray(outputs, dtype=otypes[0])
+            else:
+                res = tuple(np.asanyarray(x, dtype=t) for x, t in zip(outputs, otypes))
+        return res
+
+    def _vectorize_call_with_signature(self, func, args):
+        """Vectorized call over positional arguments with a signature."""
+        input_core_dims, output_core_dims = self._in_and_out_core_dims
+
+        if len(args) != len(input_core_dims):
+            raise TypeError(
+                "wrong number of positional arguments: "
+                "expected %r, got %r" % (len(input_core_dims), len(args))
+            )
+        args = tuple(np.asanyarray(arg) for arg in args)
+
+        broadcast_shape, dim_sizes = _parse_input_dimensions(args, input_core_dims)
+        input_shapes = _calculate_shapes(broadcast_shape, dim_sizes, input_core_dims)
+        args = [
+            np.broadcast_to(arg, shape, subok=True)
+            for arg, shape in zip(args, input_shapes)
         ]
+
         outputs = None
-        for index in ndindex(outer):
-            positional, keywords = list(args), dict(kwargs)
-            for (name, _), view in zip(items, views):
-                value = view[index]
-                if isinstance(name, int):
-                    positional[name] = value
-                else:
-                    keywords[name] = value
-            values = self.pyfunc(*positional, **keywords)
-            if not isinstance(values, tuple):
-                values = (values,)
+        otypes = self.otypes
+        nout = len(output_core_dims)
+
+        for index in np.ndindex(*broadcast_shape):
+            results = func(*(arg[index] for arg in args))
+
+            n_results = len(results) if isinstance(results, tuple) else 1
+
+            if nout != n_results:
+                raise ValueError(
+                    "wrong number of outputs from pyfunc: expected %r, got %r"
+                    % (nout, n_results)
+                )
+
+            if nout == 1:
+                results = (results,)
+
             if outputs is None:
-                if right is None:
-                    right = [()] * len(values)
-                if len(right) != len(values):
-                    raise ValueError("wrong number of outputs")
-                for term, value in zip(right, values):
-                    check(term, asarray(value).shape)
-                dtypes = (
-                    self.otypes
-                    if self.otypes is not None
-                    else [asarray(x).dtype for x in values]
+                for result, core_dims in zip(results, output_core_dims):
+                    _update_dim_sizes(dim_sizes, result, core_dims)
+
+                outputs = _create_arrays(
+                    broadcast_shape, dim_sizes, output_core_dims, otypes, results
                 )
-                outputs = [
-                    ndarray(outer + tuple(sizes[k] for k in term), dt)
-                    for term, dt in zip(right, dtypes, strict=True)
-                ]
-            for out, value in zip(outputs, values, strict=True):
-                out[index] = value
+
+            for output, result in zip(outputs, results):
+                output[index] = result
+
         if outputs is None:
-            if self.otypes is None:
-                raise ValueError("empty inputs require otypes")
-            outputs = [
-                ndarray(outer + tuple(sizes[k] for k in term), dt)
-                for term, dt in zip(
-                    right or [()] * len(self.otypes), self.otypes, strict=True
+            # did not call the function even once
+            if otypes is None:
+                raise ValueError(
+                    "cannot call `vectorize` on size 0 inputs unless `otypes` is set"
                 )
-            ]
-        return outputs[0] if len(outputs) == 1 else tuple(outputs)
+            if builtins.any(
+                dim not in dim_sizes for dims in output_core_dims for dim in dims
+            ):
+                raise ValueError(
+                    "cannot call `vectorize` with a signature "
+                    "including new output dimensions on size 0 "
+                    "inputs"
+                )
+            outputs = _create_arrays(
+                broadcast_shape, dim_sizes, output_core_dims, otypes
+            )
+
+        return outputs[0] if nout == 1 else outputs

@@ -21,7 +21,7 @@ from ._axes import normalize_axis_index, normalize_axis_tuple
 from ._construction import asanyarray
 from ._dtype import result_type
 from ._elementary import pi
-from ._iteration import broadcast
+from ._iteration import broadcast, _parse_gufunc_signature as _parse_gufunc_signature
 from ._join import concatenate
 from ._manipulation import ravel
 from ._math_extra import typecodes
@@ -141,6 +141,18 @@ def interp(x, xp, fp, left=None, right=None, period=None):
     lo = ys[0] if left is None else dt(left)
     hi = ys[-1] if right is None else dt(right)
     result = ndarray(x.shape, dt)
+
+    def interpolate(t, x0, x1, y0, y1):
+        # Re-evaluate from the opposite endpoint if an infinite operand
+        # produced NaN. Treat real and imaginary components independently.
+        slope = (y1 - y0) / (x1 - x0)
+        value = y0 + slope * (t - x0)
+        if value != value:
+            value = y1 + slope * (t - x1)
+            if value != value and y0 == y1:
+                value = y0
+        return value
+
     for i, t in enumerate(np._selection._values(x)):
         if t != t:
             v = t
@@ -159,7 +171,9 @@ def interp(x, xp, fp, left=None, right=None, period=None):
             if xs[a] == t or b == len(xs):
                 v = ys[a]
             else:
-                v = ys[a] + (ys[b] - ys[a]) * ((t - xs[a]) / (xs[b] - xs[a]))
+                v = interpolate(t, xs[a], xs[b], ys[a].real, ys[b].real)
+                if dt is complex:
+                    v = complex(v, interpolate(t, xs[a], xs[b], ys[a].imag, ys[b].imag))
         result._storage[i] = v
     return result[()]
 
@@ -382,11 +396,11 @@ def bartlett(M):
 def kaiser(M, beta):
     """Return the Kaiser window."""
     values = np.array([0.0, M, beta])
-    M = values.item(1)
-    beta = values.item(2)
+    M = values[1]
+    beta = values[2]
     if M == 1:
         return np.ones(1, dtype=values.dtype)
-    n = arange(0, M)
+    n = arange(0, M, dtype=values.dtype)
     alpha = (M - 1) / 2.0
     return i0(beta * sqrt(1 - ((n - alpha) / alpha) ** 2.0)) / i0(beta)
 
@@ -836,3 +850,20 @@ def row_stack(tup, *, dtype=None, casting="same_kind"):
         stacklevel=2,
     )
     return vstack(tup, dtype=dtype, casting=casting)
+
+
+def _lerp(a, b, t, out=None):
+
+    diff_b_a = b - a
+    lerp_interpolation = add(a, diff_b_a * t, out=... if out is None else out)
+    subtract(
+        b,
+        diff_b_a * (1 - t),
+        out=lerp_interpolation,
+        where=t >= 0.5,
+        casting="unsafe",
+        dtype=lerp_interpolation.dtype,
+    )
+    if lerp_interpolation.ndim == 0 and out is None:
+        lerp_interpolation = lerp_interpolation[()]  # unpack 0d arrays
+    return lerp_interpolation

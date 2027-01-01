@@ -7,148 +7,90 @@ import sys
 import warnings
 from ._array import array, asarray, ndarray
 from ._layout import c_strides
-from ._ops import sqrt
+from ._ops import sqrt, add, floor, minimum
+from ._join import concatenate
+from ._selection import take
+from ._axes import normalize_axis_tuple
+from ._functions import _lerp
 from ._products import dot
 from ._triangular import diag
-from ._reductions import _axes, _groups, _shape, average
-from ._sorting import _merge
-from ._ufunc import finish
+from ._reductions import average
 
 np = sys.modules[__package__]
 _range = range
-_METHODS = {
-    "interpolated_inverted_cdf": (0, 1),
-    "hazen": (0.5, 0.5),
-    "weibull": (0, 0),
-    "linear": (1, 1),
-    "median_unbiased": (1 / 3, 1 / 3),
-    "normal_unbiased": (3 / 8, 3 / 8),
-}
-_DISCRETE = ("lower", "higher", "nearest", "inverted_cdf", "closest_observation")
 
 
-def _at_quantile(x, q, method, weights):
-    n = len(x)
-    if weights is not None:
-        target = q * sum(weights)
-        acc = 0
-        for v, w in zip(x, weights, strict=True):
-            acc += w
-            if acc >= target and w:
-                return v
-        return x[-1]
-    if method == "inverted_cdf":
-        return x[max(0, -int(-(q * n) // 1) - 1)]
-    if method == "closest_observation":
-        return x[max(0, round(n * q) - 1)]
-    if method == "averaged_inverted_cdf":
-        p = q * n
-        k = int(p)
-        if k != p or not k or k == n:
-            return x[min(k, n - 1)]
-        return (x[k - 1] + x[k]) / 2
-    if method in _METHODS:
-        a, b = _METHODS[method]
-        p = q * (n + 1 - a - b) + a - 1
+# numpy/lib/_nanfunctions_impl.py
+def _remove_nan_1d(arr1d, second_arr1d=None, overwrite_input=False):
+
+    if arr1d.dtype == object:
+        # object arrays do not support `isnan` (gh-9009), so make a guess
+        c = np.not_equal(arr1d, arr1d, dtype=bool)
     else:
-        p = q * (n - 1)
-    p = max(0, min(n - 1, p))
-    lo = int(p)
-    hi = min(n - 1, lo + 1) if p != lo else lo
-    if method == "lower":
-        return x[lo]
-    if method == "higher":
-        return x[hi]
-    if method == "nearest":
-        return x[round(p)]
-    t = 0.5 if method == "midpoint" else p - lo
-    if hi == lo:
-        return x[lo]
-    return x[lo] + (x[hi] - x[lo]) * t if t < 0.5 else x[hi] - (x[hi] - x[lo]) * (1 - t)
+        c = np.isnan(arr1d)
 
-
-def _quantile(a, q, axis, out, method, keepdims, weights, scale, ignore):
-    a = asarray(a)
-    if a.dtype.kind == "c":
-        raise TypeError("input must be real")
-    if (
-        method not in _METHODS
-        and method not in _DISCRETE
-        and method not in ("midpoint", "averaged_inverted_cdf")
-    ):
-        raise ValueError("unknown quantile method")
-    qs = asarray(q)
-    levels = [float(x) / scale for x in qs.flat]
-    if any(not 0 <= p <= 1 for p in levels):
-        raise ValueError("quantile outside permitted range")
-    axes = _axes(a, axis)
-    shape = _shape(a, axes, keepdims)
-    dt = a.dtype
-    if method not in _DISCRETE and dt.kind not in "mM":
-        if type(q) in (int, float):
-            dt = np.result_type(a, 1.0)
-        elif scale == 100 and qs.dtype.kind in "biu":
-            dt = np.result_type(a, np.float64)
-        elif qs.dtype.kind == "f":
-            dt = np.result_type(a, qs)
+    s = np.nonzero(c)[0]
+    if s.size == arr1d.size:
+        warnings.warn("All-NaN slice encountered", RuntimeWarning, stacklevel=6)
+        if second_arr1d is None:
+            return arr1d[:0], None, True
         else:
-            dt = np.result_type(a, 1.0)
-    result = ndarray(qs.shape + shape, dt)
-    if weights is not None:
-        if method != "inverted_cdf":
-            raise ValueError("weights require inverted_cdf")
-        w = asarray(weights)
-        if w.shape != a.shape:
-            if axis is None:
-                raise TypeError("axis required for different weight shape")
-            if w.shape != tuple(a.shape[k] for k in axes):
-                raise ValueError("weight shape does not match")
-            w = np.broadcast_to(
-                w.reshape(tuple(n if i in axes else 1 for i, n in enumerate(a.shape))),
-                a.shape,
-            )
-        if np.any(w < 0):
-            raise ValueError("weights must be nonnegative")
-        weight_groups = _groups(w, axes, True)
-    stride = np._layout.size_of(shape)
-    if ignore and not a.size and stride:
-        warnings.warn("Mean of empty slice", RuntimeWarning, stacklevel=3)
-    for i, group in enumerate(_groups(a, axes, True)):
-        values = list(group)
-        ws = list(next(weight_groups)) if weights is not None else None
-        valid = [
-            j
-            for j, x in enumerate(values)
-            if x == x and not (dt.kind in "mM" and x == np._time.NAT)
-        ]
-        if not values and not ignore:
-            raise IndexError("cannot select from an empty axis")
-        if ignore and values and not valid:
-            warnings.warn("All-NaN slice encountered", RuntimeWarning, stacklevel=3)
-        indices = [valid[j] for j in _merge([values[j] for j in valid])]
-        row = [values[j] for j in indices]
-        row_weights = [ws[j] for j in indices] if ws is not None else None
-        for j, level in enumerate(levels):
-            if not row or (len(valid) < len(values) and not ignore):
-                value = np._time.NAT if dt.kind in "mM" else np.nan
-            else:
-                value = _at_quantile(row, level, method, row_weights)
-            result._storage[i + j * stride] = dt.convert(value, casting=True)
-    return finish(result, out)
+            return arr1d[:0], second_arr1d[:0], True
+    elif s.size == 0:
+        return arr1d, second_arr1d, overwrite_input
+    else:
+        if not overwrite_input:
+            arr1d = arr1d.copy()
+        # select non-nans at end of array
+        enonan = arr1d[-s.size :][~c[-s.size :]]
+        # fill nans in beginning of array with non-nans of end
+        arr1d[s[: enonan.size]] = enonan
+
+        if second_arr1d is None:
+            return arr1d[: -s.size], None, True
+        else:
+            if not overwrite_input:
+                second_arr1d = second_arr1d.copy()
+            enonan = second_arr1d[-s.size :][~c[-s.size :]]
+            second_arr1d[s[: enonan.size]] = enonan
+
+            return arr1d[: -s.size], second_arr1d[: -s.size], True
 
 
-def quantile(
+def nanpercentile(
     a,
     q,
     axis=None,
     out=None,
     overwrite_input=False,
     method="linear",
-    keepdims=False,
+    keepdims=np._NoValue,
     *,
     weights=None,
 ):
-    return _quantile(a, q, axis, out, method, keepdims, weights, 1, False)
+
+    a = np.asanyarray(a)
+    if a.dtype.kind == "c":
+        raise TypeError("a must be an array of real numbers")
+
+    weak_q = type(q) in (int, float)  # use weak promotion for final result type
+    q = np.true_divide(q, 100, out=...)
+    if not _quantile_is_valid(q):
+        raise ValueError("Percentiles must be in the range [0, 100]")
+
+    if weights is not None:
+        if method != "inverted_cdf":
+            msg = f"Only method 'inverted_cdf' supports weights. Got: {method}."
+            raise ValueError(msg)
+        if axis is not None:
+            axis = normalize_axis_tuple(axis, a.ndim, argname="axis")
+        weights = _weights_are_valid(weights=weights, a=a, axis=axis)
+        if np.any(weights < 0):
+            raise ValueError("Weights must be non-negative.")
+
+    return _nanquantile_unchecked(
+        a, q, axis, out, overwrite_input, method, keepdims, weights, weak_q
+    )
 
 
 def nanquantile(
@@ -158,11 +100,404 @@ def nanquantile(
     out=None,
     overwrite_input=False,
     method="linear",
-    keepdims=False,
+    keepdims=np._NoValue,
     *,
     weights=None,
 ):
-    return _quantile(a, q, axis, out, method, keepdims, weights, 1, True)
+
+    a = np.asanyarray(a)
+    if a.dtype.kind == "c":
+        raise TypeError("a must be an array of real numbers")
+
+    weak_q = type(q) in (int, float)  # use weak promotion for final result type
+    q = np.asanyarray(q)
+
+    if not _quantile_is_valid(q):
+        raise ValueError("Quantiles must be in the range [0, 1]")
+
+    if weights is not None:
+        if method != "inverted_cdf":
+            msg = f"Only method 'inverted_cdf' supports weights. Got: {method}."
+            raise ValueError(msg)
+        if axis is not None:
+            axis = normalize_axis_tuple(axis, a.ndim, argname="axis")
+        weights = _weights_are_valid(weights=weights, a=a, axis=axis)
+        if np.any(weights < 0):
+            raise ValueError("Weights must be non-negative.")
+
+    return _nanquantile_unchecked(
+        a, q, axis, out, overwrite_input, method, keepdims, weights, weak_q
+    )
+
+
+def _nanquantile_unchecked(
+    a,
+    q,
+    axis=None,
+    out=None,
+    overwrite_input=False,
+    method="linear",
+    keepdims=np._NoValue,
+    weights=None,
+    weak_q=False,
+):
+
+    # apply_along_axis in _nanpercentile doesn't handle empty arrays well,
+    # so deal them upfront
+    if a.size == 0:
+        return np.nanmean(
+            a, axis, out=out, keepdims=False if keepdims is np._NoValue else keepdims
+        )
+    return _ureduce(
+        a,
+        func=_nanquantile_ureduce_func,
+        q=q,
+        weights=weights,
+        keepdims=keepdims,
+        axis=axis,
+        out=out,
+        overwrite_input=overwrite_input,
+        method=method,
+        weak_q=weak_q,
+    )
+
+
+def _nanquantile_ureduce_func(
+    a: np.ndarray,
+    q: np.ndarray,
+    weights: np.ndarray,
+    axis: int | None = None,
+    out=None,
+    overwrite_input: bool = False,
+    method="linear",
+    weak_q=False,
+):
+
+    if axis is None or a.ndim == 1:
+        part = a.ravel()
+        wgt = None if weights is None else weights.ravel()
+        result = _nanquantile_1d(
+            part, q, overwrite_input, method, weights=wgt, weak_q=weak_q
+        )
+    # Note that this code could try to fill in `out` right away
+    elif weights is None:
+        result = np.apply_along_axis(
+            _nanquantile_1d, axis, a, q, overwrite_input, method, weights, weak_q
+        )
+        # apply_along_axis fills in collapsed axis with results.
+        # Move those axes to the beginning to match percentile's
+        # convention.
+        if q.ndim != 0:
+            from_ax = [axis + i for i in range(q.ndim)]
+            result = np.moveaxis(result, from_ax, list(range(q.ndim)))
+    else:
+        # We need to apply along axis over 2 arrays, a and weights.
+        # move operation axes to end for simplicity:
+        a = np.moveaxis(a, axis, -1)
+        if weights is not None:
+            weights = np.moveaxis(weights, axis, -1)
+        if out is not None:
+            result = out
+        else:
+            # weights are limited to `inverted_cdf` so the result dtype
+            # is known to be identical to that of `a` here:
+            result = np.empty_like(a, shape=q.shape + a.shape[:-1])
+
+        for ii in np.ndindex(a.shape[:-1]):
+            result[(...,) + ii] = _nanquantile_1d(
+                a[ii],
+                q,
+                weights=weights[ii],
+                overwrite_input=overwrite_input,
+                method=method,
+                weak_q=weak_q,
+            )
+        # This path dealt with `out` already...
+        return result
+
+    if out is not None:
+        out[...] = result
+    return result
+
+
+def _nanquantile_1d(
+    arr1d,
+    q,
+    overwrite_input=False,
+    method="linear",
+    weights=None,
+    weak_q=False,
+):
+
+    # TODO: What to do when arr1d = [1, np.nan] and weights = [0, 1]?
+    arr1d, weights, overwrite_input = _remove_nan_1d(
+        arr1d, second_arr1d=weights, overwrite_input=overwrite_input
+    )
+    if arr1d.size == 0:
+        # convert to scalar
+        return np.full(q.shape, np.nan, dtype=arr1d.dtype)[()]
+
+    return _quantile_unchecked(
+        arr1d,
+        q,
+        overwrite_input=overwrite_input,
+        method=method,
+        weights=weights,
+        weak_q=weak_q,
+    )
+
+
+# Quantile method definitions and selection from numpy/lib/_function_base_impl.py.
+_QuantileMethods = {
+    # --- HYNDMAN and FAN METHODS
+    # Discrete methods
+    "inverted_cdf": {
+        "get_virtual_index": lambda n, quantiles: _inverted_cdf(n, quantiles),  # noqa: PLW0108
+        "fix_gamma": None,  # should never be called
+    },
+    "averaged_inverted_cdf": {
+        "get_virtual_index": lambda n, quantiles: (n * quantiles) - 1,
+        "fix_gamma": lambda gamma, _: _get_gamma_mask(
+            shape=gamma.shape,
+            default_value=1.0,
+            conditioned_value=0.5,
+            where=gamma == 0,
+        ),
+    },
+    "closest_observation": {
+        "get_virtual_index": lambda n, quantiles: _closest_observation(n, quantiles),  # noqa: PLW0108
+        "fix_gamma": None,  # should never be called
+    },
+    # Continuous methods
+    "interpolated_inverted_cdf": {
+        "get_virtual_index": lambda n, quantiles: _compute_virtual_index(
+            n, quantiles, 0, 1
+        ),
+        "fix_gamma": lambda gamma, _: gamma,
+    },
+    "hazen": {
+        "get_virtual_index": lambda n, quantiles: _compute_virtual_index(
+            n, quantiles, 0.5, 0.5
+        ),
+        "fix_gamma": lambda gamma, _: gamma,
+    },
+    "weibull": {
+        "get_virtual_index": lambda n, quantiles: _compute_virtual_index(
+            n, quantiles, 0, 0
+        ),
+        "fix_gamma": lambda gamma, _: gamma,
+    },
+    # Default method.
+    # To avoid some rounding issues, `(n-1) * quantiles` is preferred to
+    # `_compute_virtual_index(n, quantiles, 1, 1)`.
+    # They are mathematically equivalent.
+    "linear": {
+        "get_virtual_index": lambda n, quantiles: (n - 1) * quantiles,
+        "fix_gamma": lambda gamma, _: gamma,
+    },
+    "median_unbiased": {
+        "get_virtual_index": lambda n, quantiles: _compute_virtual_index(
+            n, quantiles, 1 / 3.0, 1 / 3.0
+        ),
+        "fix_gamma": lambda gamma, _: gamma,
+    },
+    "normal_unbiased": {
+        "get_virtual_index": lambda n, quantiles: _compute_virtual_index(
+            n, quantiles, 3 / 8.0, 3 / 8.0
+        ),
+        "fix_gamma": lambda gamma, _: gamma,
+    },
+    # --- OTHER METHODS
+    "lower": {
+        "get_virtual_index": lambda n, quantiles: np.floor((n - 1) * quantiles).astype(
+            np.intp
+        ),
+        "fix_gamma": None,  # should never be called, index dtype is int
+    },
+    "higher": {
+        "get_virtual_index": lambda n, quantiles: np.ceil((n - 1) * quantiles).astype(
+            np.intp
+        ),
+        "fix_gamma": None,  # should never be called, index dtype is int
+    },
+    "midpoint": {
+        "get_virtual_index": lambda n, quantiles: (
+            0.5 * (np.floor((n - 1) * quantiles) + np.ceil((n - 1) * quantiles))
+        ),
+        "fix_gamma": lambda gamma, index: _get_gamma_mask(
+            shape=gamma.shape,
+            default_value=0.5,
+            conditioned_value=0.0,
+            where=index % 1 == 0,
+        ),
+    },
+    "nearest": {
+        "get_virtual_index": lambda n, quantiles: np.around((n - 1) * quantiles).astype(
+            np.intp
+        ),
+        "fix_gamma": None,
+        # should never be called, index dtype is int
+    },
+}
+
+
+def _median_nancheck(data, result, axis):
+
+    if data.size == 0:
+        return result
+    potential_nans = data.take(-1, axis=axis)
+    n = np.isnan(potential_nans)
+    # masked NaN values are ok, although for masked the copyto may fail for
+    # unmasked ones (this was always broken) when the result is a scalar.
+    if np.ma.isMaskedArray(n):
+        n = n.filled(False)
+
+    if not n.any():
+        return result
+
+    # Without given output, it is possible that the current result is a
+    # numpy scalar, which is not writeable.  If so, just return nan.
+    if isinstance(result, np.generic):
+        return potential_nans
+
+    # Otherwise copy NaNs (if there are any)
+    np.copyto(result, potential_nans, where=n)
+    return result
+
+
+def _median(a, axis=None, out=None, overwrite_input=False):
+    # can't be reasonably be implemented in terms of percentile as we have to
+    # call mean to not break astropy
+    a = np.asanyarray(a)
+
+    # Set the partition indexes
+    if axis is None:
+        sz = a.size
+    else:
+        sz = a.shape[axis]
+    if sz % 2 == 0:
+        szh = sz // 2
+        kth = [szh - 1, szh]
+    else:
+        kth = [(sz - 1) // 2]
+
+    # We have to check for NaNs (as of writing 'M' doesn't actually work).
+    supports_nans = np.issubdtype(a.dtype, np.inexact) or a.dtype.kind in "Mm"
+    if supports_nans:
+        kth.append(-1)
+
+    if overwrite_input:
+        if axis is None:
+            part = a.ravel()
+            part.partition(kth)
+        else:
+            a.partition(kth, axis=axis)
+            part = a
+    else:
+        part = np.partition(a, kth, axis=axis)
+
+    if part.shape == ():
+        # make 0-D arrays work
+        return part.item()
+    if axis is None:
+        axis = 0
+
+    indexer = [slice(None)] * part.ndim
+    index = part.shape[axis] // 2
+    if part.shape[axis] % 2 == 1:
+        # index with slice to allow mean (below) to work
+        indexer[axis] = slice(index, index + 1)
+    else:
+        indexer[axis] = slice(index - 1, index + 1)
+    indexer = tuple(indexer)
+
+    # Use mean in both odd and even case to coerce data type,
+    # using out array if needed.
+    rout = part[indexer].mean(axis=axis, out=out)
+    if supports_nans and sz > 0:
+        # If nans are possible, warn and replace by nans like mean would.
+        rout = _median_nancheck(part, rout, axis)
+
+    return rout
+
+
+def _weights_are_valid(weights, a, axis):
+
+    wgt = np.asanyarray(weights)
+
+    # Sanity checks
+    if a.shape != wgt.shape:
+        if axis is None:
+            raise TypeError(
+                "Axis must be specified when shapes of a and weights differ."
+            )
+        if wgt.shape != tuple(a.shape[ax] for ax in axis):
+            raise ValueError(
+                "Shape of weights must be consistent with "
+                "shape of a along specified axis."
+            )
+
+        # setup wgt to broadcast along axis
+        wgt = wgt.transpose(np.argsort(axis))
+        wgt = wgt.reshape(
+            tuple((s if ax in axis else 1) for ax, s in enumerate(a.shape))
+        )
+    return wgt
+
+
+def _ureduce(a, func, keepdims=False, **kwargs):
+
+    a = np.asanyarray(a)
+    axis = kwargs.get("axis")
+    out = kwargs.get("out")
+
+    if keepdims is np._NoValue:
+        keepdims = False
+
+    nd = a.ndim
+    if axis is not None:
+        axis = normalize_axis_tuple(axis, nd)
+
+        if keepdims and out is not None:
+            index_out = tuple(0 if i in axis else slice(None) for i in range(nd))
+            kwargs["out"] = out[(Ellipsis,) + index_out]
+
+        if len(axis) == 1:
+            kwargs["axis"] = axis[0]
+        else:
+            keep = sorted(set(range(nd)) - set(axis))
+            nkeep = len(keep)
+
+            def reshape_arr(a):
+                # move axis that should not be reduced to front
+                a = np.moveaxis(a, keep, range(nkeep))
+                # merge reduced axis
+                return a.reshape(a.shape[:nkeep] + (-1,))
+
+            a = reshape_arr(a)
+
+            weights = kwargs.get("weights")
+            if weights is not None:
+                kwargs["weights"] = reshape_arr(weights)
+
+            kwargs["axis"] = -1
+    elif keepdims and out is not None:
+        index_out = (0,) * nd
+        kwargs["out"] = out[(Ellipsis,) + index_out]
+
+    r = func(a, **kwargs)
+
+    if out is not None:
+        return out
+
+    if keepdims:
+        if axis is None:
+            index_r = (np.newaxis,) * nd
+        else:
+            index_r = tuple(np.newaxis if i in axis else slice(None) for i in range(nd))
+        r = r[(Ellipsis,) + index_r]
+
+    return r
 
 
 def percentile(
@@ -176,10 +511,32 @@ def percentile(
     *,
     weights=None,
 ):
-    return _quantile(a, q, axis, out, method, keepdims, weights, 100, False)
+
+    a = np.asanyarray(a)
+    if a.dtype.kind == "c":
+        raise TypeError("a must be an array of real numbers")
+
+    weak_q = type(q) in (int, float)  # use weak promotion for final result type
+    q = np.true_divide(q, 100, out=...)
+    if not _quantile_is_valid(q):
+        raise ValueError("Percentiles must be in the range [0, 100]")
+
+    if weights is not None:
+        if method != "inverted_cdf":
+            msg = f"Only method 'inverted_cdf' supports weights. Got: {method}."
+            raise ValueError(msg)
+        if axis is not None:
+            axis = normalize_axis_tuple(axis, a.ndim, argname="axis")
+        weights = _weights_are_valid(weights=weights, a=a, axis=axis)
+        if np.any(weights < 0):
+            raise ValueError("Weights must be non-negative.")
+
+    return _quantile_unchecked(
+        a, q, axis, out, overwrite_input, method, keepdims, weights, weak_q
+    )
 
 
-def nanpercentile(
+def quantile(
     a,
     q,
     axis=None,
@@ -190,14 +547,363 @@ def nanpercentile(
     *,
     weights=None,
 ):
-    return _quantile(a, q, axis, out, method, keepdims, weights, 100, True)
+
+    a = np.asanyarray(a)
+    if a.dtype.kind == "c":
+        raise TypeError("a must be an array of real numbers")
+
+    weak_q = type(q) in (int, float)  # use weak promotion for final result type
+    q = np.asanyarray(q)
+
+    if not _quantile_is_valid(q):
+        raise ValueError("Quantiles must be in the range [0, 1]")
+
+    if weights is not None:
+        if method != "inverted_cdf":
+            msg = f"Only method 'inverted_cdf' supports weights. Got: {method}."
+            raise ValueError(msg)
+        if axis is not None:
+            axis = normalize_axis_tuple(axis, a.ndim, argname="axis")
+        weights = _weights_are_valid(weights=weights, a=a, axis=axis)
+        if np.any(weights < 0):
+            raise ValueError("Weights must be non-negative.")
+
+    return _quantile_unchecked(
+        a, q, axis, out, overwrite_input, method, keepdims, weights, weak_q
+    )
+
+
+def _quantile_unchecked(
+    a,
+    q,
+    axis=None,
+    out=None,
+    overwrite_input=False,
+    method="linear",
+    keepdims=False,
+    weights=None,
+    weak_q=False,
+):
+
+    return _ureduce(
+        a,
+        func=_quantile_ureduce_func,
+        q=q,
+        weights=weights,
+        keepdims=keepdims,
+        axis=axis,
+        out=out,
+        overwrite_input=overwrite_input,
+        method=method,
+        weak_q=weak_q,
+    )
+
+
+def _quantile_is_valid(q):
+    # avoid expensive reductions, relevant for arrays with < O(1000) elements
+    if q.ndim == 1 and q.size < 10:
+        for i in range(q.size):
+            if not (0.0 <= q[i] <= 1.0):
+                return False
+    elif not (q.min() >= 0 and q.max() <= 1):
+        return False
+    return True
+
+
+def _compute_virtual_index(n, quantiles, alpha: float, beta: float):
+
+    return n * quantiles + (alpha + quantiles * (1 - alpha - beta)) - 1
+
+
+def _get_gamma(virtual_indexes, previous_indexes, method):
+
+    gamma = np.asanyarray(virtual_indexes - previous_indexes)
+    gamma = method["fix_gamma"](gamma, virtual_indexes)
+    # Ensure both that we have an array, and that we keep the dtype
+    # (which may have been matched to the input array).
+    return np.asanyarray(gamma, dtype=virtual_indexes.dtype)
+
+
+def _get_gamma_mask(shape, default_value, conditioned_value, where):
+    out = np.full(shape, default_value)
+    np.copyto(out, conditioned_value, where=where, casting="unsafe")
+    return out
+
+
+def _discrete_interpolation_to_boundaries(index, gamma_condition_fun):
+    previous = np.floor(index)
+    next = previous + 1
+    gamma = index - previous
+    res = _get_gamma_mask(
+        shape=index.shape,
+        default_value=next,
+        conditioned_value=previous,
+        where=gamma_condition_fun(gamma, index),
+    ).astype(np.intp)
+    # Some methods can lead to out-of-bound integers, clip them:
+    res[res < 0] = 0
+    return res
+
+
+def _closest_observation(n, quantiles):
+    # "choose the nearest even order statistic at g=0" (H&F (1996) pp. 362).
+    # Order is 1-based so for zero-based indexing round to nearest odd index.
+    gamma_fun = lambda gamma, index: (gamma == 0) & (np.floor(index) % 2 == 1)
+    return _discrete_interpolation_to_boundaries((n * quantiles) - 1 - 0.5, gamma_fun)
+
+
+def _inverted_cdf(n, quantiles):
+    gamma_fun = lambda gamma, _: gamma == 0
+    return _discrete_interpolation_to_boundaries((n * quantiles) - 1, gamma_fun)
+
+
+def _quantile_ureduce_func(
+    a: np.ndarray,
+    q: np.ndarray,
+    weights: np.ndarray | None,
+    axis: int | None = None,
+    out: np.ndarray | None = None,
+    overwrite_input: bool = False,
+    method: str = "linear",
+    weak_q: bool = False,
+) -> np.ndarray:
+    if q.ndim > 2:
+        # The code below works fine for nd, but it might not have useful
+        # semantics. For now, keep the supported dimensions the same as it was
+        # before.
+        raise ValueError("q must be a scalar or 1d")
+    if overwrite_input:
+        if axis is None:
+            axis = 0
+            arr = a.ravel()
+            wgt = None if weights is None else weights.ravel()
+        else:
+            arr = a
+            wgt = weights
+    elif axis is None:
+        axis = 0
+        arr = a.flatten()
+        wgt = None if weights is None else weights.flatten()
+    else:
+        arr = a.copy()
+        wgt = weights
+    result = _quantile(
+        arr, quantiles=q, axis=axis, method=method, out=out, weights=wgt, weak_q=weak_q
+    )
+    return result
+
+
+def _get_indexes(arr, virtual_indexes, valid_values_count):
+
+    previous_indexes = floor(virtual_indexes, out=...)
+    next_indexes = add(previous_indexes, 1, out=...)
+    indexes_above_bounds = virtual_indexes >= valid_values_count - 1
+    # When indexes is above max index, take the max value of the array
+    if indexes_above_bounds.any():
+        previous_indexes[indexes_above_bounds] = -1
+        next_indexes[indexes_above_bounds] = -1
+    # When indexes is below min index, take the min value of the array
+    indexes_below_bounds = virtual_indexes < 0
+    if indexes_below_bounds.any():
+        previous_indexes[indexes_below_bounds] = 0
+        next_indexes[indexes_below_bounds] = 0
+    if np.issubdtype(arr.dtype, np.inexact):
+        # After the sort, slices having NaNs will have for last element a NaN
+        virtual_indexes_nans = np.isnan(virtual_indexes)
+        if virtual_indexes_nans.any():
+            previous_indexes[virtual_indexes_nans] = -1
+            next_indexes[virtual_indexes_nans] = -1
+    previous_indexes = previous_indexes.astype(np.intp)
+    next_indexes = next_indexes.astype(np.intp)
+    return previous_indexes, next_indexes
+
+
+def _quantile(
+    arr: "np.typing.ArrayLike",
+    quantiles: np.ndarray,
+    axis: int = -1,
+    method: str = "linear",
+    out: np.ndarray | None = None,
+    weights: "np.typing.ArrayLike | None" = None,
+    weak_q: bool = False,
+) -> np.ndarray:
+
+    # --- Setup
+    arr = np.asanyarray(arr)
+    values_count = arr.shape[axis]
+    # The dimensions of `q` are prepended to the output shape, so we need the
+    # axis being sampled from `arr` to be last.
+    if axis != 0:  # But moveaxis is slow, so only call it if necessary.
+        arr = np.moveaxis(arr, axis, destination=0)
+    supports_nans = np.issubdtype(arr.dtype, np.inexact) or arr.dtype.kind in "Mm"
+
+    if weights is None:
+        # --- Computation of indexes
+        # Index where to find the value in the sorted array.
+        # Virtual because it is a floating point value, not a valid index.
+        # The nearest neighbours are used for interpolation
+        try:
+            method_props = _QuantileMethods[method]
+        except KeyError:
+            raise ValueError(
+                f"{method!r} is not a valid method. Use one of: "
+                f"{_QuantileMethods.keys()}"
+            ) from None
+        virtual_indexes = method_props["get_virtual_index"](values_count, quantiles)
+        virtual_indexes = np.asanyarray(virtual_indexes)
+
+        if method_props["fix_gamma"] is None:
+            supports_integers = True
+        else:
+            int_virtual_indices = np.issubdtype(virtual_indexes.dtype, np.integer)
+            supports_integers = method == "linear" and int_virtual_indices
+
+        if supports_integers:
+            # No interpolation needed, take the points along axis
+            if supports_nans:
+                # may contain nan, which would sort to the end
+                arr.partition(
+                    concatenate((virtual_indexes.ravel(), [-1])),
+                    axis=0,
+                )
+                slices_having_nans = np.isnan(arr[-1, ...])
+            else:
+                # cannot contain nan
+                arr.partition(virtual_indexes.ravel(), axis=0)
+                slices_having_nans = np.array(False, dtype=bool)
+            result = take(arr, virtual_indexes, axis=0, out=out)
+        else:
+            previous_indexes, next_indexes = _get_indexes(
+                arr, virtual_indexes, values_count
+            )
+            # --- Sorting
+            arr.partition(
+                np.unique(
+                    np.concatenate(
+                        (
+                            [0, -1],
+                            previous_indexes.ravel(),
+                            next_indexes.ravel(),
+                        )
+                    )
+                ),
+                axis=0,
+            )
+            if supports_nans:
+                slices_having_nans = np.isnan(arr[-1, ...])
+            else:
+                slices_having_nans = None
+            # --- Get values from indexes
+            previous = arr[previous_indexes]
+            next = arr[next_indexes]
+            # --- Linear interpolation
+            gamma = _get_gamma(virtual_indexes, previous_indexes, method_props)
+            if weak_q:
+                gamma = float(gamma)
+            else:
+                result_shape = virtual_indexes.shape + (1,) * (arr.ndim - 1)
+                gamma = gamma.reshape(result_shape)
+            result = _lerp(previous, next, gamma, out=out)
+    else:
+        # Weighted case
+        # This implements method="inverted_cdf", the only supported weighted
+        # method, which needs to sort anyway.
+        weights = np.asanyarray(weights)
+        if axis != 0:
+            weights = np.moveaxis(weights, axis, destination=0)
+        index_array = np.argsort(arr, axis=0)
+
+        # arr = arr[index_array, ...]  # but this adds trailing dimensions of
+        # 1.
+        arr = np.take_along_axis(arr, index_array, axis=0)
+        if weights.shape == arr.shape:
+            weights = np.take_along_axis(weights, index_array, axis=0)
+        else:
+            # weights is 1d
+            weights = weights.reshape(-1)[index_array, ...]
+
+        if supports_nans:
+            # may contain nan, which would sort to the end
+            slices_having_nans = np.isnan(arr[-1, ...])
+        else:
+            # cannot contain nan
+            slices_having_nans = np.array(False, dtype=bool)
+
+        # We use the weights to calculate the empirical cumulative
+        # distribution function cdf
+        cdf = weights.cumsum(axis=0, dtype=np.float64)
+        cdf /= cdf[-1, ...]  # normalization to 1
+        if np.isnan(cdf[-1]).any():
+            # Above calculations should normally warn for the zero/inf case.
+            raise ValueError("Weights included NaN, inf or were all zero.")
+        # Search index i such that
+        #   sum(weights[j], j=0..i-1) < quantile <= sum(weights[j], j=0..i)
+        # is then equivalent to
+        #   cdf[i-1] < quantile <= cdf[i]
+        # Unfortunately, searchsorted only accepts 1-d arrays as first
+        # argument, so we will need to iterate over dimensions.
+
+        # Without the following cast, searchsorted can return surprising
+        # results, e.g.
+        #   np.searchsorted(np.array([0.2, 0.4, 0.6, 0.8, 1.]),
+        #                   np.array(0.4, dtype=np.float32), side="left")
+        # returns 2 instead of 1 because 0.4 is not binary representable.
+        if quantiles.dtype.kind == "f":
+            cdf = cdf.astype(quantiles.dtype)
+        # Weights must be non-negative, so we might have zero weights at the
+        # beginning leading to some leading zeros in cdf. The call to
+        # np.searchsorted for quantiles=0 will then pick the first element,
+        # but should pick the first one larger than zero. We
+        # therefore simply set 0 values in cdf to -1.
+        if np.any(cdf[0, ...] == 0):
+            cdf[cdf == 0] = -1
+
+        def find_cdf_1d(arr, cdf):
+            indices = np.searchsorted(cdf, quantiles, side="left")
+            # We might have reached the maximum with i = len(arr), e.g. for
+            # quantiles = 1, and need to cut it to len(arr) - 1.
+            indices = minimum(indices, values_count - 1)
+            result = take(arr, indices, axis=0)
+            return result
+
+        r_shape = arr.shape[1:]
+        if quantiles.ndim > 0:
+            r_shape = quantiles.shape + r_shape
+        if out is None:
+            result = np.empty_like(arr, shape=r_shape)
+        else:
+            if out.shape != r_shape:
+                msg = (
+                    f"Wrong shape of argument 'out', shape={r_shape} is "
+                    f"required; got shape={out.shape}."
+                )
+                raise ValueError(msg)
+            result = out
+
+        # See apply_along_axis, which we do for axis=0. Note that Ni = (,)
+        # always, so we remove it here.
+        Nk = arr.shape[1:]
+        for kk in np.ndindex(Nk):
+            result[(...,) + kk] = find_cdf_1d(arr[np.s_[:,] + kk], cdf[np.s_[:,] + kk])
+
+        # Make result the same as in unweighted inverted_cdf.
+        if result.shape == () and result.dtype == np.dtype("O"):
+            result = result.item()
+
+    if np.any(slices_having_nans):
+        if result.ndim == 0 and out is None:
+            # can't write to a scalar, but indexing will be correct
+            result = arr[-1]
+        else:
+            np.copyto(result, arr[-1, ...], where=slices_having_nans)
+    return result
 
 
 def bincount(x, /, weights=None, minlength=0):
     a = asarray(x)
     minlength = operator.index(minlength)
     if minlength < 0:
-        raise ValueError("minlength must be nonnegative")
+        raise ValueError("minlength must not be negative")
     if a.ndim != 1:
         raise ValueError("expected a one-dimensional array")
     if a.dtype.kind not in "biu" and a.size:

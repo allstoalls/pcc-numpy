@@ -5,6 +5,7 @@ import warnings
 
 from . import _ops as ops
 from ._array import asarray, ndarray
+from ._globals import _NoValue
 from ._axes import normalize_axis_index, normalize_axis_tuple
 from ._dtype import dtype as descriptor
 from ._elementary import nan, sqrt
@@ -131,6 +132,11 @@ def _pairwise(values, n, dt):
     def plus(x, y):
         return dt.convert(x + y, casting=True)
 
+    if dt.kind == "O":
+        result = next(values)
+        for value in values:
+            result += value
+        return result
     if n < 8:
         result = -0.0
         for _ in range(n):
@@ -190,7 +196,7 @@ def reduce(f, array, axis, dtype, out, keepdims, initial, where):
     axes = _axes(a, axis)
     if len(axes) > 1 and not f._reorderable:
         raise ValueError(f"{f.__name__} is not reorderable")
-    dest = output_tuple(out, 1)[0]
+    dest = output_tuple(None if out is Ellipsis else out, 1)[0]
     if f is ops.add and a.dtype.kind in "SU" and dtype is None:
         raise TypeError("the resolved dtypes are not compatible for add.reduce")
     string_product = (
@@ -233,6 +239,8 @@ def reduce(f, array, axis, dtype, out, keepdims, initial, where):
             v = _fold(f, values, dt, start, flags)
         result._storage[i] = v
     report(flags, f.__name__)
+    if out is Ellipsis and (type(array) is ndarray or not isinstance(array, ndarray)):
+        return result
     return _finish_reduction(array, result, axis, dest)
 
 
@@ -390,6 +398,8 @@ def _stats(
             RuntimeWarning,
             stacklevel=3,
         )
+        if kind == "mean" and not skip_nan and result.size:
+            report({"invalid"}, "divide")
     return _finish_reduction(source, result, axis, output_tuple(out, 1)[0])
 
 
@@ -673,40 +683,63 @@ def _median(a, axis, out, keepdims, skip_nan, *, warn_empty=True):
 
 
 def median(a, axis=None, out=None, overwrite_input=False, keepdims=False):
-    return _median(a, axis, out, keepdims, False)
+    from ._statistics import _ureduce, _median as select_median
+
+    return _ureduce(
+        a,
+        func=select_median,
+        keepdims=keepdims,
+        axis=axis,
+        out=out,
+        overwrite_input=overwrite_input,
+    )
 
 
 def nanmedian(a, axis=None, out=None, overwrite_input=False, keepdims=False):
     return _median(a, axis, out, keepdims, True)
 
 
-def average(a, axis=None, weights=None, returned=False, *, keepdims=False):
-    from ._array import full
+def average(a, axis=None, weights=None, returned=False, *, keepdims=_NoValue):
 
-    source = a
-    a = asarray(a)
-    axes = _axes(a, axis)
+    from ._statistics import _weights_are_valid
+
+    a = np.asanyarray(a)
+
+    if axis is not None:
+        axis = normalize_axis_tuple(axis, a.ndim, argname="axis")
+
+    if keepdims is _NoValue:
+        # Don't pass on the keepdims argument if one wasn't given.
+        keepdims_kw = {}
+    else:
+        keepdims_kw = {"keepdims": keepdims}
+
     if weights is None:
-        value = mean(source, axis, keepdims=keepdims)
-        if not returned:
-            return value
-        w = full(value.shape, size_of(tuple(a.shape[i] for i in axes)), value.dtype)
-        return value, w if w.ndim else w[()]
-    w = asarray(weights)
-    if w.shape != a.shape:
-        if w.shape != tuple(a.shape[i] for i in axes):
-            raise ValueError("weight dimensions do not match")
-        w = w.reshape(tuple(n if i in axes else 1 for i, n in enumerate(a.shape)))
-    if a.dtype.kind in "biu":
-        a = a.astype(float)
-    product = ops.multiply(a, w)
-    weights = ops.add(w, ndarray(a.shape, product.dtype))
-    scale = sum(weights, axis, keepdims=keepdims)
-    if any(ops.equal(scale, 0)):
-        raise ZeroDivisionError("weights sum to zero")
-    value = ops.divide(sum(product, axis, keepdims=keepdims), scale)
-    value = _finish_reduction(source, asarray(value), axis, None)
-    return (value, scale) if returned else value
+        avg = a.mean(axis, **keepdims_kw)
+        avg_as_array = np.asanyarray(avg)
+        scl = avg_as_array.dtype.type(a.size / avg_as_array.size)
+    else:
+        wgt = _weights_are_valid(weights=weights, a=a, axis=axis)
+
+        if issubclass(a.dtype.type, (np.integer, np.bool)):
+            result_dtype = np.result_type(a.dtype, wgt.dtype, "f8")
+        else:
+            result_dtype = np.result_type(a.dtype, wgt.dtype)
+
+        scl = wgt.sum(axis=axis, dtype=result_dtype, **keepdims_kw)
+        if np.any(scl == 0.0):
+            raise ZeroDivisionError("Weights sum to zero, can't be normalized")
+
+        avg = avg_as_array = (
+            np.multiply(a, wgt, dtype=result_dtype).sum(axis, **keepdims_kw) / scl
+        )
+
+    if returned:
+        if scl.shape != avg_as_array.shape:
+            scl = np.broadcast_to(scl, avg_as_array.shape, subok=True).copy()
+        return avg, scl
+    else:
+        return avg
 
 
 # NumPy 2.4.4, numpy/lib/_nanfunctions_impl.py. See licenses/NUMPY.txt.

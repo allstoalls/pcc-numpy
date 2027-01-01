@@ -306,7 +306,7 @@ def _masked_write(a, mask, values, sequential):
         if use:
             if not source:
                 if sequential:
-                    raise ValueError("cannot insert from an empty array")
+                    raise ValueError("Cannot insert from an empty array")
                 return
             a._storage[dest] = source[(count if sequential else i) % len(source)]
             count += 1

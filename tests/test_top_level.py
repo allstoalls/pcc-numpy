@@ -85,6 +85,50 @@ class TopLevel(unittest.TestCase):
         pairs.reset()
         self.assertEqual(list(pairs), [(1, 10), (2, 10), (1, 20), (2, 20)])
 
+    def test_array_results_and_vectorize(self):
+        class Subclass(np.ndarray):
+            pass
+
+        for one, expected in (
+            (1, np.ndarray),
+            (np.array(1), np.ndarray),
+            (np.array(1).view(Subclass), Subclass),
+        ):
+            for value in (
+                np.add(one, 1, out=...),
+                np.add.reduce(one, out=...),
+                *np.divmod(one, 2, out=...),
+            ):
+                self.assertIs(type(value), expected)
+                self.assertEqual(value.shape, ())
+        with self.assertRaises(TypeError):
+            np.negative(1, out=(...,))
+        with self.assertRaises(TypeError):
+            np.add.reduce(1, (), None, ...)
+        v = np.vectorize(np.matmul, signature="(n,n),(n)->(n)")
+        a = np.eye(2).view(Subclass)
+        values = v(a, [[4, 5], [6, 7]])
+        self.assertIsInstance(values, Subclass)
+        self.assertEqual(values.tolist(), [[4.0, 5.0], [6.0, 7.0]])
+        with self.assertRaises(ValueError):
+            v(a, [1, 2, 3])
+
+    def test_quantile_dtype_and_weighted_selection(self):
+        from fractions import Fraction
+
+        self.assertIs(type(np.nanquantile(np.array([1, 3], "i1"), 1)), np.int8)
+        self.assertEqual(np.average([Fraction(1, 3), Fraction(1, 2)]), Fraction(5, 12))
+        x = np.array([4.0, np.nan, 3.0, 1.0])
+        w = np.array([1.0, 100.0, 0.0, 3.0])
+        result = np.nanquantile(x, [0.0, 0.5, 1.0], method="inverted_cdf", weights=w)
+        self.assertEqual(result.tolist(), [1.0, 1.0, 4.0])
+        self.assertEqual(w.tolist(), [1.0, 100.0, 0.0, 3.0])
+        self.assertTrue(np.isnan(x[1]))
+        values = np.zeros(4, dtype=complex)
+        values[::2].real = [-np.inf, 10]
+        values[::2].imag = [2, 6]
+        self.assertEqual(np.interp(0.5, [0, 1], values[::2]), complex(-np.inf, 4))
+
     def test_interpolation_and_padding(self):
         self.assertEqual(
             np.interp([-1, 0.5, 3], [0, 1, 2], [1, 5, 9]).tolist(), [1.0, 3.0, 9.0]

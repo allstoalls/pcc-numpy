@@ -627,6 +627,10 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
             return self._field(self.dtype.component, 0)
         return self
 
+    @real.setter
+    def real(self, values):
+        self.real[...] = values
+
     @property
     def imag(self):
         if self.dtype.kind == "c":
@@ -635,6 +639,12 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
         result = ndarray(self.shape, self.dtype)
         result._storage = result._storage.toreadonly()
         return result
+
+    @imag.setter
+    def imag(self, values):
+        if self.dtype.kind != "c":
+            raise TypeError("array does not have imaginary part to set")
+        self.imag[...] = values
 
     def __iter__(self):
         if self.ndim == 0:
@@ -932,7 +942,13 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
     def copy(self, /, order="C"):
         from ._construction import arranged
 
-        return arranged(self, order)
+        result = arranged(self, order)
+        if type(self) is ndarray:
+            return result
+        result = self.__array_wrap__(result)
+        if getattr(result, "_sharedmask", False):
+            result.unshare_mask()
+        return result
 
     def flatten(self, /, order="C"):
         return self.ravel(order).copy()
@@ -1403,7 +1419,10 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
                 strides=interface.get("strides"),
             )
     if not isinstance(obj, (ndarray, generic, type)) and hasattr(obj, "__array__"):
-        obj = obj.__array__(dt, copy=copy)
+        if copy is None:
+            obj = obj.__array__() if dt is None else obj.__array__(dt)
+        else:
+            obj = obj.__array__(dt, copy=copy)
         if not isinstance(obj, ndarray):
             raise TypeError("__array__ must return a pcc_numpy array")
     if isinstance(obj, ndarray):
@@ -1447,6 +1466,8 @@ def array(obj, dtype=None, *, copy=True, order="K", subok=False, ndmin=0):
             from ._construction import arranged
 
             result = arranged(obj, order, dt)
+            if subok and type(obj) is not ndarray:
+                result = obj.__array_wrap__(result)
     else:
         if copy is False:
             raise ValueError(
@@ -1554,6 +1575,7 @@ def ones(shape, dtype=float, order="C"):
 
 
 def empty_like(a, dtype=None, order="K", subok=True, shape=None):
+    source = a
     a = asarray(a)
     if order not in ("C", "K", "A", "F"):
         raise ValueError("invalid order")
@@ -1567,6 +1589,10 @@ def empty_like(a, dtype=None, order="K", subok=True, shape=None):
             from ._layout import compact_strides
 
             out._strides = compact_strides(out.shape, a._strides)
+    if subok and isinstance(source, ndarray) and type(source) is not ndarray:
+        out = source.__array_wrap__(out)
+        if getattr(out, "_sharedmask", False):
+            out.unshare_mask()
     return out
 
 

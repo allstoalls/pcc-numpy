@@ -27,6 +27,10 @@ def output_tuple(out, n):
     if len(out) != n:
         raise ValueError("incorrect number of outputs")
     for target in out:
+        if target is Ellipsis:
+            raise TypeError(
+                "must use `...` as `out=...` and not per-operand/in a tuple"
+            )
         if target is not None:
             if not isinstance(target, ndarray):
                 raise TypeError("out must contain arrays")
@@ -221,6 +225,18 @@ def _override(f, method, operands, kwargs):
     raise TypeError(f"all operands returned NotImplemented for {f.__name__}")
 
 
+def _keyword_ellipsis(method):
+    from functools import wraps
+
+    @wraps(method)
+    def check(self, *args, **kwargs):
+        if len(args) > 3 and args[3] is Ellipsis:
+            raise TypeError("out=... is only allowed as a keyword argument.")
+        return method(self, *args, **kwargs)
+
+    return check
+
+
 class ufunc:
     """A scalar operation with dtype selection and a strided array interface."""
 
@@ -337,6 +353,8 @@ class ufunc:
         if not self.nin <= len(args) <= self.nargs:
             raise TypeError(f"{name} expects {self.nin} inputs")
         if len(args) > self.nin:
+            if any(v is Ellipsis for v in args[self.nin :]):
+                raise TypeError("out=... is only allowed as a keyword argument.")
             if out is not None:
                 raise TypeError("out was specified twice")
             out = args[self.nin :] + (None,) * (self.nargs - len(args))
@@ -356,7 +374,8 @@ class ufunc:
         overridden = _override(self, "__call__", args, options)
         if overridden is not _MISSING:
             return overridden
-        outputs = output_tuple(out, self.nout)
+        keep_array = out is Ellipsis
+        outputs = output_tuple(None if keep_array else out, self.nout)
         if order not in ("K", "C", "A"):
             raise NotImplementedError("Fortran-order output is unavailable")
         if signature is not None:
@@ -456,15 +475,43 @@ class ufunc:
         for index, (t, o) in enumerate(zip(types, outputs, strict=True)):
             if o is not None and not can_cast(t, o.dtype, casting):
                 raise _UFuncOutputCastingError(self, casting, t, o.dtype, index)
+        from ._scalars import generic as np_generic
+
+        candidates = [
+            a
+            for a in args
+            if type(a) is not ndarray
+            and hasattr(a, "__array_wrap__")
+            and not isinstance(a, np_generic)
+        ]
+        owner = (
+            max(
+                candidates,
+                key=lambda x: getattr(x, "__array_priority__", 0),
+                default=None,
+            )
+            if subok
+            else None
+        )
+
+        def wrap(t, o, i):
+            if keep_array and owner is None:
+                return t
+            if o is not None or owner is None:
+                return finish(t, o, mask)
+            return owner.__array_wrap__(
+                t, (self, args, i), not t.ndim and not keep_array
+            )
+
+        mask = None
         if name in MATRIX:
             if where is not True:
                 raise TypeError("generalized ufunc does not accept where")
-            return finish(_matrix(name, arrays[0], arrays[1], dt), outputs[0])
+            return wrap(_matrix(name, arrays[0], arrays[1], dt), outputs[0], 0)
         shape = ()
         for a in arrays + outputs:
             if a is not None:
                 shape = broadcast_shape(shape, a.shape)
-        mask = None
         if where is not True:
             w = asarray(where)
             if isinstance(where, ndarray) and w.dtype.kind != "b":
@@ -557,35 +604,12 @@ class ufunc:
             for t, v in zip(temps, parts, strict=True):
                 t._storage[dest] = _store(v, t.dtype, flags)
         report(flags, name)
-        from ._array import ndarray
-
-        candidates = [
-            a for a in args if isinstance(a, ndarray) and type(a) is not ndarray
-        ]
-        owner = (
-            max(
-                candidates,
-                key=lambda x: getattr(x, "__array_priority__", 0),
-                default=None,
-            )
-            if subok
-            else None
-        )
-
-        def wrap(t, o, i):
-            if o is not None or owner is None:
-                return finish(t, o, mask)
-            if hasattr(owner, "__array_wrap__"):
-                return owner.__array_wrap__(t, (self, args, i), not t.ndim)
-            if type(owner).__getitem__ is ndarray.__getitem__:
-                return t.view(type(owner))
-            return finish(t, o, mask)
-
         values = tuple(
             wrap(t, o, i) for i, (t, o) in enumerate(zip(temps, outputs, strict=True))
         )
         return values[0] if self.nout == 1 else values
 
+    @_keyword_ellipsis
     def reduce(
         self,
         array,

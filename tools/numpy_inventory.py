@@ -213,7 +213,7 @@ SELECTION = [
     (
         "lib/_function_base_impl",
         "_functions",
-        "append angle asarray_chkfinite blackman hanning hamming bartlett kaiser sinc piecewise meshgrid diff gradient trapezoid unwrap _arg_trim_zeros trim_zeros _chbevl _i0_1 _i0_2 i0 interp",
+        "append angle asarray_chkfinite blackman hanning hamming bartlett kaiser sinc piecewise meshgrid diff gradient trapezoid unwrap _arg_trim_zeros trim_zeros _chbevl _i0_1 _i0_2 i0 interp _lerp",
     ),
     ("_core/numeric", "_functions", "roll cross correlate convolve"),
     ("_core/function_base", "_functions", "linspace geomspace logspace"),
@@ -232,9 +232,23 @@ SELECTION = [
         "_block_format_index _block_check_depths_match _atleast_nd _accumulate _concatenate_shapes _block_info_recursion _block _block_dispatcher block _block_setup _block_slicing _block_concatenate",
     ),
     ("_core/_asarray", "_construction", "require"),
-    ("lib/_function_base_impl", "_iteration", "vectorize"),
-    ("lib/_function_base_impl", "_statistics", "cov corrcoef quantile percentile"),
-    ("lib/_nanfunctions_impl", "_statistics", "nanquantile nanpercentile"),
+    (
+        "lib/_function_base_impl",
+        "_iteration",
+        "vectorize _parse_gufunc_signature _update_dim_sizes _parse_input_dimensions _calculate_shapes _create_arrays _get_vectorize_dtype",
+    ),
+    ("lib/_function_base_impl", "_reductions", "average median"),
+    ("lib/_utils_impl", "_statistics", "_median_nancheck"),
+    (
+        "lib/_function_base_impl",
+        "_statistics",
+        "cov corrcoef _median _weights_are_valid _ureduce percentile quantile _quantile_unchecked _quantile_is_valid _compute_virtual_index _get_gamma _get_gamma_mask _discrete_interpolation_to_boundaries _closest_observation _inverted_cdf _quantile_ureduce_func _get_indexes _quantile",
+    ),
+    (
+        "lib/_nanfunctions_impl",
+        "_statistics",
+        "_remove_nan_1d nanpercentile nanquantile _nanquantile_unchecked _nanquantile_ureduce_func _nanquantile_1d",
+    ),
     ("lib/_twodim_base_impl", "_statistics", "_histogram2d_dispatcher histogram2d"),
     (
         "lib/_histograms_impl",
