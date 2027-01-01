@@ -42,11 +42,11 @@ jobs:
 
   upstream:
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ matrix.group == 'linalg' && 25 || 10 }}
+    timeout-minutes: ${{ (matrix.group == 'linalg' || matrix.group == 'iterators') && 25 || 10 }}
     strategy:
       fail-fast: false
       matrix:
-        group: [transforms, arrays, numeric, scalars, storage, strings, precision, sampling, casting, display, scalarmath, statistics, assertions, operations, descriptors, randomstate, masked]
+        group: [transforms, arrays, numeric, scalars, storage, strings, precision, sampling, casting, display, scalarmath, statistics, assertions, operations, descriptors, randomstate, masked, iterators]
         include:
           - {group: linalg, part: condition}
           - {group: linalg, part: eigen}

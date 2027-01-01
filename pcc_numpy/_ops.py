@@ -3,6 +3,7 @@
 from ._ufunc import ufunc
 
 MAXDIMS = 64
+BUFSIZE = 8192
 
 absolute = ufunc("absolute", 1)
 add = ufunc("add", 2, 0)

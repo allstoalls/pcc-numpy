@@ -10,6 +10,56 @@ from tools.numpy_inventory import public_rows
 
 
 class ModuleComparison(unittest.TestCase):
+    def test_iterator_layout_seek_and_casts(self):
+        def observe(xp):
+            a = xp.arange(12, dtype="i4").reshape(3, 4)[:, ::-1]
+            with xp.nditer([a, None], op_axes=[None, [1, 0]]) as it:
+                dst = it.operands[1]
+                for x, y in it:
+                    y[...] = x
+            with xp.nditer(
+                a, ["buffered", "multi_index"], op_dtypes="f8", buffersize=2, order="C"
+            ) as it:
+                it.iterindex = 1
+                positions = [(it.iterindex, it.multi_index, float(x)) for x in it]
+            raw = [
+                xp.array(v, dtype="V4").tobytes()
+                for v in (xp.float32(2.25), xp.int8(7), xp.complex64(2 + 3j))
+            ]
+            rec = xp.array([([1, 2],), ([3, 4],)], dtype=[("a", "f8", (2,))])
+            casts = [
+                rec.astype([("b", "f4", shape)])["b"].tolist()
+                for shape in ((1,), (3,), (2, 2))
+            ]
+            return dst.strides, dst.tolist(), positions, raw, casts
+
+        self.assertEqual(observe(np), observe(ref))
+
+    def test_iterator_overlap_and_nested_buffers(self):
+        def observe(xp):
+            a = xp.arange(8, dtype="f4")
+            with xp.nditer(
+                [a[:-1], a[1:]], ["copy_if_overlap"], [["readonly"], ["readwrite"]]
+            ) as it:
+                for x, y in it:
+                    y[...] = x
+            outer, inner = xp.nested_iters(
+                a.reshape(2, 4),
+                [[0], [1]],
+                flags=["buffered"],
+                op_flags=["readwrite"],
+                op_dtypes="f8",
+                casting="same_kind",
+                buffersize=3,
+            )
+            with outer, inner:
+                for _ in outer:
+                    for x in inner:
+                        x[...] += 0.25
+            return a.tolist()
+
+        self.assertEqual(observe(np), observe(ref))
+
     def test_assertion_diagnostics_and_ulp_distance(self):
         for code in ("f2", "f4", "f8"):
 

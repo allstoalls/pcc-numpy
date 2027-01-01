@@ -337,6 +337,90 @@ class Modules(unittest.TestCase):
         x = np.arange(12).reshape(4, 3).T
         self.assertEqual(pickle.loads(x.dumps()).tolist(), x.tolist())
 
+    def test_iterator_masked_chunks_and_early_close(self):
+        a = np.arange(6, dtype="f4")
+        mask = np.array([True, False, True, False, True, True])
+        with np.nditer(
+            [a, mask],
+            ["buffered", "external_loop"],
+            [["readwrite", "writemasked"], ["readonly", "arraymask"]],
+            op_dtypes=["f8", None],
+            casting="same_kind",
+            buffersize=2,
+        ) as it:
+            x, _ = next(it)
+            x[...] += 0.5
+            self.assertEqual(a.tolist(), [0, 1, 2, 3, 4, 5])
+            y, _ = next(it)
+            self.assertEqual(a.tolist(), [0.5, 1, 2, 3, 4, 5])
+            y[0] = 20
+        self.assertEqual(a.tolist(), [0.5, 1, 20, 3, 4, 5])
+        self.assertRaises(ValueError, getattr, it, "operands")
+        self.assertRaises(StopIteration, next, it)
+
+    def test_iterator_seek_keeps_pending_writes(self):
+        a = np.arange(6, dtype="f4")
+        with np.nditer(
+            a,
+            ["buffered", "multi_index"],
+            ["readwrite"],
+            op_dtypes="f8",
+            casting="same_kind",
+            buffersize=3,
+        ) as it:
+            it[0] = 12
+            it.iterindex = 2
+            self.assertEqual(it.multi_index, (0,))
+            self.assertEqual(it.value.item(), 2)
+            self.assertEqual(a[0], 0)
+            it.iterindex = 3
+            self.assertEqual(a[0], 12)
+
+    def test_iterator_reduction_and_writeback_on_error(self):
+        a = np.arange(12, dtype=">i4").reshape(3, 4)[:, ::-1]
+        with np.nditer(
+            [a, None],
+            ["buffered", "delay_bufalloc", "multi_index", "reduce_ok"],
+            [["readonly", "nbo"], ["readwrite", "allocate"]],
+            op_axes=[None, [0, -1]],
+            op_dtypes=[None, "i8"],
+            buffersize=2,
+        ) as it:
+            sums = it.operands[1]
+            sums[...] = 0
+            it.reset()
+            it.iterindex = 1
+            for x, y in it:
+                y[...] += x
+        self.assertEqual(sums.tolist(), [3, 22, 38])
+        with self.assertRaisesRegex(RuntimeError, "abort"):
+            with np.nditer(
+                a,
+                op_flags=["readwrite", "updateifcopy"],
+                op_dtypes="f8",
+                casting="unsafe",
+            ) as it:
+                temp = it.operands[0]
+                self.assertFalse(a.flags.writeable)
+                self.assertTrue(temp.flags.writebackifcopy)
+                temp[0, 0] = 10
+                raise RuntimeError("abort")
+        self.assertTrue(a.flags.writeable)
+        self.assertFalse(temp.flags.writebackifcopy)
+        temp[0, 0] = 99
+        self.assertEqual(a[0, 0], 10)
+
+    def test_iterator_record_fields_and_void_storage(self):
+        a = np.array([([2, 5],)], dtype=[("src", "i4", (2,))])
+        dt = np.dtype([("dest", "f8", (3,))])
+        with np.nditer(a, ["buffered"], op_dtypes=[dt], casting="unsafe") as it:
+            self.assertEqual(next(it)["dest"].tolist(), [2, 5, 0])
+        scalar = np.float32(2.25)
+        dst = np.empty((), dtype="V4")
+        dst[()] = scalar
+        self.assertEqual(dst.tobytes(), scalar.tobytes())
+        self.assertEqual(np.ones(2, dtype="M").view("i8").tolist(), [1, 1])
+
     def test_storage_and_iteration(self):
         a = np.arange(8, dtype="i4")
         view = np.lib.stride_tricks.sliding_window_view(a, 3)

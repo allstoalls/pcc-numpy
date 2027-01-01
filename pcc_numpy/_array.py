@@ -23,8 +23,57 @@ from ._time import discover_unit, as_python, rescale, cast_ticks
 from .lib.mixins import NDArrayOperatorsMixin
 
 
+def _cast_field_array(value, source, target, flags):
+    """Align subarray dimensions on the right, truncating or zero-filling."""
+    if source.subdtype and not target.subdtype:
+        if target.kind == "O":
+            result = ndarray(source.shape, source.base)
+            for i, v in enumerate(value):
+                result._storage[i] = v
+            return result
+        return _cast_element(value[0], source.base, target, flags)
+    if not source.subdtype:
+        return tuple(
+            _cast_element(value, source, target.base, flags)
+            for _ in range(size_of(target.shape))
+        )
+    if source.shape == target.shape:
+        return tuple(_cast_element(x, source.base, target.base, flags) for x in value)
+    src = ((1,) * len(target.shape) + source.shape)[-len(target.shape) :]
+    steps = c_strides(src)
+    values = []
+    for i in range(size_of(target.shape)):
+        offset = 0
+        for n, limit, step in zip(
+            reversed(target.shape), reversed(src), reversed(steps)
+        ):
+            i, k = divmod(i, n)
+            if limit == 1:
+                continue
+            if k >= limit:
+                values.append(
+                    None if target.base.kind == "O" else target.base.convert(0, True)
+                )
+                break
+            offset += k * step
+        else:
+            values.append(_cast_element(value[offset], source.base, target.base, flags))
+    return tuple(values)
+
+
 def _cast_element(value, source, target, flags):
     """Convert a stored element for assignment or masked copy."""
+    if source.subdtype or target.subdtype:
+        return _cast_field_array(value, source, target, flags)
+    if source.fields is not None and target.fields is not None:
+        if source == target:
+            return value
+        return tuple(
+            _cast_element(x, src, dst, flags)
+            for x, (src, _), (dst, _) in zip(
+                value, source._field_layout(), target._field_layout(), strict=True
+            )
+        )
     if source.fields is not None and target.kind == "O" and target.fields is None:
         # A cast to object owns copies of subarrays. Scalar item() instead
         # exposes live field views for as long as the parent array exists.
@@ -34,6 +83,18 @@ def _cast_element(value, source, target, flags):
             else x
             for (field, _), x in zip(source._field_layout(), value, strict=True)
         )
+    if source.fields is not None and target.kind != "V":
+        if len(source.names) != 1:
+            raise TypeError("cannot convert a multi-field record to a scalar")
+        return _cast_element(value[0], source[0], target, flags)
+    if source.kind == "V" and target.kind in "mM":
+        raise ValueError("cannot convert void to a date or time")
+    if target.kind == "V" and target.fields is None and source.kind in "biufcmM":
+        from ._storage import _encode
+
+        raw = bytearray(source.itemsize)
+        _encode(raw, 0, source, value)
+        return bytes(raw[: target.itemsize]).ljust(target.itemsize, b"\0")
     if getattr(source.type, "_object_scalar", False) and target.kind in "iu":
         return target.convert(int(value))
     if source.kind == "T":
@@ -714,7 +775,11 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
                 "tobytes requires a C-order traversal of non-object values"
             )
         data = self._storage
-        if data.pitch == self.itemsize and self._strides == c_strides(self.shape):
+        if (
+            not isinstance(data.raw, list)
+            and data.pitch == self.itemsize
+            and self._strides == c_strides(self.shape)
+        ):
             start = self._offset * self.itemsize + data.offset
             return bytes(data.raw[start : start + self.nbytes])
         return bytes(self.copy()._storage.raw)
@@ -886,6 +951,7 @@ class ndarray(ArrayMethods, NDArrayOperatorsMixin):
                 key is Ellipsis
                 and self.size > 1
                 and self._storage.pitch == self.itemsize
+                and not isinstance(self._storage.raw, list)
                 and not self.dtype.hasobject
                 and (self.flags.c_contiguous or self.flags.f_contiguous)
             ):
@@ -1666,7 +1732,15 @@ def full(shape, fill_value, dtype=None, order="C", *, device=None, like=None):
     if dtype is None:
         dtype = asarray(fill_value).dtype
     result = empty(shape, dtype, order, device=device, like=like)
-    result[...] = fill_value
+    if (
+        result.dtype.kind in "mMV"
+        and result.dtype.fields is None
+        and isinstance(fill_value, (bool, int, float, complex))
+    ):
+        # full() fills via an unsafe cast, unlike direct scalar assignment.
+        result[...] = asarray(fill_value)
+    else:
+        result[...] = fill_value
     return result
 
 

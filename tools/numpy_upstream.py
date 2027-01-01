@@ -19,6 +19,7 @@ DEST = ROOT / "tests" / "upstream"
 GROUPS = {
     "display": ["_core/arrayprint"],
     "masked": ["ma/core"],
+    "iterators": ["_core/nditer"],
     "scalarmath": ["_core/scalarmath"],
     "statistics": ["lib/function_base"],
     "operations": ["_core/numeric", "matrixlib/matrix_linalg"],
@@ -448,6 +449,9 @@ def main():
     sys.path.insert(0, str(ROOT))
     if importlib.util.find_spec("numpy") is not None:
         parser.error("Use an isolated Python environment without NumPy")
+    if args.group == "iterators":
+        # One upstream case constructs a tuple with over two billion slots.
+        os.environ.setdefault("NPY_AVAILABLE_MEM", "2GiB")
     os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     import pytest
 

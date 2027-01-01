@@ -16,7 +16,8 @@ from ._axes import normalize_axis_index
 from ._dtype import can_cast, dtype, result_type
 from ._layout import size_of, broadcast_strides, c_strides
 from ._selection import broadcast_shapes
-from ._sorting import _merge
+from ._layout import elementwise_strides
+from ._ops import BUFSIZE
 
 
 class broadcast:
@@ -83,64 +84,174 @@ def _view(a, shape, steps, pos, write):
     return view
 
 
-class nditer:
-    """Expose scalar views or contiguous runs while advancing the index."""
+_access_flags = {"readwrite", "writeonly", "readonly"}
+_operand_options = _access_flags | {
+    "allocate",
+    "arraymask",
+    "writemasked",
+    "aligned",
+    "contig",
+    "nbo",
+    "copy",
+    "updateifcopy",
+    "no_broadcast",
+    "no_subtype",
+    "overlap_assume_elementwise",
+}
 
-    __slots__ = (
-        "dtypes",
-        "has_index",
-        "has_multi_index",
-        "itersize",
-        "ndim",
-        "nop",
-        "operands",
-        "__dict__",
+
+def _operand_flags(values, options):
+    if not options:
+        options = [
+            ("writeonly", "allocate") if a is None else ("readonly",) for a in values
+        ]
+    elif isinstance(options[0], str):
+        options = [options] * len(values)
+    if len(options) != len(values):
+        raise ValueError("one flag list per operand is required")
+    flags = [frozenset(f) for f in options]
+    for a, f in zip(values, flags):
+        if f - _operand_options or len(f & _access_flags) != 1:
+            raise ValueError("invalid iterator operand flags")
+        if a is None and ("allocate" not in f or "readonly" in f):
+            raise ValueError("a missing operand must be allocated and writable")
+        if "readonly" not in f and a is not None:
+            if not isinstance(a, ndarray):
+                raise TypeError("writable operands must be arrays")
+            if a._storage.readonly:
+                raise ValueError("operand is read-only")
+        if "writemasked" in f and f & {"arraymask", "readonly"}:
+            raise ValueError("a masked operand must be a writable non-mask array")
+    if sum("arraymask" in f for f in flags) != int(
+        any("writemasked" in f for f in flags)
+    ):
+        raise ValueError("masked writes require exactly one array mask")
+    return flags
+
+
+def _operand_types(arrays, specs, flags, common):
+    # A list can describe either the operands or the fields of one record.
+    if isinstance(specs, (tuple, list)) and len(specs) == len(arrays):
+        try:
+            types = [None if t is None else dtype(t) for t in specs]
+        except (TypeError, ValueError):
+            types = [dtype(specs)] * len(arrays)
+    else:
+        types = [None if specs is None else dtype(specs)] * len(arrays)
+    types = [
+        t
+        if t is not None
+        else a.dtype
+        if a is not None
+        else dtype(bool)
+        if "arraymask" in f
+        else None
+        for a, t, f in zip(arrays, types, flags)
+    ]
+    if common or None in types:
+        inputs = [
+            t
+            for a, t, f in zip(arrays, types, flags)
+            if a is not None and (common or "writeonly" not in f)
+        ]
+        if not inputs:
+            raise TypeError("iterator has no input from which to infer a dtype")
+        inferred = inputs[0] if len(inputs) == 1 else result_type(*inputs)
+        types = [inferred if common or t is None else t for t in types]
+    return tuple(
+        t.newbyteorder("=") if "nbo" in f and not t.isnative else t
+        for t, f in zip(types, flags)
     )
 
-    @property
-    def has_delayed_bufalloc(self):
-        return self._delayed
 
-    @property
-    def iterationneedsapi(self):
-        return any(t.hasobject for t in self.dtypes)
+def _mapped_layout(arrays, axes, fixed):
+    if axes is None:
+        axes = [None] * len(arrays)
+    if len(axes) != len(arrays):
+        raise ValueError("one axis mapping per operand is required")
+    rank = (
+        len(fixed)
+        if fixed is not None
+        else next((len(row) for row in axes if row is not None), None)
+    )
+    if rank is None:
+        rank = max((a.ndim for a in arrays if a is not None), default=0)
+    if rank > 64:
+        raise ValueError("too many iterator dimensions")
+    maps = []
+    shapes = []
+    for a, row in zip(arrays, axes):
+        if row is None:
+            n = rank if a is None else a.ndim
+            row = (-1,) * (rank - n) + tuple(range(n))
+        else:
+            row = tuple(-1 if k is None else operator.index(k) for k in row)
+        present = {k for k in row if k != -1}
+        n = len(present) if a is None else a.ndim
+        if (
+            len(row) != rank
+            or len(present) != rank - row.count(-1)
+            or any(k < 0 or k >= n for k in present)
+        ):
+            raise ValueError("invalid axis mapping for iterator operand")
+        maps.append(row)
+        if a is not None:
+            shapes.append(tuple(a.shape[k] if k >= 0 else 1 for k in row))
+    shape = [1] * rank if fixed is None else [operator.index(n) for n in fixed]
+    if any(n < -1 for n in shape):
+        raise ValueError("invalid iteration shape")
+    for src in shapes:
+        for k, n in enumerate(src):
+            if n == 1 or n == shape[k]:
+                continue
+            if shape[k] == -1 or (shape[k] == 1 and (fixed is None or fixed[k] == -1)):
+                shape[k] = n
+                continue
+            msg = []
+            for a, row in zip(arrays, maps):
+                if a is not None:
+                    mapped = tuple("newaxis" if j < 0 else a.shape[j] for j in row)
+                    msg.append(f"{a.shape}->{mapped}".replace(" ", "").replace("'", ""))
+            raise ValueError(
+                "operands could not be broadcast together: "
+                + " ".join(msg)
+                + " "
+                + str(fixed).replace(" ", "")
+            )
+    shape = tuple(1 if n == -1 else n for n in shape)
+    return shape, maps
 
-    def copy(self):
-        import copy
 
-        result = copy.copy(self)
-        result._children = []
-        result._flags = self._flags.copy()
-        result._writeback = []
-        return result
+def _mapped_steps(a, row):
+    return tuple(a._strides[k] if k >= 0 and a.shape[k] != 1 else 0 for k in row)
 
-    def debug_print(self):
-        print("nditer", self.iterindex, self.shape, self.dtypes, self._steps)
 
-    def remove_multi_index(self):
-        self._flags.discard("multi_index")
-        self.has_multi_index = False
-        self.reset()
+def _overlaps_input(arrays, flags, i):
+    output = arrays[i]
+    for j, (a, f) in enumerate(zip(arrays, flags)):
+        if i == j or a is None or "writeonly" in f:
+            continue
+        if "overlap_assume_elementwise" in flags[i] & f and (
+            a._storage.offset,
+            a._offset,
+            a.shape,
+            a.strides,
+            a.dtype,
+        ) == (
+            output._storage.offset,
+            output._offset,
+            output.shape,
+            output.strides,
+            output.dtype,
+        ):
+            continue
+        if np.shares_memory(a, output):
+            return True
+    return False
 
-    def remove_axis(self, i):
-        k = normalize_axis_index(i, self.ndim)
-        self._shape = self._shape[:k] + self._shape[k + 1 :]
-        self._steps = [s[:k] + s[k + 1 :] for s in self._steps]
-        self._axes = [x - (x > k) for x in self._axes if x != k]
-        self._reverse = {x - (x > k) for x in self._reverse if x != k}
-        self.ndim -= 1
-        self.itersize = size_of(self._shape)
-        self._range = (0, self.itersize)
-        self._configure_runs(self._buffer_size)
-        self.reset()
 
-    def enable_external_loop(self):
-        if self.has_index or self.has_multi_index:
-            raise ValueError("remove index tracking before enabling external loops")
-        self._external = True
-        self._flags.add("external_loop")
-        self._configure_runs(self._buffer_size)
-        self.reset()
+class nditer:
+    """Traverse strided operands with optional per-run casting and writeback."""
 
     def __init__(
         self,
@@ -154,6 +265,8 @@ class nditer:
         itershape=None,
         buffersize=0,
     ):
+        if isinstance(op, (tuple, list)) and len(op) > 2**31 - 1:
+            raise ValueError("Too many operands to nditer")
         values = list(op) if isinstance(op, (tuple, list)) else [op]
         self._flags = set(flags or ())
         if not values:
@@ -169,175 +282,465 @@ class nditer:
             "common_dtype",
             "copy_if_overlap",
             "delay_bufalloc",
-            "grow_inner",
+            "growinner",
             "ranged",
             "reduce_ok",
         }:
             raise ValueError("invalid iterator flag")
-        self.has_index = bool(self._flags & {"c_index", "f_index"})
-        self.has_multi_index = "multi_index" in self._flags
+        self._has_index = bool(self._flags & {"c_index", "f_index"})
+        self._has_multi_index = "multi_index" in self._flags
         self._external = "external_loop" in self._flags
+        self._buffered = "buffered" in self._flags
+        self._delayed = "delay_bufalloc" in self._flags
         if self._external and (self.has_index or self.has_multi_index):
             raise ValueError("external loops cannot track individual indices")
         if {"c_index", "f_index"} <= self._flags:
             raise ValueError("only one index order can be tracked")
-        if order not in "CFKA":
-            raise ValueError("unknown iteration order")
-        self.nop = len(values)
-        if not op_flags:
-            op_flags = [
-                ["writeonly", "allocate"] if x is None else ["readonly"] for x in values
-            ]
-        elif isinstance(op_flags[0], str):
-            op_flags = [op_flags] * len(values)
-        if len(op_flags) != self.nop:
-            raise ValueError("one flag list per operand is required")
-        self._write = [bool({"writeonly", "readwrite"} & set(f)) for f in op_flags]
-        arrays = [None if a is None else asarray(a) for a in values]
-        if op_axes is not None:
-            for i, (a, axes) in enumerate(zip(arrays, op_axes, strict=True)):
-                if a is None or axes is None:
-                    continue
-                actual = [k for k in axes if k >= 0]
-                if len(set(actual)) != a.ndim or len(actual) != a.ndim:
-                    raise ValueError("each operand axis must occur once")
-                arrays[i] = a._view(
-                    tuple(a.shape[k] if k >= 0 else 1 for k in axes),
-                    tuple(a._strides[k] if k >= 0 else 0 for k in axes),
-                    a._offset,
-                )
-        shape = broadcast_shapes(*(a.shape for a in arrays if a is not None))
-        if itershape is not None:
-            implied = (1,) * (len(itershape) - len(shape)) + shape
-            shape = broadcast_shapes(
-                shape,
-                tuple(implied[i] if n == -1 else n for i, n in enumerate(itershape)),
-            )
-        self._shape = shape
-        self.ndim = len(shape)
-        self.itersize = size_of(shape)
-        if not self.itersize and "zerosize_ok" not in self._flags:
-            raise ValueError("iteration of zero-sized operands is not enabled")
-        if not isinstance(op_dtypes, (list, tuple)):
-            op_dtypes = [op_dtypes] * len(arrays)
-        common = result_type(*(a for a in arrays if a is not None))
-        self._writeback = []
-        for i, (a, spec, write, f) in enumerate(
-            zip(arrays, op_dtypes, self._write, op_flags, strict=True)
+        if order not in ("C", "F", "K", "A") or casting not in (
+            "no",
+            "equiv",
+            "safe",
+            "same_kind",
+            "unsafe",
         ):
-            dt = (
-                dtype(spec)
-                if spec is not None
-                else common
-                if a is None or "common_dtype" in self._flags
-                else a.dtype
-            )
-            if dt.hasobject and "refs_ok" not in self._flags:
-                raise TypeError("object operands require refs_ok")
-            if a is None:
-                if "allocate" not in f:
-                    raise ValueError("missing operand requires allocate")
-                arrays[i] = ndarray(shape, dt)
-                if "no_subtype" not in f:
-                    candidates = [
-                        v
-                        for v in values
-                        if isinstance(v, ndarray) and type(v) is not ndarray
-                    ]
-                    if candidates:
-                        owner = max(
-                            candidates,
-                            key=lambda a: getattr(a, "__array_priority__", 0),
-                        )
-                        try:
-                            arrays[i] = owner.__array_wrap__(arrays[i])
-                        except ValueError as e:
-                            raise RuntimeError(
-                                "cannot allocate output with the input subtype"
-                            ) from e
-                continue
-            if write and a._storage.readonly:
-                raise ValueError("operand is read-only")
-            if shape != a.shape and (
-                "no_broadcast" in f or write and "reduce_ok" not in self._flags
-            ):
-                raise ValueError("output operands cannot broadcast")
-            if dt != a.dtype:
-                if "buffered" not in self._flags and not {"copy", "updateifcopy"} & set(
-                    f
-                ):
-                    raise TypeError("conversion requires copying or buffering")
-                if (
-                    not can_cast(a, dt, casting)
-                    or write
-                    and not can_cast(dt, a.dtype, casting)
-                ):
-                    raise TypeError("invalid iterator cast")
-                arrays[i] = a.astype(dt, casting=casting)
-                if write:
-                    self._writeback.append((a, arrays[i]))
-            elif (
-                "copy_if_overlap" in self._flags
-                and not write
-                and any(
-                    w and b is not None and a._storage.raw is b._storage.raw
-                    for b, w in zip(arrays, self._write, strict=True)
-                )
-            ):
-                arrays[i] = a.copy()
-        self.operands = tuple(arrays)
-        self.dtypes = tuple(a.dtype for a in arrays)
-        self._steps = [broadcast_strides(a.shape, a._strides, shape) for a in arrays]
-        self._axes = list(range(self.ndim))
-        self._reverse = set()
-        if order == "F" or order == "A" and all(a.flags.f_contiguous for a in arrays):
-            self._axes.reverse()
-        elif order == "K":
-            self._axes = _merge(
-                [-max(abs(s[k]) for s in self._steps) for k in self._axes]
-            )
-            self._reverse = {
-                k
-                for k in self._axes
-                if all(s[k] <= 0 for s in self._steps)
-                and any(s[k] for s in self._steps)
-            }
-        # Merge axes only when every operand keeps a constant step through
-        # the boundary. A short buffer must not straddle a gap in a view.
-        self._buffer_size = buffersize
-        self._configure_runs(buffersize)
-        self._range = (0, self.itersize)
-        self._children = []
-        self.reset()
-        self._delayed = "delay_bufalloc" in self._flags
-
-    def _configure_runs(self, buffersize):
-        shape = self._shape
-        self._run = 1
-        self._inner = [1] * self.nop
-        if self._external:
-            for k in reversed(self._axes):
-                if shape[k] <= 1:
-                    continue
-                strides = [-s[k] if k in self._reverse else s[k] for s in self._steps]
-                if self._run == 1:
-                    self._inner = strides
-                elif any(
-                    s != step * self._run for s, step in zip(strides, self._inner)
-                ):
-                    break
-                self._run *= shape[k]
+            raise ValueError("invalid iteration order or casting mode")
         if buffersize < 0:
             raise ValueError("negative buffer size")
-        self._limit = buffersize or self._run
+        self._buffer_size = operator.index(buffersize) or BUFSIZE
+        self._nop = len(values)
+        opts = self._options = _operand_flags(values, op_flags)
+        self._write = ["readonly" not in f for f in opts]
+        self._mask = next((i for i, f in enumerate(opts) if "arraymask" in f), None)
+        arrays = [None if v is None else asarray(v) for v in values]
+        self._dtypes = _operand_types(
+            arrays, op_dtypes, opts, "common_dtype" in self._flags
+        )
+        self._shape, maps = _mapped_layout(arrays, op_axes, itershape)
+        self._itersize = size_of(self._shape)
+        if not self.itersize and "zerosize_ok" not in self._flags:
+            raise ValueError("iteration of zero-sized operands is not enabled")
+        if self.itersize > sys.maxsize:
+            raise ValueError("iterator is too large")
+        self._axes = list(range(len(self._shape)))
+        self._reverse = set()
+        layouts = [
+            _mapped_steps(a, row) for a, row in zip(arrays, maps) if a is not None
+        ]
+        if (
+            order == "F"
+            or order == "A"
+            and all(a.flags.f_contiguous for a in arrays if a is not None)
+        ):
+            self._axes.reverse()
+        elif order == "K":
+            strides = elementwise_strides(self._shape, layouts)
+            self._axes.sort(key=strides.__getitem__, reverse=True)
+            # An allocated operand has positive strides. Traversing a
+            # reversed input backwards would then reverse the output.
+            self._reverse = (
+                set()
+                if len(layouts) < self.nop
+                else {
+                    k
+                    for k in self._axes
+                    if any(s[k] < 0 for s in layouts)
+                    and all(s[k] <= 0 for s in layouts)
+                }
+            )
+        self._writeback = []
+        self._tails = [()] * self.nop
+        self._steps = []
+        self._needs_buffer = []
+        owner = max(
+            (v for v in values if isinstance(v, ndarray) and type(v) is not ndarray),
+            key=lambda a: getattr(a, "__array_priority__", 0),
+            default=None,
+        )
+        originals = tuple(arrays)
+        for i, (a, t, f, row) in enumerate(zip(originals, self.dtypes, opts, maps)):
+            write = self._write[i]
+            if (
+                t.hasobject or (a is not None and a.dtype.hasobject)
+            ) and "refs_ok" not in self._flags:
+                raise TypeError("object operands require refs_ok")
+            if "arraymask" in f and t.char not in "?B":
+                raise TypeError("array mask must be boolean or unsigned byte")
+            if a is None:
+                if self._buffered and not self._delayed and "readwrite" in f:
+                    raise ValueError(
+                        "allocated readwrite operands require delay_bufalloc"
+                    )
+                a = arrays[i] = self._allocate(
+                    row, t, None if "no_subtype" in f else owner
+                )
+                self._tails[i] = t.shape
+            broadcast = tuple(
+                k < 0 or a.shape[k] == 1 and n != 1 for n, k in zip(self._shape, row)
+            )
+            if "no_broadcast" in f and any(broadcast):
+                raise ValueError(
+                    "operand "
+                    + str(a.shape).replace(" ", "")
+                    + " does not match "
+                    + str(self._shape).replace(" ", "")
+                )
+            if write and any(b and n != 1 for n, b in zip(self._shape, broadcast)):
+                if (
+                    "reduce_ok" not in self._flags
+                    or "readwrite" not in f
+                    or "arraymask" in f
+                ):
+                    raise ValueError("broadcast writes require a readwrite reduction")
+            steps = _mapped_steps(a, row)
+            needs = False
+            if originals[i] is not None:
+                if t != a.dtype and (
+                    "writeonly" not in f
+                    and not can_cast(a, t, casting)
+                    or write
+                    and not can_cast(t, a.dtype, casting)
+                ):
+                    raise TypeError("invalid iterator cast")
+                mismatch = t != a.dtype or "aligned" in f and not a.flags.aligned
+                overlap = (
+                    write
+                    and "copy_if_overlap" in self._flags
+                    and _overlaps_input(originals, opts, i)
+                )
+                if (
+                    overlap
+                    or mismatch
+                    and (f & {"copy", "updateifcopy"} or not a.ndim and not write)
+                ):
+                    if write and not overlap and "updateifcopy" not in f:
+                        raise TypeError("writable copies require updateifcopy")
+                    temp = (
+                        a.astype(t, casting="unsafe", subok=False)
+                        if "writeonly" not in f
+                        else ndarray(a.shape, t)
+                    )
+                    if write:
+                        self._writeback.append((a, temp, a._storage))
+                    arrays[i] = a = temp
+                    steps = _mapped_steps(a, row)
+                elif mismatch:
+                    needs = True
+            self._steps.append(steps)
+            self._needs_buffer.append(needs)
+        if self._mask is not None:
+            masksteps = self._steps[self._mask]
+            for steps, f in zip(self._steps, opts):
+                if "writemasked" in f and any(
+                    m and not d for m, d in zip(masksteps, steps)
+                ):
+                    raise ValueError("mask varies along a reduction dimension")
+        self._operands = tuple(arrays)
+        self._range = (0, self.itersize)
+        self._children = []
+        self._buffers = {}
+        self._configure_runs()
+        self._pos = self._seek_start = 0
+        self._started = False
+        if not self._delayed:
+            self._load()
+        for a, temp, storage in self._writeback:
+            temp._writebackifcopy = True
+            a._storage = storage.toreadonly()
+        self._closed = False
+
+    def _allocate(self, row, t, owner):
+        dims = [1] * (len(row) - row.count(-1))
+        strides = [0] * len(dims)
+        step = size_of(t.shape)
+        for k in reversed(self._axes):
+            if row[k] != -1:
+                dims[row[k]] = self._shape[k]
+                strides[row[k]] = step
+                step *= self._shape[k]
+        result = ndarray(tuple(dims), t)
+        result._strides = tuple(strides) + c_strides(t.shape)
+        if owner is not None:
+            try:
+                result = owner.__array_wrap__(result)
+            except ValueError as e:
+                raise RuntimeError(
+                    "cannot allocate output with the input subtype"
+                ) from e
+        return result
+
+    def _configure_runs(self):
+        # Walk from the fastest axis outwards. Merge only if every operand
+        # (including a tracked flat index) continues at a constant stride.
+        shape = self._shape
+        index_steps = (
+            c_strides(shape)
+            if "c_index" in self._flags
+            else c_strides(shape[::-1])[::-1]
+        )
+        dims = []
+        runs = []
+        for k in reversed(self._axes):
+            sign = -1 if k in self._reverse else 1
+            strides = tuple(sign * s[k] for s in self._steps)
+            if self.has_index:
+                strides += (sign * index_steps[k],)
+            if shape[k] == 1 and not self.has_multi_index:
+                continue
+            if (
+                dims
+                and not self.has_multi_index
+                and all(s == step * dims[-1] for s, step in zip(strides, runs[-1]))
+            ):
+                dims[-1] *= shape[k]
+            else:
+                dims.append(shape[k])
+                runs.append(strides)
+        if not dims and shape:
+            dims = [1]
+            runs = [(0,) * self.nop]
+        self._dims = tuple(dims)
+        self._ndim = len(dims)
+        self._runs = runs
+        self._inner = runs[0][: self.nop] if runs else (0,) * self.nop
+        self._run = dims[0] if dims else 1
+        # A scalar reduction can consume a whole buffered span even when
+        # the other operands repeat along outer axes.
+        self._gather = set()
+        if (
+            self._buffered
+            and self._external
+            and self._run < self.itersize
+            and any(self._write)
+            and all(not w or not any(s) for w, s in zip(self._write, self._steps))
+            and self._mask is None
+        ):
+            self._gather = {i for i, s in enumerate(self._steps) if any(s)}
+            self._run = self.itersize
+        for i, f in enumerate(self._options):
+            if "contig" in f and self._inner[i] != 1:
+                self._needs_buffer[i] = True
+        if not self._buffered and any(self._needs_buffer):
+            raise TypeError("Iterator operand required buffering or copying")
+        self._transfer = [
+            i for i, b in enumerate(self._needs_buffer) if b or i in self._gather
+        ]
+        self._limit = (
+            self._buffer_size
+            if self._buffered and (self._transfer or "growinner" not in self._flags)
+            else self._run
+        )
+
+    @property
+    def dtypes(self):
+        return self._dtypes
+
+    @property
+    def has_index(self):
+        return self._has_index
+
+    @property
+    def has_multi_index(self):
+        return self._has_multi_index
+
+    @property
+    def itersize(self):
+        return self._itersize
+
+    @property
+    def ndim(self):
+        return self._ndim
+
+    @property
+    def nop(self):
+        return self._nop
+
+    @property
+    def operands(self):
+        if self._closed:
+            raise ValueError("iterator is closed")
+        return self._operands
+
+    @property
+    def has_delayed_bufalloc(self):
+        return self._delayed
+
+    @property
+    def iterationneedsapi(self):
+        return any(t.hasobject for t in self.dtypes)
+
+    def debug_print(self, /):
+        """Print live iteration state using Python object addresses."""
+
+        def pointers(items):
+            return " ".join(hex(id(x)) if x is not None else "0x0" for x in items)
+
+        def line(label, *values):
+            print("| " + label + ":", *values)
+
+        arrays = self.operands
+        reduction = [
+            w and any(n > 1 and s == 0 for s, n in zip(steps, self._shape))
+            for w, steps in zip(self._write, self._steps)
+        ]
+        names = []
+        if self._buffered:
+            names.append("BUFFER")
+        if any(reduction):
+            names.append("REDUCE")
+        names.extend(
+            sorted(f.upper() for f in self._flags if f not in ("buffered", "reduce_ok"))
+        )
+        transfer = [
+            self._buffers[i][1] if i in self._buffers else None for i in range(self.nop)
+        ]
+        raw = [a._storage.raw for a in arrays]
+        print("------ BEGIN ITERATOR DUMP ------")
+        line("Iterator Address", hex(id(self)))
+        line("ItFlags", *names)
+        line("NDim", self.ndim)
+        line("NOp", self.nop)
+        line("IterSize", self.itersize)
+        line("IterStart", self._range[0])
+        line("IterEnd", self._range[1])
+        line("IterIndex", self.iterindex)
+        line("Iterator SizeOf", sys.getsizeof(self))
+        line("BufferData SizeOf", sys.getsizeof(self._buffers))
+        line("AxisData SizeOf", sys.getsizeof(self._runs))
+        print("|")
+        line("Perm", *(len(self._axes) - k - 1 for k in reversed(self._axes)))
+        line("DTypes", pointers(self.dtypes))
+        line("DTypes", *map(repr, self.dtypes))
+        line("InitDataPtrs", pointers(raw))
+        line(
+            "BaseOffsets",
+            *(a._offset * a._storage.pitch + a._storage.offset for a in arrays),
+        )
+        line("Ptrs", pointers(a._storage for a in arrays))
+        line(
+            "User/buffer ptrs",
+            pointers(
+                buf._storage.raw if buf is not None else base
+                for buf, base in zip(transfer, raw)
+            ),
+        )
+        line("Operands", pointers(arrays))
+        line("Operand DTypes", *(repr(a.dtype) for a in arrays))
+        line("OpItFlags")
+        for i, f in enumerate(self._options):
+            opts = []
+            if "writeonly" not in f:
+                opts.append("READ")
+            if self._write[i]:
+                opts.append("WRITE")
+            if self.dtypes[i] != arrays[i].dtype:
+                opts.append("CAST")
+            if reduction[i]:
+                opts.append("REDUCE")
+            line(f"  Flags[{i}]", *opts)
+        if self._buffered:
+            print("|")
+            line("BufferData")
+            line("  BufferSize", min(self._buffer_size, self.itersize))
+            length = self._end - self._begin if self._buffers else self._span
+            line("  Size", length)
+            line("  BufIterEnd", self._end if self._buffers else self._pos + length)
+            line("  BUFFER CoreSize", self._run)
+            if any(reduction):
+                line("  REDUCE Pos", self._pos // max(1, self._run))
+                line("  REDUCE OuterSize", size_of(self._dims[1:]))
+                line("  REDUCE OuterDim", max(self.ndim - 1, 0))
+            line(
+                "  Strides",
+                *(
+                    self._buffers[i][2] * t.itemsize
+                    if i in self._buffers
+                    else self._inner[i] * arrays[i].itemsize
+                    for i, t in enumerate(self.dtypes)
+                ),
+            )
+            if any(reduction):
+                outer = self._runs[1] if self.ndim > 1 else (0,) * self.nop
+                line(
+                    "  REDUCE Outer Strides",
+                    *(
+                        t.itemsize * self._run
+                        if s and i in self._buffers
+                        else arrays[i].itemsize * s
+                        for i, (s, t) in enumerate(zip(outer, self.dtypes))
+                    ),
+                )
+                line("  REDUCE Outer Ptrs", pointers(raw))
+            line("  ReadTransferFn", pointers([type(self)._load]))
+            line("  ReadTransferData", pointers(self._buffers.values()))
+            line("  WriteTransferFn", pointers([type(self)._flush]))
+            line("  WriteTransferData", pointers(self._writeback))
+            line("  Buffers", pointers(transfer))
+        print("|")
+        pos = self._pos
+        for k, (dim, run) in enumerate(zip(self._dims, self._runs)):
+            pos, index = divmod(pos, max(1, dim))
+            line(f"AxisData[{k}]")
+            line("  Shape", dim)
+            line("  Index", index)
+            line("  Strides", *(v * a.itemsize for v, a in zip(run, arrays)))
+        print("------- END ITERATOR DUMP -------")
+
+    def copy(self, /):
+        import copy
+
+        result = copy.copy(self)
+        result._children = []
+        result._flags = self._flags.copy()
+        result._writeback = []
+        result._operands = tuple(a for a in self.operands)
+        result._dtypes = tuple(t for t in self.dtypes)
+        result._needs_buffer = self._needs_buffer.copy()
+        result._buffers = {
+            i: (src, temp.copy(), step)
+            for i, (src, temp, step) in self._buffers.items()
+        }
+        return result
+
+    def __delattr__(self, name):
+        if not name.startswith("_"):
+            raise AttributeError(name)
+        super().__delattr__(name)
+
+    def remove_multi_index(self, /):
+        self._flush()
+        self._flags.discard("multi_index")
+        self._has_multi_index = False
+        self._configure_runs()
+        self.reset()
+
+    def remove_axis(self, i, /):
+        k = normalize_axis_index(i, len(self._shape))
+        self._flush()
+        self._shape = self._shape[:k] + self._shape[k + 1 :]
+        self._steps = [s[:k] + s[k + 1 :] for s in self._steps]
+        self._axes = [x - (x > k) for x in self._axes if x != k]
+        self._reverse = {x - (x > k) for x in self._reverse if x != k}
+        self._itersize = size_of(self._shape)
+        self._range = (0, self.itersize)
+        self._configure_runs()
+        self.reset()
+
+    def enable_external_loop(self, /):
+        if self.has_index or self.has_multi_index:
+            raise ValueError(
+                "Iterator flag EXTERNAL_LOOP cannot be used with index tracking"
+            )
+        self._flush()
+        self._external = True
+        self._flags.add("external_loop")
+        self._configure_runs()
+        self.reset()
 
     @property
     def shape(self):
-        return (
-            self._shape
-            if self.has_multi_index
-            else tuple(self._shape[i] for i in reversed(self._axes))
-        )
+        if self.finished:
+            raise ValueError("iterator is past the end")
+        return self._shape if self.has_multi_index else self._dims
 
     @property
     def finished(self):
@@ -349,10 +752,18 @@ class nditer:
 
     @iterindex.setter
     def iterindex(self, n):
+        if self._external:
+            raise ValueError("cannot seek within an external loop")
+        n = operator.index(n)
         if not self._range[0] <= n < self._range[1]:
             raise IndexError("iterator index out of bounds")
-        self._pos = n
-        self._started = False
+        if self._buffers and self._begin <= n < self._end:
+            # Seeking inside an owned buffer must not publish pending writes.
+            self._pos = n
+            self._started = False
+            self._sync()
+        else:
+            self._seek(n)
 
     @property
     def iterrange(self):
@@ -360,19 +771,21 @@ class nditer:
 
     @iterrange.setter
     def iterrange(self, limits):
+        if "ranged" not in self._flags:
+            raise ValueError("ranged iteration is disabled")
         start, end = limits
         if not 0 <= start <= end <= self.itersize:
             raise ValueError("invalid iterator range")
         self._range = (start, end)
         self.reset()
 
-    def _coords(self):
+    def _coords(self, pos=None):
         if self._delayed:
             raise ValueError("iterator requires reset before first use")
         if self.finished:
             raise ValueError("iterator is past the end")
-        coords = [0] * self.ndim
-        p = self._pos
+        coords = [0] * len(self._shape)
+        p = self._pos if pos is None else pos
         for k in reversed(self._axes):
             p, r = divmod(p, self._shape[k])
             coords[k] = self._shape[k] - 1 - r if k in self._reverse else r
@@ -382,12 +795,32 @@ class nditer:
     def multi_index(self):
         if not self.has_multi_index:
             raise ValueError("multi-index tracking is disabled")
+        if self._buffered and not self._delayed and not self.finished:
+            # The coordinate tracks the start of the current buffer, while
+            # iterindex advances for each element within that buffer.
+            start = self._seek_start
+            if (
+                start == 0
+                and self.itersize <= self._buffer_size
+                and not any(
+                    w and any(not step and n > 1 for n, step in zip(self._shape, s))
+                    for w, s in zip(self._write, self._steps)
+                )
+            ):
+                return self._coords(0)
+            origin = max(start, self._pos - self._pos % self._run)
+            return self._coords(self._pos - (self._pos - origin) % self._limit)
         return self._coords()
 
     @multi_index.setter
     def multi_index(self, coords):
+        if not self.has_multi_index:
+            raise ValueError("multi-index tracking is disabled")
+        self._set_coords(coords)
+
+    def _set_coords(self, coords):
         pos = 0
-        if len(coords) != self.ndim:
+        if len(coords) != len(self._shape):
             raise ValueError("incorrect index rank")
         for k in self._axes:
             v = operator.index(coords[k])
@@ -403,39 +836,135 @@ class nditer:
         if not self.has_index:
             raise ValueError("index tracking is disabled")
         coord = self._coords()
-        return (
-            sum(x * s for x, s in zip(coord, c_strides(self._shape)))
+        steps = (
+            c_strides(self._shape)
             if "c_index" in self._flags
-            else sum(x * s for x, s in zip(coord[::-1], c_strides(self._shape[::-1])))
+            else c_strides(self._shape[::-1])[::-1]
         )
+        return sum(x * s for x, s in zip(coord, steps))
+
+    @index.setter
+    def index(self, n):
+        if not self.has_index:
+            raise ValueError("index tracking is disabled")
+        if not 0 <= n < self.itersize:
+            raise IndexError("index out of bounds")
+        coords = [0] * len(self._shape)
+        axes = range(len(coords))
+        for k in reversed(axes) if "c_index" in self._flags else axes:
+            n, coords[k] = divmod(n, self._shape[k])
+        self._set_coords(coords)
 
     @property
-    def _chunk(self):
+    def _span(self):
         return min(
             self._limit, self._run - self._pos % self._run, self._range[1] - self._pos
         )
 
+    def _offset(self, i, coords):
+        return self._operands[i]._offset + sum(
+            x * s for x, s in zip(coords, self._steps[i])
+        )
+
+    def _load(self):
+        if not self._transfer or self.finished:
+            return
+        start = self._pos
+        count = self._span
+        coords = self._coords()
+        pending = {}
+        for i in self._transfer:
+            a = self._operands[i]
+            step = self._inner[i]
+            reduce = self._write[i] and not step
+            n = 1 if reduce else count
+            if i in self._gather:
+                source = ndarray((n,), a.dtype)
+                for j in range(n):
+                    source._storage[j] = a._storage[
+                        self._offset(i, self._coords(start + j))
+                    ]
+            else:
+                source = _view(
+                    a, (n,), (step,), self._offset(i, coords), self._write[i]
+                )
+            temp = (
+                ndarray((n,), self.dtypes[i])
+                if "writeonly" in self._options[i]
+                else source.astype(
+                    self.dtypes[i], order="C", casting="unsafe", subok=False
+                )
+            )
+            pending[i] = (source, temp, 0 if reduce else 1)
+        self._begin = start
+        self._end = start + count
+        self._buffers = pending
+
+    def _flush(self):
+        if not self._buffers:
+            return
+        pending, self._buffers = self._buffers, {}
+        for i, (source, temp, step) in pending.items():
+            if not self._write[i]:
+                continue
+            if "writemasked" in self._options[i]:
+                j = self._mask
+                if j in pending:
+                    mask = pending[j][1][: source.size]
+                else:
+                    mask = _view(
+                        self._operands[j],
+                        source.shape,
+                        (self._inner[j],),
+                        self._offset(j, self._coords(self._begin)),
+                        False,
+                    )
+                np.copyto(
+                    source, temp, casting="unsafe", where=mask.astype(bool, copy=False)
+                )
+            else:
+                source[...] = temp
+
     @property
     def value(self):
-        coord = self._coords()
+        coords = self._coords()
         results = []
-        for a, steps, write, step in zip(
-            self.operands, self._steps, self._write, self._inner, strict=True
+        for i, (a, write, step, tail) in enumerate(
+            zip(self._operands, self._write, self._inner, self._tails)
         ):
-            pos = a._offset + sum(i * s for i, s in zip(coord, steps))
-            if self._external:
-                v = _view(a, (self._chunk,), (step,), pos, write)
+            if i in self._buffers:
+                _, a, step = self._buffers[i]
+                pos = a._offset + (self._pos - self._begin) * step
             else:
-                v = _view(a, (), (), pos, write)
-            results.append(v)
+                pos = self._offset(i, coords)
+            shape = tail
+            strides = c_strides(tail) if tail else ()
+            if self._external:
+                shape = (self._span,) + shape
+                strides = (step,) + strides
+            results.append(_view(a, shape, strides, pos, write))
         return results[0] if self.nop == 1 else tuple(results)
 
     @property
     def itviews(self):
-        return tuple(
-            _view(a, self._shape, s, a._offset, w)
-            for a, s, w in zip(self.operands, self._steps, self._write)
-        )
+        if self._buffered:
+            raise ValueError("iterator views are unavailable during buffered iteration")
+        views = []
+        for i, a in enumerate(self.operands):
+            start = a._offset + sum(
+                self._steps[i][k] * (self._shape[k] - 1) for k in self._reverse
+            )
+            steps = tuple(r[i] for r in reversed(self._runs))
+            views.append(
+                _view(
+                    a,
+                    self._dims[::-1] + self._tails[i],
+                    steps + c_strides(self._tails[i]),
+                    start,
+                    self._write[i],
+                )
+            )
+        return tuple(views)
 
     def __iter__(self):
         return self
@@ -448,25 +977,51 @@ class nditer:
         return (values,)[i] if self.nop == 1 else values[i]
 
     def __setitem__(self, i, x):
-        self[i][...] = x
+        if isinstance(i, slice):
+            for target, v in zip(self[i], x, strict=True):
+                target[...] = v
+        else:
+            self[i][...] = x
 
-    def reset(self):
+    def __delitem__(self, i):
+        raise TypeError("cannot delete an iterator operand")
+
+    def reset(self, /):
         self._delayed = False
-        self._pos = self._range[0]
+        self._seek(self._range[0])
+
+    def _seek(self, n):
+        if self._closed:
+            raise ValueError("iterator is closed")
+        self._flush()
+        self._pos = self._seek_start = n
         self._started = False
+        self._load()
         self._sync()
 
     def _sync(self):
         if self._children and not self.finished:
-            child, axes = self._children[0]
-            for dest, source, steps in zip(child.operands, self.operands, self._steps):
-                dest._offset = source._offset + sum(
-                    i * s for i, s in zip(self._coords(), steps)
-                )
+            child = self._children[0]
+            child._flush()
+            coords = self._coords()
+            for i, dest in enumerate(child.operands):
+                dest._offset = self._offset(i, coords)
             child.reset()
 
-    def iternext(self):
-        self._pos += self._chunk
+    def iternext(self, /):
+        if self.finished:
+            return False
+        n = self._pos + (self._span if self._external else 1)
+        refill = bool(self._buffers) and n >= self._end
+        if refill:
+            self._flush()
+        self._pos = n
+        if refill:
+            try:
+                self._load()
+            except Exception:
+                self._pos = self._range[1]
+                raise
         self._sync()
         return not self.finished
 
@@ -478,13 +1033,38 @@ class nditer:
         self._started = True
         return self.value
 
-    def close(self):
-        for original, temporary in self._writeback:
-            original[...] = temporary
-        self._writeback.clear()
-        self._pos = self._range[1]
+    def close(self, /):
+        if self._closed:
+            return
+        try:
+            self._flush()
+        finally:
+            self._closed = True
+            self._pos = self._range[1]
+            for a, temp, storage in self._writeback:
+                a._storage = storage
+                temp._writebackifcopy = False
+            for a, temp, _ in self._writeback:
+                a[...] = temp
+            self._writeback.clear()
+            self._operands = ()
+
+    def __del__(self):
+        if getattr(self, "_closed", True):
+            return
+        if self._writeback or any(self._write[i] for i in self._buffers):
+            import warnings
+
+            warnings.warn(
+                "Iterator was not closed before deallocation. Pending data will be written back.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            self.close()
 
     def __enter__(self):
+        if self._closed:
+            raise RuntimeError("iterator is closed")
         return self
 
     def __exit__(self, *exc):
@@ -503,13 +1083,24 @@ def nested_iters(
 ):
     from ._selection import broadcast_arrays
 
+    if isinstance(op, (tuple, list)) and len(op) > 2**31 - 1:
+        raise ValueError("Too many operands to nditer")
     arrays = broadcast_arrays(*(op if isinstance(op, (tuple, list)) else [op]))
     dims = arrays[0].ndim
     groups = [tuple(normalize_axis_index(k, dims) for k in group) for group in axes]
     if len(groups) < 2 or len({k for g in groups for k in g}) != sum(map(len, groups)):
         raise ValueError("expected distinct groups of axes")
+    # A copy belongs to the whole traversal. Buffered transfers, however,
+    # belong to the innermost loop and must follow the outer position.
+    common_flags = set(flags or ()) - {"external_loop", "buffered", "delay_bufalloc"}
+    owner = None
+    if "buffered" not in (flags or ()) and op_dtypes is not None:
+        owner = nditer(arrays, common_flags, op_flags, op_dtypes, order, casting)
+        arrays = owner.operands
+        op_dtypes = None
     iterators = []
-    for group in groups:
+    for level, group in enumerate(groups):
+        inner = level == len(groups) - 1
         views = [
             a._view(
                 tuple(a.shape[k] for k in group),
@@ -519,10 +1110,18 @@ def nested_iters(
             for a in arrays
         ]
         iterator = nditer(
-            views, flags, op_flags, op_dtypes, order, casting, buffersize=buffersize
+            views,
+            flags if inner else common_flags,
+            op_flags,
+            op_dtypes if inner else None,
+            order,
+            casting,
+            buffersize=buffersize,
         )
         if iterators:
-            iterators[-1]._children.append((iterator, group))
+            iterators[-1]._children.append(iterator)
+        elif owner is not None:
+            iterator._writeback, owner._writeback = owner._writeback, []
         iterators.append(iterator)
     iterators[0].reset()
     return tuple(iterators)

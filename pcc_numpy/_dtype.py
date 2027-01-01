@@ -1091,6 +1091,11 @@ def check_same_value(value, target):
 
 def cast_for_write(dt, value, flags, *, casting=False):
     """Cast one assigned element and accumulate IEEE exceptions for the write."""
+    if dt.kind == "V" and dt.fields is None and not dt.subdtype:
+        if isinstance(value, s.generic) and value.dtype.kind in "biufcmM":
+            return value.tobytes()[: dt.itemsize].ljust(dt.itemsize, b"\0")
+        if type(value) in (int, float, bool, complex) and not casting:
+            raise TypeError("a bytes-like object is required")
     if dt.kind in "SUV" and hasattr(value, "_storage") and not value.ndim:
         value = value.item()
         casting = True
@@ -1350,7 +1355,9 @@ def can_cast(from_, to, casting="safe"):
         custom = a if a.kind == "\0" else b
         return custom._can_cast(a, b, casting)
     if a.subdtype and b.subdtype:
-        return a.shape == b.shape and can_cast(a.base, b.base, casting)
+        return (casting == "unsafe" or a.shape == b.shape) and can_cast(
+            a.base, b.base, casting
+        )
     if a.fields is not None and b.fields is not None:
         if len(a.names) != len(b.names) or (
             casting in ("no", "equiv") and a.names != b.names

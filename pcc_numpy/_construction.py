@@ -61,6 +61,10 @@ class Flags:
         )
 
     @property
+    def writebackifcopy(self):
+        return getattr(self._a, "_writebackifcopy", False)
+
+    @property
     def writeable(self):
         if getattr(self._a, "_warn_on_write", False):
             import warnings

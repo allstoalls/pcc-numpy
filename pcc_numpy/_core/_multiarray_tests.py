@@ -6,6 +6,19 @@ from operator import index as _index
 _UNSET = object()
 
 
+def test_nditer_too_large(arrays, axis, mode):
+    """Check the iteration domain after an optional axis removal."""
+    import sys
+    from .._layout import size_of
+    from .._selection import broadcast_shapes
+
+    shape = broadcast_shapes(*(a.shape for a in arrays))
+    if axis >= 0:
+        shape = shape[:axis] + shape[axis + 1 :]
+    if mode != 7 and size_of(shape) > sys.maxsize:
+        raise ValueError("iterator is too large")
+
+
 def array_indexing(mode, array, index, value=_UNSET, /):
     """Exercise the sequence protocol with a single integer index."""
     key = _index(index)
