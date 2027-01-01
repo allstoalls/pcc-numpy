@@ -26,6 +26,7 @@ GROUPS = {
     "overlap": ["_core/mem_overlap"],
     "ufunc": ["_core/ufunc"],
     "umath": ["_core/umath"],
+    "generator": ["random/generator_mt19937"],
     "regression": ["_core/regression", "_core/scalarbuffer"],
     "commands": ["package/configtool", "package/scripts"],
     "platform": """
@@ -507,12 +508,14 @@ _OVERLAP_CASES = {
 }
 
 
-class LinalgPartition:
+class TestPartition:
+    cases = {}
+
     def __init__(self, part):
         self.part = part
 
     def bucket(self, item):
-        return _LINALG_CLASSES.get(getattr(item.cls, "__name__", None), "other")
+        return self.cases.get(item.originalname or item.name, "other")
 
     def pytest_collection_modifyitems(self, config, items):
         selected, other = [], []
@@ -523,14 +526,28 @@ class LinalgPartition:
         items[:] = selected
 
 
-class OverlapPartition(LinalgPartition):
-    cases = _OVERLAP_CASES
+class LinalgPartition(TestPartition):
+    cases = _LINALG_CLASSES
 
     def bucket(self, item):
-        return self.cases.get(item.originalname or item.name, "other")
+        return self.cases.get(getattr(item.cls, "__name__", None), "other")
 
 
-class UmathPartition(OverlapPartition):
+class OverlapPartition(TestPartition):
+    cases = _OVERLAP_CASES
+
+
+class GeneratorPartition(TestPartition):
+    cases = {
+        "test_integers_small_dtype_chisquared": "large",
+        "test_p_extremely_small": "large",
+        "test_vonmises_small": "large",
+        "test_dirichlet_moderately_small_alpha": "dirichlet",
+        "test_typical_cases": "hypergeometric",
+    }
+
+
+class UmathPartition(TestPartition):
     cases = {
         "test_exp_float32": "exp",
         "test_log_float32": "log",
@@ -554,6 +571,7 @@ def main():
         "linalg": (LinalgPartition, _LINALG_CLASSES),
         "overlap": (OverlapPartition, _OVERLAP_CASES),
         "umath": (UmathPartition, UmathPartition.cases),
+        "generator": (GeneratorPartition, GeneratorPartition.cases),
     }
     plugins = []
     if args.part:

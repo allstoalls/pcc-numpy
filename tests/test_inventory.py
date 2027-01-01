@@ -175,6 +175,23 @@ class InventoryTests(unittest.TestCase):
             seen.extend(selected)
         self.assertCountEqual(seen, nodes)
 
+    def test_generator_partition_coverage(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from tools.numpy_upstream import GeneratorPartition
+
+        nodes = [
+            SimpleNamespace(originalname=case)
+            for case in (*GeneratorPartition.cases, "test_other")
+        ]
+        seen = []
+        for part in ("large", "dirichlet", "hypergeometric", "other"):
+            selected = list(nodes)
+            GeneratorPartition(part).pytest_collection_modifyitems(Mock(), selected)
+            self.assertTrue(selected)
+            seen.extend(selected)
+        self.assertCountEqual(seen, nodes)
+
     def test_upstream_tests(self):
         import hashlib
         from collections import Counter

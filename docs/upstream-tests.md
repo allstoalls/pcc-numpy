@@ -8,7 +8,7 @@ files. Parametrization changes the number of cases that pytest runs.
 ## What runs
 
 Each group runs whole files. The [group list](../tools/numpy_upstream.py)
-and the `group` column in the inventory identify the 139 files enabled in CI.
+and the `group` column in the inventory identify the 140 files enabled in CI.
 Run one group at a time in a fresh interpreter. The runner requires an
 environment without NumPy and disables automatic pytest plugin loading.
 For `display`, `scalarmath`, `statistics`, `operations` and `descriptors`, Hypothesis imports
@@ -23,7 +23,7 @@ tests read historical NumPy object arrays from the verified archive. Object
 loading requires explicit pickle permission. Only enable it for trusted data.
 
 ```sh
-for group in transforms arrays numeric scalars storage strings precision sampling casting display scalarmath statistics assertions operations descriptors linalg randomstate masked iterators io threads platform regression vectors overlap ufunc umath
+for group in transforms arrays numeric scalars storage strings precision sampling casting display scalarmath statistics assertions operations descriptors linalg randomstate masked iterators io threads platform regression vectors overlap ufunc umath generator
 do
     uv run --no-project --isolated --python 3.14 --with pytest==9.2.0 --with hypothesis==6.179.0 python tools/numpy_upstream.py "$group" || exit 1
 done
@@ -44,6 +44,7 @@ python -S -m unittest tests.test_reference_vectors tests.test_inventory
 | io | 1 | Text and record parsing, NPY and NPZ round trips, archive ownership and large arrays |
 | platform | 9 | CPU detection, dispatch, reloads, build configuration and optional compiled interfaces |
 | commands | 2 | Wheel console scripts, module execution and pkg-config metadata |
+| generator | 1 | MT19937 draws, sampling without replacement, distributions, serialization and large-sample checks |
 | umath | 1 | Scalar and array arithmetic, complex branch cuts, floating-point accuracy and ufunc overrides |
 | ufunc | 1 | Generalized signatures, core axes, casting, reductions, indexed updates and strided loop access |
 | overlap | 1 | Exact byte overlap, shared output buffers and overlapping views in reductions and universal functions |
@@ -138,6 +139,12 @@ size, strides, permissions and the bytes before and after a write.
 Out-of-bounds layouts created with as_strided support metadata queries
 only. Access to the underlying data is rejected.
 
+The generator group runs four parts. The large part checks the distribution
+of up to 50 million bounded integers, a very small binomial probability and a
+circular distribution. The dirichlet part draws 20 million triples. The
+hypergeometric part checks both sampling methods. The other part collects
+all remaining tests.
+
 CI runs the million-element float32 exponential, logarithm and sine/cosine
 comparisons separately in the exp, log and sincos parts of umath. The other
 part covers every remaining case, including small strided inputs.
@@ -157,13 +164,14 @@ but the exported snapshot cannot reflect those updates.
 
 ## Scope of the mirror
 
-- `pending` marks the other 5 mirrored test modules. These files have not
+- `pending` marks the other 4 mirrored test modules. These files have not
   passed as a group. The `native_imports` column flags 2 of these files with
   explicit imports of native NumPy modules such as `_multiarray_tests`.
   This includes function-local imports. Dynamic imports and indirect
   dependencies can impose additional requirements.
-  Others include large allocations or numerical paths still to be qualified,
-  such as random distributions and universal functions.
+  The ctypeslib and public API files try to load native shared libraries.
+  The multiarray file includes allocation, subclass and memory ownership cases
+  as well as several C helpers.
   One known failure in `_core/case_shape_base.py` is
   `TestConcatenate.test_operator_concat`. CPython falls back to arithmetic
   addition for these Python sequence objects. NumPy can reject sequence

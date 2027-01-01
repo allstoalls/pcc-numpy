@@ -420,6 +420,26 @@ def ptp(a, axis=None, out=None, keepdims=False):
     )
 
 
+def _pairwise_double(values, n):
+    if n < 8:
+        result = -0.0
+        for _ in range(n):
+            result += next(values)
+        return result
+    if n > 128:
+        cut = (n // 2) // 8 * 8
+        return _pairwise_double(values, cut) + _pairwise_double(values, n - cut)
+    partials = [float(next(values)) for _ in range(8)]
+    for _ in range((n - 8) // 8):
+        for j in range(8):
+            partials[j] += next(values)
+    a, b, c, d, e, f, g, h = partials
+    result = ((a + b) + (c + d)) + ((e + f) + (g + h))
+    for _ in range(n % 8):
+        result += next(values)
+    return result
+
+
 def _stats(
     a,
     axis,
@@ -464,6 +484,38 @@ def _stats(
         if center.shape != _shape(a, axes, True):
             raise ValueError("mean must have the shape of a keepdims reduction")
         means = iter(center.flat)
+    if (
+        kind == "mean"
+        and center is None
+        and not skip_nan
+        and where is True
+        and a.size
+        and a._storage.typed is not None
+        and work.char == "d"
+        and a.dtype.kind in "iuf"
+        and not ddof
+    ):
+        # The sum may cover tens of millions of samples. Retain only the
+        # eight partials of the current block instead of boxing all values.
+        count = size_of(tuple(a.shape[j] for j in axes))
+        data = a._storage.typed
+        if a.flags.c_contiguous and axes == tuple(range(a.ndim)):
+            stream = data[a._offset : a._offset + a.size]
+            total = _pairwise_double(iter(stream), count)
+            result._storage[0] = total / count
+            return _finish_reduction(source, result, axis, output_tuple(out, 1)[0])
+        if len(axes) == 1 and a.ndim == 2 and axes[0] == 0 and a.flags.c_contiguous:
+            width = a.shape[1]
+            for j in range(width):
+                values = data[a._offset + j :: width][:count]
+                if width == 1:
+                    total = _pairwise_double(iter(values), count)
+                else:
+                    total = 0.0
+                    for v in values:
+                        total += v
+                result._storage[j] = total / count
+            return _finish_reduction(source, result, axis, output_tuple(out, 1)[0])
     warned = False
     for i, group in enumerate(_groups(a, axes, where)):
         values = [

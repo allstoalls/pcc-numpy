@@ -45,6 +45,29 @@ def unique(
         axis = normalize_axis_index(axis, a.ndim)
         if a.ndim == 1:
             axis = None
+    if (
+        axis is None
+        and not return_index
+        and not return_inverse
+        and type(ar) is ndarray
+        and a.dtype.kind in "iu"
+        and a.itemsize <= 2
+        and a._storage.typed is not None
+        and a.flags.c_contiguous
+        and a.size >= 1 << (8 * a.itemsize)
+    ):
+        # Bounded integer ranges have a compact histogram. This keeps the
+        # workspace independent of the length of a large sample vector.
+        bins = 1 << (8 * a.itemsize)
+        base = -bins // 2 if a.dtype.kind == "i" else 0
+        histogram = [0] * bins
+        for value in a._storage.typed[a._offset : a._offset + a.size]:
+            histogram[value - base] += 1
+        indices = [k for k, n in enumerate(histogram) if n]
+        result = asarray([k + base for k in indices], dtype=a.dtype)
+        if return_counts:
+            return result, asarray([histogram[k] for k in indices], dtype=int)
+        return result
     if axis is None:
         values = list(_values(a))
         if a.dtype.kind == "T" and hasattr(a.dtype, "na_object"):

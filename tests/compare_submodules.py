@@ -682,6 +682,27 @@ class ModuleComparison(unittest.TestCase):
         )
         self.same(a.random_sample(8), b.random_sample(8), 0)
 
+    def test_generator_sampling_and_stream_position(self):
+        def observe(xp):
+            gen = xp.random.Generator(xp.random.MT19937(423))
+            return [
+                gen.choice(32, size=10, replace=False),
+                gen.choice(11000, size=800, replace=False, shuffle=False),
+                gen.choice(4, size=3, replace=False, p=[0.1, 0.3, 0.3, 0.3]),
+                gen.multivariate_hypergeometric([2, 3, 5], 7, size=5, method="count"),
+                gen.standard_gamma(3.0, size=12, dtype="f"),
+                gen.dirichlet([0.001, 0, 0.04, 0.01], size=35),
+                gen.binomial(50000000000, 5e-17, size=25),
+                gen.random(4),
+            ]
+
+        for actual, expected in zip(observe(np), observe(ref), strict=True):
+            ref.testing.assert_allclose(
+                actual.tolist(),
+                expected,
+                rtol=2e-6 if actual.dtype.char == "f" else 2e-14,
+            )
+
     def test_random_streams(self):
         for name in ("PCG64", "PCG64DXSM", "MT19937", "Philox", "SFC64"):
             for seed in (0, 42, 2**71):

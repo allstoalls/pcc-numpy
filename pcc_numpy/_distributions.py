@@ -29,7 +29,12 @@ def _sample(fn, size, dt, *params):
         if size is None
         else normalize_shape(size)
     )
-    views = [np.broadcast_to(a, shape) for a in args]
+    try:
+        views = [np.broadcast_to(a, shape) for a in args]
+    except ValueError as exc:
+        raise ValueError(
+            f"Output size {shape} is not compatible with broadcast dimensions"
+        ) from exc
     out = np.empty(shape, dt)
     for k in np.ndindex(shape):
         out[k] = fn(*(v.item(*k) if k else v.item() for v in views))
@@ -98,10 +103,56 @@ class Distributions:
             if u < 1 - 0.0331 * x**4 or log(u) < 0.5 * x * x + d * (1 - v + log(v)):
                 return d * v
 
+    def _gamma_single(self, shape):
+        """Marsaglia and Tsang with single-precision draws and intermediates."""
+        from ._sampling import _single as cast
+
+        shape = cast(shape)
+        if signbit(shape):
+            raise ValueError("negative shape")
+        if not shape:
+            return 0.0
+        if shape == 1:
+            return self._ziggurat(False, True)
+        word = self.bit_generator._u32
+        if shape < 1:
+            complement = cast(1 - shape)
+            inv = cast(1 / shape)
+            while True:
+                u = (word() >> 8) * 2.0**-24
+                v = self._ziggurat(False, True)
+                if u <= complement:
+                    x = cast(u**inv)
+                    if x <= v:
+                        return x
+                else:
+                    y = cast(-log(cast(cast(1 - u) / shape)))
+                    x = cast(cast(complement + cast(shape * y)) ** inv)
+                    if x <= cast(v + y):
+                        return x
+        b = cast(shape - cast(1 / 3))
+        c = cast(1 / cast(sqrt(cast(9 * b))))
+        while True:
+            x = self._ziggurat(True, True)
+            v = cast(1 + cast(c * x))
+            if v <= 0:
+                continue
+            v = cast(cast(v * v) * v)
+            u = (word() >> 8) * 2.0**-24
+            x2 = cast(x * x)
+            if u < cast(1 - cast(cast(cast(0.0331) * x2) * x2)) or cast(log(u)) < cast(
+                0.5 * x2 + cast(b * cast(cast(1 - v) + cast(log(v))))
+            ):
+                return cast(b * v)
+
     def standard_gamma(self, shape, size=None, dtype=float, out=None):
         size = _check_out(dtype, out, size)
+        if out is not None and not out.flags.c_contiguous and np.ndim(shape):
+            raise ValueError(
+                "Supplied output array must be C-contiguous for array parameters"
+            )
         result = _sample(
-            self._gamma,
+            self._gamma_single if np.dtype(dtype).char == "f" else self._gamma,
             size,
             dtype,
             shape,
@@ -118,28 +169,34 @@ class Distributions:
 
         return _sample(draw, size, float, shape, scale)
 
+    def _beta(self, a, b):
+        # For a Dirichlet draw one concentration may be zero. Still consume
+        # the same uniforms in Johnk's rejection loop as for positive shapes.
+        if a <= 1 and b <= 1:
+            if a < 3e-103 and b < 3e-103 and not self._legacy_stream:
+                return float(self._unit() * (a + b) < a)
+            while True:
+                u, v = self._unit(), self._unit()
+                x = u ** (1 / a) if a else 0.0
+                y = v ** (1 / b) if b else 0.0
+                if x + y > 1 or not u and not v:
+                    continue
+                if not a or not b:
+                    return float(bool(a))
+                if x and y or self._legacy_stream and x + y:
+                    return x / (x + y)
+                delta = log(u) / a - log(v) / b
+                if delta > 0:
+                    return exp(-log1p(exp(-delta)))
+                return exp(delta - log1p(exp(delta)))
+        x, y = self._gamma(a), self._gamma(b)
+        return x / (x + y)
+
     def beta(self, a, b, size=None):
         def draw(a, b):
             if a <= 0 or b <= 0:
                 raise ValueError("shape must be positive")
-            if max(a, b) <= 1:
-                if max(a, b) < 3e-103 and not self._legacy_stream:
-                    return float(self._unit() * (a + b) < a)
-                # Johnk's algorithm. If either power underflows, normalize
-                # their logarithms by the larger one before taking the ratio.
-                while True:
-                    u, v = self._unit(), self._unit()
-                    x, y = u ** (1 / a), v ** (1 / b)
-                    if x + y > 1 or not u and not v:
-                        continue
-                    if x and y or self._legacy_stream and x + y:
-                        return x / (x + y)
-                    delta = log(u) / a - log(v) / b
-                    if delta > 0:
-                        return exp(-log1p(exp(-delta)))
-                    return exp(delta - log1p(exp(delta)))
-            x, y = self._gamma(a), self._gamma(b)
-            return x / (x + y)
+            return self._beta(a, b)
 
         return _sample(draw, size, float, a, b)
 
@@ -208,7 +265,10 @@ class Distributions:
         return _sample(draw, size, int, p)
 
     def binomial(self, n, p, size=None):
+        previous = None
+
         def draw(trials, prob):
+            nonlocal previous
             if trials < 0 or not 0 <= prob <= 1:
                 raise ValueError("invalid binomial parameters")
             trials = int(trials)
@@ -220,8 +280,16 @@ class Distributions:
             if mean <= 30:
                 # Invert the CDF using the ratio of neighboring probabilities.
                 # RandomState consumes a uniform even for zero-trial draws.
-                start = exp(trials * log(q))
-                upper = min(trials, int(mean + 10 * sqrt(1 + mean * q)))
+                if previous is None or previous[0] != trials or previous[1] != r:
+                    # log(1-p) rounds to zero for probabilities below 2^-54.
+                    logq = log(q) if self._legacy_stream else log1p(-r)
+                    previous = (
+                        trials,
+                        r,
+                        exp(trials * logq),
+                        min(trials, int(mean + 10 * sqrt(1 + mean * q))),
+                    )
+                start, upper = previous[2], previous[3]
                 while True:
                     u = self._unit()
                     mass = start
@@ -233,6 +301,12 @@ class Distributions:
             k = self._binomial_btpe(trials, r)
             return trials - k if prob > 0.5 else k
 
+        if size is not None and type(n) in (int, float) and type(p) in (int, float):
+            result = np.empty(size, dtype=int)
+            target = result._storage.typed
+            for i in range(result.size):
+                target[i] = draw(n, p)
+            return result
         return _sample(draw, size, int, n, p)
 
     def _binomial_btpe(self, n, p):
@@ -589,17 +663,53 @@ class Distributions:
 
     def dirichlet(self, alpha, size=None):
         alpha = np.asarray(alpha, float)
-        if alpha.ndim != 1 or np.any(alpha < 0) or not np.any(alpha > 0):
+        if alpha.ndim != 1 or np.any(alpha < 0):
             raise ValueError("invalid concentrations")
         shape = () if size is None else normalize_shape(size)
-        a = self.standard_gamma(alpha, size=shape + alpha.shape)
-        return a / a.sum(axis=-1, keepdims=True)
+        values = alpha.tolist()
+        if self._legacy_stream:
+            if not any(values):
+                raise ValueError("invalid concentrations")
+            a = self.standard_gamma(alpha, size=shape + alpha.shape)
+            return a / a.sum(axis=-1, keepdims=True)
+        # NumPy 2.4.4 random/_generator.pyx selects stick breaking for
+        # small concentrations to avoid division by underflowed gammas.
+        result = np.zeros(shape + alpha.shape, float)
+        k = len(values)
+        if not k or not result.size or not any(values):
+            return result
+        data = result._storage.typed
+        if max(values) < 0.1:
+            tail = [0.0] * k
+            for j in range(k - 2, -1, -1):
+                tail[j] = tail[j + 1] + values[j + 1]
+            for start in range(0, result.size, k):
+                remainder = 1.0
+                for j in range(k - 1):
+                    v = self._beta(values[j], tail[j])
+                    data[start + j] = remainder * v
+                    remainder *= 1.0 - v
+                    if not tail[j]:
+                        break
+                data[start + k - 1] = remainder
+        else:
+            for start in range(0, result.size, k):
+                total = 0.0
+                for j, weight in enumerate(values):
+                    x = self._gamma(weight)
+                    total += x
+                    data[start + j] = x
+                scale = 1.0 / total if total else float("inf")
+                for j in range(k):
+                    data[start + j] *= scale
+        return result
 
     def multinomial(self, n, pvals, size=None):
         p = np.asarray(pvals, float)
         n = np.asarray(n)
         if not p.ndim:
-            raise TypeError("pvals must be a 1-d sequence")
+            error = TypeError if self._legacy_stream else ValueError
+            raise error("pvals must be a 1-d sequence")
         if self._legacy_stream and p.ndim != 1:
             raise ValueError("pvals must be a 1-d sequence")
         if (
@@ -671,15 +781,47 @@ class Distributions:
             or not 0 <= nsample <= total
         ):
             raise ValueError("invalid sample parameters")
+        if method == "marginals" and total >= 10**9:
+            raise ValueError("sum of colors must be less than 1000000000")
+        if method == "count" and total > sys.maxsize // 8:
+            raise ValueError("sum of colors is too large")
         shape = () if size is None else normalize_shape(size)
-        out = np.empty(shape + colors.shape, int)
-        for idx in np.ndindex(shape):
-            n, m = nsample, total
-            for j, color in enumerate(colors.tolist()):
-                v = self.hypergeometric(color, m - color, n)
-                m -= color
-                n -= v
-                out[idx + (j,)] = v
+        out = np.zeros(shape + colors.shape, int)
+        if not out.size or not nsample:
+            return out
+        counts = colors.tolist()
+        width = len(counts)
+        target = out._storage.typed
+        if method == "count":
+            # Partial Fisher-Yates on a population shared across draws.
+            # Sampling the complement bounds the work at half a population.
+            pool = [j for j, count in enumerate(counts) for _ in range(count)]
+            remaining = nsample > total // 2
+            n = total - nsample if remaining else nsample
+            word = (
+                self.bit_generator._u32
+                if total <= 2**32
+                else self.bit_generator._next_uint64
+            )
+            masks = [(1 << (total - j - 1).bit_length()) - 1 for j in range(n)]
+            for start in range(0, out.size, width):
+                for j, mask in enumerate(masks):
+                    k = j + (word() & mask)
+                    while k >= total:
+                        k = j + (word() & mask)
+                    pool[j], pool[k] = pool[k], pool[j]
+                    target[start + pool[j]] += 1
+                if remaining:
+                    for j, count in enumerate(counts):
+                        target[start + j] = count - target[start + j]
+        else:
+            for start in range(0, out.size, width):
+                n, m = nsample, total
+                for j, color in enumerate(counts):
+                    v = self.hypergeometric(color, m - color, n)
+                    m -= color
+                    n -= v
+                    target[start + j] = v
         return out
 
     def multivariate_normal(
@@ -687,6 +829,8 @@ class Distributions:
     ):
         import warnings
 
+        if np.iscomplexobj(mean) or np.iscomplexobj(cov):
+            raise TypeError("mean and cov must not be complex")
         mean, cov = np.asarray(mean, float), np.asarray(cov, float)
         if mean.ndim != 1 or cov.shape != (mean.size, mean.size):
             raise ValueError("incompatible mean and covariance")
@@ -720,6 +864,10 @@ class Distributions:
         if out is None:
             out = a.copy()
         else:
+            if out.shape != a.shape:
+                raise ValueError("out and x must have the same shape")
+            if not np.can_cast(a.dtype, out.dtype, casting="same_kind"):
+                raise TypeError(f"Cannot cast {a.dtype} to {out.dtype}")
             out[...] = a
         if axis is None:
             vals = out.flatten()

@@ -309,6 +309,8 @@ class _GeneratorMethods(Distributions):
     __slots__ = ("bit_generator",)
 
     def __init__(self, bit_generator):
+        if isinstance(bit_generator, type):
+            raise ValueError("a bit generator instance is required")
         self.bit_generator = bit_generator
 
     def __str__(self):
@@ -335,7 +337,8 @@ class _GeneratorMethods(Distributions):
         return result
 
     def integers(self, low, high=None, size=None, dtype=int64, endpoint=False):
-        if high is None:
+        single = high is None
+        if single:
             low, high = 0, low
         dt = descriptor(dtype)
         if dt.kind not in "iub":
@@ -354,7 +357,9 @@ class _GeneratorMethods(Distributions):
                 raise ValueError(f"bounds are out of range for {dt}")
             length = hi - lo
             if length <= 0:
-                raise ValueError("low must be less than high")
+                if single:
+                    raise ValueError("high < 0" if endpoint else "high <= 0")
+                raise ValueError("low > high" if endpoint else "low >= high")
             if length == 1:
                 return lo
             width = min(bits, 32) if length <= 1 << 32 else 64
@@ -449,6 +454,10 @@ class _GeneratorMethods(Distributions):
 
         from collections.abc import MutableSequence
 
+        if not isinstance(x, ndarray) and axis != 0:
+            raise NotImplementedError("axis is only supported for ndarray input")
+        if isinstance(x, ndarray) and not x.ndim:
+            raise TypeError("cannot shuffle a scalar")
         if isinstance(x, ndarray):
             if (
                 self._legacy_stream
@@ -504,17 +513,37 @@ class _GeneratorMethods(Distributions):
                 x[i], x[j] = x[j], x[i]
 
     def permutation(self, x, axis=0):
-        a = arange(x) if isinstance(x, int) else asarray(x).copy()
+        from ._axes import normalize_axis_index
+        from ._scalars import integer
+
+        a = arange(x) if isinstance(x, (int, integer)) else asarray(x).copy()
+        axis = normalize_axis_index(axis, a.ndim)
         self.shuffle(a, axis)
         return a
 
     def choice(self, a, size=None, replace=True, p=None, axis=0, shuffle=True):
+        """Draw positions with replacement, by partial shuffle or by Floyd sampling."""
+        from bisect import bisect_right
+        from itertools import accumulate
+        from ._axes import normalize_axis_index
+        from ._layout import size_of
         from ._selection import take
 
-        a = arange(a) if isinstance(a, int) else asarray(a)
-        n = a.shape[axis]
-        pool = list(range(n))
-        weights = None
+        values = asarray(a)
+        shape = () if size is None else normalize_shape(size)
+        count = size_of(shape)
+        if not values.ndim:
+            try:
+                n = operator.index(a)
+            except TypeError:
+                raise ValueError("a must be a sequence or an integer") from None
+        else:
+            axis = normalize_axis_index(axis, values.ndim)
+            n = values.shape[axis]
+        if n <= 0 and count:
+            raise ValueError("a must be non-empty unless no samples are taken")
+        if not replace and count > n:
+            raise ValueError("sample exceeds population")
         if p is not None:
             from ._dtype import finfo
 
@@ -527,25 +556,56 @@ class _GeneratorMethods(Distributions):
             weights = asarray(probs, float).tolist()
             if any(not w >= 0 for w in weights) or abs(sum(weights) - 1) > tol:
                 raise ValueError("invalid probability vector")
-
-        def draw():
-            if not pool:
-                raise ValueError("sample exceeds population")
-            if weights is None:
-                i = int(self.integers(len(pool)))
+            if not replace and sum(w > 0 for w in weights) < count:
+                raise ValueError("fewer non-zero entries than samples")
+            found = []
+            while len(found) < count:
+                cdf = list(accumulate(weights))
+                scale = cdf[-1]
+                cdf = [v / scale for v in cdf]
+                # Draw a batch before removing duplicates. Sequential
+                # removal would consume a different sequence of uniforms.
+                for _ in range(count - len(found)):
+                    i = bisect_right(cdf, self._unit())
+                    if replace or weights[i]:
+                        found.append(i)
+                        if not replace:
+                            weights[i] = 0.0
+            indices = asarray(found, int64).reshape(shape)
+        elif replace:
+            indices = self.integers(0, n, size=shape, dtype=int64)
+        else:
+            # NumPy 2.4.4 random/_generator.pyx uses a tail shuffle for
+            # dense samples and a set of already drawn indices otherwise.
+            if n > 10000 and count > n // (50 if shuffle else 20):
+                found = list(range(n))
+                for i in range(n - 1, max(n - count, 1) - 1, -1):
+                    j = self.integers(i + 1, dtype=int)
+                    found[i], found[j] = found[j], found[i]
+                found = found[n - count :]
             else:
-                r = self._unit() * sum(weights)
-                for i, w in enumerate(weights):
-                    r -= w
-                    if r < 0:
-                        break
-            if replace:
-                return pool[i]
-            if weights is not None:
-                weights.pop(i)
-            return pool.pop(i)
-
-        return take(a, _sample(draw, size, int), axis)
+                seen, found = set(), []
+                for i in range(n - count, n):
+                    choice = self.integers(i + 1, dtype=int)
+                    if choice in seen:
+                        choice = i
+                    found.append(choice)
+                    seen.add(choice)
+                if shuffle:
+                    for i in range(count - 1, 0, -1):
+                        j = self.integers(i + 1, dtype=int)
+                        found[i], found[j] = found[j], found[i]
+            indices = asarray(found, int64).reshape(shape)
+        if not values.ndim:
+            return indices.item() if size is None else indices
+        if not shape and values.ndim == 1:
+            value = values[indices.item()]
+            if size is None:
+                return value
+            result = ndarray((), values.dtype)
+            result[()] = value
+            return result
+        return take(values, indices, axis)
 
     def spawn(self, n_children):
         return [Generator(bitgen) for bitgen in self.bit_generator.spawn(n_children)]
@@ -553,6 +613,14 @@ class _GeneratorMethods(Distributions):
 
 class Generator(_GeneratorMethods):
     __slots__ = ()
+
+    def __reduce__(self):
+        return _restore_generator, (self.bit_generator,), None
+
+    def __setstate__(self, state):
+        # Before 2.0 Generator stored the state separately from the engine.
+        if state is not None:
+            self.bit_generator.__setstate__(state)
 
 
 def default_rng(seed=None):
@@ -1005,6 +1073,12 @@ def set_bit_generator(bitgen):
         raise TypeError("expected a bit generator")
     _legacy.bit_generator = bitgen
     _legacy._gauss = None
+
+
+def _restore_generator(engine="MT19937", bit_generator_ctor=_restore_bit_generator):
+    if isinstance(engine, str):
+        engine = bit_generator_ctor(engine)
+    return Generator(engine)
 
 
 def _restore_random_state(engine):

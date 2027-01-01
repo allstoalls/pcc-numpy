@@ -766,6 +766,24 @@ class Modules(unittest.TestCase):
             rng.normal(0.0, 1.0, 8).tolist(), restored.normal(0.0, 1.0, 8).tolist()
         )
 
+    def test_generator_draws_and_integer_counts(self):
+        r = np.random.Generator(np.random.MT19937(1234567890))
+        self.assertEqual(r.choice(4, 3, replace=False).tolist(), [2, 0, 3])
+        self.assertEqual(
+            r.choice(4, 4, replace=False, shuffle=False).tolist(), list(range(4))
+        )
+        self.assertEqual(r.choice(4, size=()).shape, ())
+        self.assertIs(r.choice([None]), None)
+        self.assertTrue((r.dirichlet([0, 0.001, 0], 4) == [0, 1, 0]).all())
+        a = np.arange(512).astype("i1")
+        labels, counts = np.unique(a, return_counts=True)
+        self.assertEqual(labels.tolist(), list(range(-128, 128)))
+        self.assertEqual(counts.tolist(), [2] * 256)
+        self.assertEqual(
+            np.arange(1000).reshape(500, 2).mean(0).tolist(), [499.0, 500.0]
+        )
+        self.assertEqual(np.arange(1000).mean(), 499.5)
+
     def test_random_state(self):
         for name in ("PCG64", "PCG64DXSM", "SFC64", "Philox", "MT19937"):
             gen = getattr(np.random, name)(123)

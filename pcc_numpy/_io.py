@@ -303,6 +303,10 @@ def _load_pickle(file, **kwargs):
         def find_class(self, module, name):
             if module in ("numpy.core", "numpy._core") and name == "_ufunc_reconstruct":
                 return _ufunc_reconstruct
+            if module == "numpy.random._pickle" and name == "__generator_ctor":
+                from .random import _restore_generator
+
+                return _restore_generator
             if module == "numpy.random._pickle" and name == "__bit_generator_ctor":
                 from .random import _restore_bit_generator
 
