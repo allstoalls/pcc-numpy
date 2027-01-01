@@ -476,7 +476,7 @@ from ._io import (
     fromfile,
     fromstring,
 )
-from ._text import (
+from .lib._npyio_impl import (
     loadtxt,
     savetxt,
     genfromtxt,

@@ -20,6 +20,7 @@ GROUPS = {
     "display": ["_core/arrayprint"],
     "masked": ["ma/core"],
     "iterators": ["_core/nditer"],
+    "io": ["lib/io"],
     "scalarmath": ["_core/scalarmath"],
     "statistics": ["lib/function_base"],
     "operations": ["_core/numeric", "matrixlib/matrix_linalg"],
@@ -104,7 +105,6 @@ MODULES = {
     "numpy.lib._function_base_impl": "pcc_numpy._functions",
     "numpy.lib._index_tricks_impl": "pcc_numpy",
     "numpy.lib._nanfunctions_impl": "pcc_numpy._reductions",
-    "numpy.lib._npyio_impl": "pcc_numpy._io",
     "numpy.lib._stride_tricks_impl": "pcc_numpy.lib.stride_tricks",
     "numpy.linalg._linalg": "pcc_numpy.linalg",
     "numpy.testing._private.utils": "pcc_numpy.testing",
@@ -449,8 +449,8 @@ def main():
     sys.path.insert(0, str(ROOT))
     if importlib.util.find_spec("numpy") is not None:
         parser.error("Use an isolated Python environment without NumPy")
-    if args.group == "iterators":
-        # One upstream case constructs a tuple with over two billion slots.
+    if args.group in {"iterators", "io"}:
+        # Respect upstream resource guards for the largest allocations.
         os.environ.setdefault("NPY_AVAILABLE_MEM", "2GiB")
     os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     import pytest

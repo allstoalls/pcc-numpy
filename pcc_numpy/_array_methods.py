@@ -8,6 +8,16 @@ from ._dtype import dtype as descriptor
 from ._storage import Buffer
 
 
+def _restore_array_values(shape, dt, order, values):
+    """Rebuild object slots directly, without reinterpreting lists as axes."""
+    from ._array import ndarray
+
+    a = ndarray(shape, dt, order=order)
+    for i, value in zip(offsets(shape, a._strides, 0), values, strict=True):
+        a._storage[i] = value
+    return a
+
+
 class _ArrayInterface(dict):
     """Keep local storage alive while the exported dictionary is in use."""
 
@@ -236,6 +246,13 @@ class ArrayMethods:
     def __reduce__(self):
         from ._array import array
 
+        if self.dtype.hasobject or self.flags.fnc:
+            values = [
+                self._storage[i]
+                for i in offsets(self.shape, self._strides, self._offset)
+            ]
+            order = "F" if self.flags.fnc else "C"
+            return _restore_array_values, (self.shape, self.dtype, order, values)
         return (
             array,
             (self.tolist(), self.dtype),

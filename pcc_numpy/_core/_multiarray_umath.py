@@ -4,6 +4,8 @@ import codecs
 from itertools import islice
 import operator
 import re
+import sys
+import warnings
 
 from .._array import asarray, empty
 from .._dispatch import _ArrayFunctionDispatcher as _ArrayFunctionDispatcher
@@ -60,11 +62,23 @@ def _file_lines(stream, encoding):
             return
 
 
-def _records(lines, delimiter, comment, quote, encoding):
+def _records(lines, delimiter, comment, quote, encoding, skiplines, max_rows):
+    warned = False
+
+    def empty_line(lineno):
+        nonlocal warned
+        if max_rows >= 0 and not warned:
+            warnings.warn(
+                f"Input line {lineno} contained no data and will not be counted towards max_rows={max_rows}.",
+                UserWarning,
+                stacklevel=6,
+            )
+            warned = True
+
     fields = []
     chars = []
     quoted = present = False
-    for raw in lines:
+    for lineno, raw in enumerate(islice(lines, skiplines, None), skiplines + 1):
         line = _text(raw, encoding)
         if not quoted and (not quote or quote not in line):
             if comment:
@@ -74,10 +88,11 @@ def _records(lines, delimiter, comment, quote, encoding):
                 raise ValueError(
                     "Found an unquoted embedded newline within a single line"
                 )
-            if line:
-                cells = line.split(delimiter)
-                if cells:
-                    yield cells
+            cells = line.split(delimiter) if line else []
+            if cells:
+                yield cells
+            else:
+                empty_line(lineno)
             continue
         i = 0
         while i < len(line):
@@ -115,6 +130,8 @@ def _records(lines, delimiter, comment, quote, encoding):
             fields.append("".join(chars))
         if fields:
             yield fields
+        else:
+            empty_line(lineno)
         chars, fields, present = [], [], False
     if quoted:
         yield [*fields, "".join(chars)]
@@ -170,6 +187,7 @@ def _load_from_filelike(
     encoding=None,
     filelike=False,
     byte_converters=False,
+    c_byte_converters=False,
 ):
     if not isinstance(dtype, descriptor):
         raise TypeError("internal error: dtype must be a dtype instance")
@@ -206,11 +224,28 @@ def _load_from_filelike(
             lines = iter(data)
         except TypeError:
             raise TypeError("error reading from object, expected an iterable") from None
-    rows = _records(islice(lines, skiplines, None), delimiter, comment, quote, encoding)
+    rows = _records(lines, delimiter, comment, quote, encoding, skiplines, max_rows)
     if max_rows >= 0:
         rows = islice(rows, max_rows)
-    columns = None if usecols is None else tuple(map(operator.index, usecols))
+    columns = None
+    if usecols is not None:
+        columns = []
+        for col in usecols:
+            try:
+                index = operator.index(col)
+            except TypeError:
+                raise TypeError(
+                    f"usecols must be an int or a sequence of ints, got {type(col).__name__}"
+                ) from None
+            if not -sys.maxsize - 1 <= index <= sys.maxsize:
+                raise OverflowError("column index does not fit in a platform integer")
+            columns.append(index)
     types = list(_leaves(dtype)) if dtype.names is not None or dtype.subdtype else None
+    if types is not None and columns is not None and len(types) != len(columns):
+        raise TypeError(
+            "If a structured dtype is provided, usecols must match its fields. "
+            f"But {len(columns)} usecols were given and the number of fields is {len(types)}."
+        )
     width = None
     output = []
     for i, row in enumerate(rows):
@@ -244,7 +279,11 @@ def _load_from_filelike(
                 conv = conv.get(k, conv.get(k + n if k < 0 else k - n))
             try:
                 if conv is None:
-                    value = _convert(token, t, imaginary_unit)
+                    value = (
+                        token.encode("latin1")
+                        if c_byte_converters
+                        else _convert(token, t, imaginary_unit)
+                    )
                 else:
                     value = conv(token.encode("latin1") if byte_converters else token)
                     if t.kind == "U" and isinstance(value, bytes):

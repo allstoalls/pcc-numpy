@@ -8,7 +8,7 @@ files. Parametrization changes the number of cases that pytest runs.
 ## What runs
 
 Each group runs whole files. The [group list](../tools/numpy_upstream.py)
-and the `group` column in the inventory identify the 118 files enabled in CI.
+and the `group` column in the inventory identify the 119 files enabled in CI.
 Run one group at a time in a fresh interpreter. The runner requires an
 environment without NumPy and disables automatic pytest plugin loading.
 For `display`, `scalarmath`, `statistics`, `operations` and `descriptors`, Hypothesis imports
@@ -23,7 +23,7 @@ tests read historical NumPy object arrays from the verified archive. Object
 loading requires explicit pickle permission. Only enable it for trusted data.
 
 ```sh
-for group in transforms arrays numeric scalars storage strings precision sampling casting display scalarmath statistics assertions operations descriptors linalg randomstate masked iterators
+for group in transforms arrays numeric scalars storage strings precision sampling casting display scalarmath statistics assertions operations descriptors linalg randomstate masked iterators io
 do
     uv run --no-project --isolated --python 3.14 --with pytest==9.2.0 --with hypothesis==6.179.0 python tools/numpy_upstream.py "$group" || exit 1
 done
@@ -39,6 +39,7 @@ python -S -m unittest tests.test_reference_vectors tests.test_inventory
 | storage | 14 | DLPack, loadtxt, NPY and NPZ, memory maps, formatting, masked subclasses, casts, NaN statistics and index grids |
 | scalars | 15 | NEP 50 promotions, constructors, array protocols, typing, records, masks, shared memory and einsum |
 | precision | 7 | Unary half-precision loops, complex special values, indexing, identity tables, numeric types, strides and warnings |
+| io | 1 | Text and record parsing, NPY and NPZ round trips, archive ownership and large arrays |
 | iterators | 1 | Stride order, axis remapping, cast buffers, overlap, masked writeback, nested loops and reductions |
 | masked | 1 | Masked scalars, shared data and masks, structured fields, filling, sorting, dtype changes and reductions |
 | randomstate | 2 | Legacy MT19937 sampling, state interchange, choice, shuffle, broadcasting and eight million-draw distribution checks |
@@ -86,12 +87,19 @@ the implementation has no SIMD dispatch. The upstream AVX and SVML cases
 retain their platform skips. The independent vector checks above run on
 all platforms.
 
-The iterators group runs the original tests for 65,537 operands and the
-signed-stride reduction cases. It defaults to a 2 GiB memory budget when
-`NPY_AVAILABLE_MEM` is unset. NumPy’s own guard skips the separate test
-that requests 19.3 GB to construct over two billion references.
+The iterators group runs the original tests for 65,537 operands and
+signed-stride reductions. The io group writes and reads a ZIP64 array
+of 2,147,583,648 bytes. Allow at least that much temporary disk space.
+Both groups default to a 2 GiB test budget when `NPY_AVAILABLE_MEM` is unset.
+NumPy’s own guard skips the separate tests that request 19.3 GB to
+construct over two billion references and 7 GB for a larger ZIP archive.
 
-Fifteen enabled files originally import native modules. The replacements
+The project keeps one protective difference for file loading. With
+`mmap_mode="w+"`, `load` raises `ValueError` before opening an existing NPY
+file for writing. NumPy 2.4.4 can truncate the file and then raise `TypeError`.
+Use `lib.format.open_memmap` with an explicit shape to create a mapped file.
+
+Nineteen enabled files originally import native modules. The replacements
 exercise Python arithmetic, descriptor resolution, sequence indexing, argument
 conversion, object identity, iterator size checks and rational scalars. Passing these helpers does
 not establish NumPy C ABI compatibility. Python's ctypes supplies pointer
@@ -104,13 +112,13 @@ but the exported snapshot cannot reflect those updates.
 
 ## Scope of the mirror
 
-- `pending` marks the other 26 mirrored test modules. These files have not
+- `pending` marks the other 25 mirrored test modules. These files have not
   passed as a group. The `native_imports` column flags 12 of these files with
   explicit imports of native NumPy modules such as `_multiarray_tests`.
   This includes function-local imports. Dynamic imports and indirect
   dependencies can impose additional requirements.
   Others include large allocations or numerical paths still to be qualified,
-  such as random distributions and file I/O.
+  such as random distributions and universal functions.
   One known failure in `_core/case_shape_base.py` is
   `TestConcatenate.test_operator_concat`. CPython falls back to arithmetic
   addition for these Python sequence objects. NumPy can reject sequence

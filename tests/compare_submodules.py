@@ -717,6 +717,41 @@ class ModuleComparison(unittest.TestCase):
                 self.assertEqual(restored.tolist(), a.tolist())
                 self.assertEqual(restored.dtype, np.dtype(object))
 
+    def test_compressed_npz_cross_read(self):
+        for writer, reader in ((np, ref), (ref, np)):
+            with self.subTest(writer=writer.__name__):
+                data = io.BytesIO()
+                a = writer.arange(12, dtype=">i2").reshape(3, 4).T
+                b = writer.arange(12)[::-2]
+                writer.savez_compressed(data, rows=a, values=b)
+                data.seek(0)
+                with reader.load(data) as archive:
+                    self.assertEqual(archive.files, ["rows", "values"])
+                    rows = archive["rows"]
+                    self.assertEqual(rows.strides, a.strides)
+                    self.assertEqual(rows.dtype.str, a.dtype.str)
+                    self.assertEqual(rows.tobytes(), a.tobytes())
+                    self.assertEqual(archive["values"].tolist(), b.tolist())
+                self.assertFalse(data.closed)
+
+    def test_text_records_and_complex_format(self):
+        def observe(xp):
+            src = ["name,amount,score", "apple,10,2.5", "pear,NA,3.75"]
+            rows = xp.genfromtxt(
+                src,
+                names=True,
+                dtype=None,
+                delimiter=",",
+                missing_values={"amount": "NA"},
+                usemask=True,
+                encoding="utf-8",
+            )
+            f = io.BytesIO()
+            xp.savetxt(f, xp.array([1.25 - 2.5j, -3 + 4j]), fmt="%.3f")
+            return rows.dtype.descr, rows.tolist(), rows.mask.tolist(), f.getvalue()
+
+        self.assertEqual(observe(np), observe(ref))
+
     def test_text_reading_fields(self):
         lines = ['"one, two",1+2j,4', '"three",3+-4j,8']
 

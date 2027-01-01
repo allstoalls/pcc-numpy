@@ -276,7 +276,7 @@ class TestLibImports(_DeprecationTestCase):
     def test_lib_functions_deprecation_call(self):
         from pcc_numpy import row_stack
         from pcc_numpy._core import maximum_sctype
-        from pcc_numpy._io import recfromcsv, recfromtxt
+        from pcc_numpy.lib._npyio_impl import recfromcsv, recfromtxt
         from pcc_numpy.lib._shape_base_impl import get_array_wrap
         from pcc_numpy.lib._utils_impl import safe_eval
         from tests.upstream.lib.case_io import TextIO

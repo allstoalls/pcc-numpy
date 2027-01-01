@@ -298,6 +298,44 @@ class Modules(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "could only read 1 elements"):
             np.load(io.BytesIO(data.getvalue()[:-1]))
 
+    def test_npz_stream_ownership_and_object_order(self):
+        buf = io.BytesIO()
+        a = np.asfortranarray(np.array([[1, 2], [3, 4]], dtype=object))
+        a[0, 0] = ["payload", 9]
+        np.savez(buf, a=a, view=np.arange(7, dtype=">i4")[1:5])
+        buf.seek(0)
+        with np.load(buf) as archive:
+            self.assertEqual(archive.f.view.tolist(), [1, 2, 3, 4])
+            self.assertRaises(ValueError, archive.__getitem__, "a")
+        self.assertFalse(buf.closed)
+        buf.seek(0)
+        with np.load(buf, allow_pickle=True) as archive:
+            obj = archive["a.npy"]
+            self.assertTrue(obj.flags.fnc)
+            self.assertEqual(obj[0, 0], ["payload", 9])
+            self.assertEqual(obj[1, 1], 4)
+            self.assertRaises(KeyError, archive.__getitem__, (1, 2))
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "owned.npz"
+            path.write_bytes(buf.getvalue())
+            with np.load(path) as archive:
+                owned = archive.fid
+                self.assertFalse(owned.closed)
+            self.assertTrue(owned.closed)
+
+    def test_text_column_types_and_line_counts(self):
+        with self.assertWarnsRegex(UserWarning, "Input line 3.*max_rows=2"):
+            x = np.loadtxt(
+                ["heading", "1 2", "", "3 4"],
+                skiprows=1,
+                max_rows=2,
+                usecols=np.uint8(1),
+            )
+        self.assertEqual(x.tolist(), [2, 4])
+        self.assertRaises(OverflowError, np.loadtxt, ["42"], usecols=[2**64])
+        self.assertRaises(TypeError, np.loadtxt, ["42"], usecols=[0.5])
+        self.assertRaises(TypeError, iter, np.int16(1))
+
     def test_text_rows_and_units(self):
         text = io.StringIO('1,"name, with\nnewline",3\n2,"a""b",4')
         a = np.loadtxt(

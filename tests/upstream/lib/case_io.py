@@ -23,7 +23,7 @@ from pcc_numpy._utils import asbytes
 from pcc_numpy.exceptions import VisibleDeprecationWarning
 from pcc_numpy.lib import _npyio_impl
 from pcc_numpy.lib._iotools import ConversionWarning, ConverterError
-from pcc_numpy._io import recfromcsv, recfromtxt
+from pcc_numpy.lib._npyio_impl import recfromcsv, recfromtxt
 from pcc_numpy.ma.testutils import assert_equal
 from pcc_numpy.testing import (
     HAS_REFCOUNT,

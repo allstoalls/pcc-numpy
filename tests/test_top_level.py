@@ -204,8 +204,10 @@ class TopLevel(unittest.TestCase):
             self.assertEqual(np.load(path).tolist(), [[0, 5, 2], [3, 5, 5]])
             with self.assertRaises(ValueError):
                 np.load(path, max_header_size=2)
+            before = path.read_bytes()
             with self.assertRaises(ValueError):
                 np.load(path, mmap_mode="w+")
+            self.assertEqual(path.read_bytes(), before)
             np.savez_compressed(path.with_suffix(""), x=mapped[1], y=mapped[:, 0])
             with np.load(path.with_suffix(".npz")) as data:
                 self.assertIsInstance(data, np.lib.npyio.NpzFile)

@@ -46,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [transforms, arrays, numeric, scalars, storage, strings, precision, sampling, casting, display, scalarmath, statistics, assertions, operations, descriptors, randomstate, masked, iterators]
+        group: [transforms, arrays, numeric, scalars, storage, strings, precision, sampling, casting, display, scalarmath, statistics, assertions, operations, descriptors, randomstate, masked, iterators, io]
         include:
           - {group: linalg, part: condition}
           - {group: linalg, part: eigen}

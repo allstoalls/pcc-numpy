@@ -148,7 +148,8 @@ class generic:
 
 
 class number(generic):
-    pass
+    # Indexing a scalar with () is valid, but it is not a sequence.
+    __iter__ = None
 
 
 def _round_real(self, ndigits=None):
