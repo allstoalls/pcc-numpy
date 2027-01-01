@@ -281,6 +281,20 @@ class Ufuncs(unittest.TestCase):
             self.assertTrue(np.isposinf(result.real))
             self.assertTrue(np.isnan(result.imag))
 
+    def test_swapped_extended_precision_keeps_storage(self):
+        from pcc_numpy._extended import decode, encode
+
+        for number in (2.2, -1.1, 1.0, -0.0, 0.0):
+            raw = encode(number, 63).to_bytes(16, "little")
+            swapped = int.from_bytes(raw, "big")
+            self.assertEqual(encode(decode(swapped, 63), 63), swapped)
+        for bits in (
+            0xFFFF << 112,
+            (0x7FFF << 64) | 0x1234,
+            (1 << 127) | (0x3FFF << 64) | (1 << 63),
+        ):
+            self.assertEqual(encode(decode(bits, 63), 63), bits)
+
     def test_extended_divmod_preserves_lower_bits(self):
         from pcc_numpy._extended import decode, _pack
 

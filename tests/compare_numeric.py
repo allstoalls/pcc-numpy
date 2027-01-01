@@ -45,6 +45,19 @@ def reduction(xp, name, code, axis):
 
 
 class NumericComparison(unittest.TestCase):
+    def test_scalar_component_byte_swap(self):
+        def observe(xp):
+            z = xp.clongdouble(2.2 - 1.1j)
+            swapped = z.byteswap()
+            dt = z.dtype.newbyteorder()
+            return (
+                complex(xp.frombuffer(swapped.tobytes(), dt)[0]),
+                float(swapped.real.byteswap()),
+                float(swapped.imag.byteswap()),
+            )
+
+        self.assertEqual(observe(np), observe(ref))
+
     def check_values(self, x, y):
         if isinstance(y, tuple):
             self.assertIsInstance(x, tuple)

@@ -63,7 +63,7 @@ def _pack(n, d, precision):
 
 
 def encode(value, precision=MANTISSA):
-    if isinstance(value, WideFloat) and value.precision == precision:
+    if isinstance(value, (WideFloat, _RawSpecial)) and value.precision == precision:
         return value.bits
     if isinstance(value, (str, bytes)):
         text = value.decode() if isinstance(value, bytes) else value
@@ -96,20 +96,37 @@ def encode(value, precision=MANTISSA):
     )
 
 
+class _RawSpecial(float):
+    """Preserve storage for a noncanonical zero, infinity or NaN."""
+
+    def __new__(cls, value, bits, precision):
+        obj = super().__new__(cls, value)
+        obj.bits, obj.precision = bits, precision
+        return obj
+
+    def __reduce__(self):
+        return decode, (self.bits, self.precision)
+
+
 def decode(bits, precision=MANTISSA):
+    # Padding is outside the exponent and sign, but is still part of a
+    # scalar's byte representation. A byte swap can move data into it.
     field = 64 if precision == 63 else 112
-    bits &= (1 << (field + 16)) - 1
-    negative = bits >> (field + 15)
+    negative = (bits >> (field + 15)) & 1
     exponent = (bits >> field) & 32767
     n = bits & ((1 << field) - 1)
     if exponent == 32767:
+        value = -_INF if negative else _INF
         if n & ((1 << precision) - 1):
-            return float("nan")
-        return -_INF if negative else _INF
+            value = float("nan")
+        return _RawSpecial(value, bits, precision)
     if precision == 112 and exponent:
         n |= 1 << precision
     if not n:
-        return -0.0 if negative else 0.0
+        value = -0.0 if negative else 0.0
+        if bits != negative << (field + 15):
+            return _RawSpecial(value, bits, precision)
+        return value
     shift = max(1, exponent) - _BIAS - precision
     shift_down = min(-shift, (n & -n).bit_length() - 1) if shift < 0 else 0
     n >>= shift_down
